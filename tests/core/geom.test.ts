@@ -95,6 +95,13 @@ describe('polygons', () => {
     expect(convexOverlap(sq(0, 0, 10), sq(10, 0, 10))).toBe(false);
     expect(convexOverlap(sq(0, 0, 10).reverse(), sq(5, 5, 10))).toBe(true);
   });
+  it('convexOverlap tolerates duplicated consecutive vertices', () => {
+    const a = sq(0, 0, 10);
+    a.splice(1, 0, { ...a[0] });
+    expect(convexOverlap(a, sq(5, 5, 10))).toBe(true);
+    expect(convexOverlap(sq(5, 5, 10), a)).toBe(true);
+    expect(convexOverlap(a, sq(20, 20, 3))).toBe(false);
+  });
   it('bbox', () => {
     expect(bbox(sq(2, 3, 4))).toEqual({ minX: 2, minY: 3, maxX: 6, maxY: 7 });
   });

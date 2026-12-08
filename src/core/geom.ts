@@ -117,6 +117,7 @@ function separates(p: Vec2[], q: Vec2[]): boolean {
   for (let i = 0, n = p.length; i < n; i++) {
     const a = p[i], b = p[(i + 1) % n];
     const nx = b.y - a.y, ny = a.x - b.x;
+    if (nx === 0 && ny === 0) continue; // degenerate edge (duplicate vertex)
     let min1 = Infinity, max1 = -Infinity, min2 = Infinity, max2 = -Infinity;
     for (let k = 0; k < p.length; k++) {
       const d = p[k].x * nx + p[k].y * ny;
