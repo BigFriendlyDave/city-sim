@@ -1,65 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import { RoadGraph } from '../../src/gen/roadgraph';
-import { dist, polylineLength } from '../../src/core/geom';
+import { dist } from '../../src/core/geom';
 import { makeRng } from '../../src/core/rng';
 import type { Vec2 } from '../../src/core/geom';
+import { checkConsistent, checkPlanar } from './helpers';
 
 const P = (x: number, y: number): Vec2 => ({ x, y });
-
-/** Every edge's pts start/end exactly on its nodes, adjacency agrees with degree. */
-function checkConsistent(g: RoadGraph): void {
-  g.edges.forEach((e, i) => {
-    expect(e.id).toBe(i);
-    const a = g.nodes[e.a], b = g.nodes[e.b];
-    expect(e.pts[0]).toEqual({ x: a.x, y: a.y });
-    expect(e.pts[e.pts.length - 1]).toEqual({ x: b.x, y: b.y });
-  });
-  g.nodes.forEach((n, i) => {
-    expect(n.id).toBe(i);
-    const inc = g.edges.filter((e) => e.a === i).length + g.edges.filter((e) => e.b === i).length;
-    expect(g.degree(i)).toBe(inc);
-  });
-}
-
-
-/** Proper crossings between edges (both segments cut by more than 1 cm on each side). */
-function improperCrossings(g: RoadGraph): string[] {
-  const side = (p: Vec2, q: Vec2, r: Vec2): number => ((q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x)) / dist(p, q);
-  const out: string[] = [];
-  for (const A of g.edges) {
-    for (let a = 1; a < A.pts.length; a++) {
-      const p = A.pts[a - 1], q = A.pts[a];
-      if (dist(p, q) === 0) continue;
-      const box = { minX: Math.min(p.x, q.x), minY: Math.min(p.y, q.y), maxX: Math.max(p.x, q.x), maxY: Math.max(p.y, q.y) };
-      for (const j of new Set(g.edgeIndex.query(box))) {
-        if (j <= A.id) continue;
-        const B = g.edges[j];
-        for (let b = 1; b < B.pts.length; b++) {
-          const u = B.pts[b - 1], v = B.pts[b];
-          if (dist(u, v) === 0) continue;
-          const d1 = side(p, q, u), d2 = side(p, q, v), d3 = side(u, v, p), d4 = side(u, v, q);
-          if (d1 * d2 < 0 && d3 * d4 < 0 && Math.min(Math.abs(d1), Math.abs(d2), Math.abs(d3), Math.abs(d4)) > 0.01) {
-            out.push(`${A.id}x${j}`);
-          }
-        }
-      }
-    }
-  }
-  return out;
-}
-
-function checkPlanar(g: RoadGraph): void {
-  expect(improperCrossings(g)).toEqual([]);
-  expect(g.edges.filter((e) => polylineLength(e.pts) < 1).map((e) => e.id)).toEqual([]);
-  const byX = g.nodes.slice().sort((a, b) => a.x - b.x || a.id - b.id);
-  const close: string[] = [];
-  for (let i = 0; i < byX.length; i++) {
-    for (let j = i + 1; j < byX.length && byX[j].x - byX[i].x < 1; j++) {
-      if (dist(byX[i], byX[j]) < 1) close.push(`${byX[i].id}~${byX[j].id}`);
-    }
-  }
-  expect(close).toEqual([]);
-}
 
 describe('RoadGraph', () => {
   it('two crossing polylines make a 4-way node at the intersection', () => {
@@ -244,5 +190,51 @@ describe('RoadGraph', () => {
     expect(all.length).toBe(3);
     const len = all.reduce((s, id) => s + dist(g.edges[id].pts[0], g.edges[id].pts[g.edges[id].pts.length - 1]), 0);
     expect(len).toBeCloseTo(800, 6);
+  });
+  it('removeEdges tombstones edges until compact renumbers nodes and edges', () => {
+    const g = new RoadGraph(1000);
+    g.addPolyline([P(100, 500), P(900, 500)], 'main', 14);
+    g.addPolyline([P(500, 100), P(500, 500)], 'local', 9);
+    g.addPolyline([P(100, 800), P(300, 800)], 'local', 9);
+    expect(g.edges.length).toBe(4);
+    const stub = g.edges.find((e) => e.cls === 'local' && e.pts[0].y === 100)!.id;
+    const lone = g.edges.find((e) => e.pts[0].y === 800)!.id;
+    g.removeEdges([stub, lone]);
+    expect(g.isRemoved(stub)).toBe(true);
+    expect(g.nearestNode(P(500, 100), 1)).toBe(-1);
+    expect(g.nearestNode(P(100, 800), 1)).toBe(-1);
+    // a dead edge is not crossed or split by later additions
+    g.addPolyline([P(400, 300), P(600, 300)], 'local', 9);
+    expect(g.edges.length).toBe(5);
+    const { nodeMap, edgeMap } = g.compact();
+    expect(edgeMap[stub]).toBe(-1);
+    expect(edgeMap[lone]).toBe(-1);
+    expect(g.edges.length).toBe(3);
+    expect(g.nodes.length).toBe(5);
+    expect([...nodeMap].filter((v) => v >= 0).length).toBe(5);
+    checkConsistent(g);
+    checkPlanar(g);
+    const near = new Set(g.edgeIndex.query({ minX: 450, minY: 290, maxX: 550, maxY: 310 }));
+    expect([...near].every((id) => id < g.edges.length)).toBe(true);
+    expect(g.nearestNode(P(600, 300), 1)).toBeGreaterThanOrEqual(0);
+  });
+
+  it('dissolveNode merges the two edges at a degree-2 node into one polyline', () => {
+    const g = new RoadGraph(1000);
+    g.addPolyline([P(100, 100), P(300, 100)], 'local', 9);
+    g.addPolyline([P(300, 100), P(300, 400)], 'local', 9);
+    const mid = g.nearestNode(P(300, 100), 0.01);
+    expect(g.degree(mid)).toBe(2);
+    expect(g.dissolveNode(mid)).toBe(true);
+    g.compact();
+    expect(g.edges.length).toBe(1);
+    expect(g.nodes.length).toBe(2);
+    expect(g.edges[0].pts.length).toBe(3);
+    checkConsistent(g);
+    // different classes are not merged
+    const h = new RoadGraph(1000);
+    h.addPolyline([P(100, 100), P(300, 100)], 'local', 9);
+    h.addPolyline([P(300, 100), P(300, 400)], 'main', 14);
+    expect(h.dissolveNode(h.nearestNode(P(300, 100), 0.01))).toBe(false);
   });
 });

@@ -88,22 +88,31 @@ export function slice(pts: Vec2[], cum: number[], s0: number, s1: number, p0: Ve
  * - collinear overlaps are not merged: a polyline running along an existing edge is only joined
  *   where its ends attach (an exact duplicate edge is skipped);
  * - a polyline's self-intersections are not split;
- * - there is no deletion yet (removing edges/nodes would need a tombstone to keep ids stable);
+ * - deletion is two-phase: removeEdges/dissolveNode tombstone edges (and nodes left without
+ *   edges) so ids stay equal to array indices; removed items stay in nodes/edges (isRemoved /
+ *   isNodeRemoved tell) but are ignored by every query and by later additions. compact() then
+ *   drops them and RENUMBERS all nodes and edges (ids again equal indices) and rebuilds the
+ *   indices; it returns old->new maps (-1 = removed). Edge ids held outside the graph (e.g. the
+ *   route lists returned by buildMainRoads) are invalid after compact() unless mapped through
+ *   edgeMap, and lineage() restarts (pieces of merged/removed edges lose their origin);
  * - markCrossings snaps cuts to nodes within 1.2 m but otherwise does not re-check planarity.
  */
 export class RoadGraph implements Graph {
   readonly nodes: GNode[] = [];
   readonly edges: GEdge[] = [];
   /** Edge ids indexed per polyline segment. Query results are candidates (may repeat or be stale-wide). */
-  readonly edgeIndex: SpatialGrid<number>;
-  private readonly nodeIndex: SpatialGrid<number>;
-  private readonly adj: number[][] = [];
+  edgeIndex: SpatialGrid<number>;
+  private nodeIndex: SpatialGrid<number>;
+  private adj: number[][] = [];
   /** Edge this one was split from, or -1. */
-  private readonly origin: number[] = [];
+  private origin: number[] = [];
+  /** Tombstones (1 = removed) until compact(). */
+  private deadEdge: number[] = [];
+  private deadNode: number[] = [];
   private stamp = new Int32Array(256);
   private epoch = 0;
 
-  constructor(readonly size: number, cell = 100) {
+  constructor(readonly size: number, private readonly cell = 100) {
     this.edgeIndex = new SpatialGrid<number>(size, cell);
     this.nodeIndex = new SpatialGrid<number>(size, cell);
   }
@@ -134,6 +143,7 @@ export class RoadGraph implements Graph {
   nearestNode(p: Vec2, maxDist: number): number {
     let best = -1, bd = maxDist;
     for (const id of this.nodeIndex.query(segBox(p, p, maxDist))) {
+      if (this.deadNode[id]) continue;
       const d = dist(this.nodes[id], p);
       if (d < bd || (d === bd && (best < 0 || id < best))) { bd = d; best = id; }
     }
@@ -145,6 +155,7 @@ export class RoadGraph implements Graph {
     const want = new Set(ids);
     const out: number[] = [];
     for (let i = 0; i < this.edges.length; i++) {
+      if (this.deadEdge[i]) continue;
       for (let k = i; k >= 0; k = this.origin[k]) {
         if (want.has(k)) { out.push(i); break; }
       }
@@ -162,7 +173,7 @@ export class RoadGraph implements Graph {
     this.epoch++;
     const out: number[] = [];
     for (const id of this.edgeIndex.query(box)) {
-      if (this.stamp[id] !== this.epoch) { this.stamp[id] = this.epoch; out.push(id); }
+      if (this.stamp[id] !== this.epoch) { this.stamp[id] = this.epoch; if (!this.deadEdge[id]) out.push(id); }
     }
     return out.sort((a, b) => a - b);
   }
@@ -171,6 +182,7 @@ export class RoadGraph implements Graph {
     const id = this.nodes.length;
     this.nodes.push({ id, x: p.x, y: p.y });
     this.adj.push([]);
+    this.deadNode.push(0);
     this.nodeIndex.insert(id, segBox(p, p, 0));
     return id;
   }
@@ -181,6 +193,7 @@ export class RoadGraph implements Graph {
     if (streetId !== undefined) e.streetId = streetId;
     this.edges.push(e);
     this.origin.push(from);
+    this.deadEdge.push(0);
     this.adj[a].push(id);
     this.adj[b].push(id);
     for (let i = 1; i < pts.length; i++) this.edgeIndex.insert(id, segBox(pts[i - 1], pts[i], 0));
@@ -360,7 +373,7 @@ export class RoadGraph implements Graph {
     const n0 = this.edges.length;
     for (let eid = 0; eid < n0; eid++) {
       const e = this.edges[eid];
-      if (e.bridge) continue;
+      if (e.bridge || this.deadEdge[eid]) continue;
       const cum = cumulative(e.pts);
       const L = cum[cum.length - 1];
       if (L === 0) continue;
@@ -423,7 +436,7 @@ export class RoadGraph implements Graph {
     const n0 = this.edges.length;
     for (let eid = 0; eid < n0; eid++) {
       const e = this.edges[eid];
-      if (e.bridge) continue;
+      if (e.bridge || this.deadEdge[eid]) continue;
       const cum = cumulative(e.pts);
       const L = cum[cum.length - 1];
       const spans = spansOf(e.pts, cum)
@@ -442,5 +455,101 @@ export class RoadGraph implements Graph {
       if (at < L) pieces.push({ s0: at, s1: L, wet: false });
       this.splitPieces(eid, pieces);
     }
+  }
+
+  isRemoved(edgeId: number): boolean {
+    return this.deadEdge[edgeId] === 1;
+  }
+
+  isNodeRemoved(nodeId: number): boolean {
+    return this.deadNode[nodeId] === 1;
+  }
+
+  /** Live node ids within r of p, ascending. */
+  nodesNear(p: Vec2, r: number): number[] {
+    const out: number[] = [];
+    for (const id of this.nodeIndex.query(segBox(p, p, r))) {
+      if (!this.deadNode[id] && dist(this.nodes[id], p) <= r) out.push(id);
+    }
+    return out;
+  }
+
+  /** Unique live edge ids whose indexed segments overlap box, ascending (candidates: refine). */
+  edgesIn(box: BBox): number[] {
+    return this.candidates(box);
+  }
+
+  /** Tombstone edges (see class doc); nodes left with no edges are tombstoned too. */
+  removeEdges(ids: readonly number[]): void {
+    for (const eid of ids) {
+      if (this.deadEdge[eid]) continue;
+      this.deadEdge[eid] = 1;
+      const e = this.edges[eid];
+      for (const n of e.a === e.b ? [e.a] : [e.a, e.b]) {
+        const l = this.adj[n];
+        for (let k = l.length - 1; k >= 0; k--) if (l[k] === eid) l.splice(k, 1);
+        if (!l.length) this.deadNode[n] = 1;
+      }
+    }
+  }
+
+  /**
+   * Merge the two edges at a degree-2 node into one (the lower id survives with the joined
+   * polyline; the other edge and the node are tombstoned). Only when both edges have the same
+   * class, width, bridge flag and streetId, and the merge would not make a self-loop.
+   */
+  dissolveNode(nodeId: number): boolean {
+    const l = this.adj[nodeId];
+    if (this.deadNode[nodeId] || l.length !== 2 || l[0] === l[1]) return false;
+    const [i1, i2] = l[0] < l[1] ? [l[0], l[1]] : [l[1], l[0]];
+    const e1 = this.edges[i1], e2 = this.edges[i2];
+    if (e1.cls !== e2.cls || e1.width !== e2.width || e1.bridge !== e2.bridge || e1.streetId !== e2.streetId) return false;
+    const a = e1.a === nodeId ? e1.b : e1.a;
+    const b = e2.a === nodeId ? e2.b : e2.a;
+    if (a === b) return false;
+    const p1 = e1.a === nodeId ? e1.pts.slice().reverse() : e1.pts.slice();
+    const p2 = e2.a === nodeId ? e2.pts.slice(1) : e2.pts.slice(0, -1).reverse();
+    e1.pts = p1.concat(p2);
+    e1.a = a;
+    e1.b = b;
+    for (let k = p1.length; k < e1.pts.length; k++) this.edgeIndex.insert(i1, segBox(e1.pts[k - 1], e1.pts[k], 0));
+    this.deadEdge[i2] = 1;
+    const lb = this.adj[b];
+    lb[lb.indexOf(i2)] = i1;
+    this.adj[nodeId] = [];
+    this.deadNode[nodeId] = 1;
+    return true;
+  }
+
+  /**
+   * Drop tombstoned nodes and edges (and nodes with no edges), renumber the rest in their current order (ids = indices
+   * again), and rebuild adjacency and spatial indices. Returns old->new id maps (-1 = removed).
+   */
+  compact(): { nodeMap: Int32Array; edgeMap: Int32Array } {
+    const nodeMap = new Int32Array(this.nodes.length).fill(-1);
+    const edgeMap = new Int32Array(this.edges.length).fill(-1);
+    const oldNodes = this.nodes.slice(), oldEdges = this.edges.slice(), oldOrigin = this.origin;
+    const oldDeadNode = this.deadNode, oldDeadEdge = this.deadEdge, oldAdj = this.adj;
+    this.nodes.length = 0;
+    this.edges.length = 0;
+    this.adj = [];
+    this.origin = [];
+    this.deadNode = [];
+    this.deadEdge = [];
+    this.nodeIndex = new SpatialGrid<number>(this.size, this.cell);
+    this.edgeIndex = new SpatialGrid<number>(this.size, this.cell);
+    for (let i = 0; i < oldNodes.length; i++) {
+      if (oldDeadNode[i] || !oldAdj[i].length) continue;
+      nodeMap[i] = this.addNode(oldNodes[i]);
+    }
+    for (let i = 0; i < oldEdges.length; i++) {
+      if (oldDeadEdge[i]) continue;
+      const e = oldEdges[i];
+      edgeMap[i] = this.addEdge(nodeMap[e.a], nodeMap[e.b], e.pts, e.cls, e.width, e.bridge, -1, e.streetId);
+    }
+    for (let i = 0; i < oldEdges.length; i++) {
+      if (edgeMap[i] >= 0 && oldOrigin[i] >= 0) this.origin[edgeMap[i]] = edgeMap[oldOrigin[i]];
+    }
+    return { nodeMap, edgeMap };
   }
 }
