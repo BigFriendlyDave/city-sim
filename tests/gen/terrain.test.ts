@@ -56,6 +56,22 @@ describe('terrain', () => {
     expect(elongated).toBeGreaterThanOrEqual(30);
   });
 
+  it('drumlins run WNW-ESE (east-and-south) with brief ranges', () => {
+    const DEG = Math.PI / 180;
+    for (const d of t.debug!.drumlins) {
+      const a = d.angle / DEG;
+      expect(dsin(d.angle) / dcos(d.angle)).toBeGreaterThan(0);
+      expect(a).toBeGreaterThanOrEqual(12 - 1e-9);
+      expect(a).toBeLessThanOrEqual(28 + 1e-9);
+      expect(d.len).toBeGreaterThanOrEqual(600);
+      expect(d.len).toBeLessThanOrEqual(1200);
+      expect(d.wid).toBeGreaterThanOrEqual(250);
+      expect(d.wid).toBeLessThanOrEqual(450);
+      const col = Math.round(d.x / t.cell);
+      expect(Math.abs(d.y - t.riverLineY[col])).toBeGreaterThan(400);
+    }
+  });
+
   it('is deterministic and seed-dependent', () => {
     const a = generateTerrain(1, SIZE), b = generateTerrain(1, SIZE), c = generateTerrain(2, SIZE);
     expect(hashNumbers(a.height)).toBe(hashNumbers(b.height));

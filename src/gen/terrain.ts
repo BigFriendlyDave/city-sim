@@ -37,7 +37,7 @@ export function generateTerrain(seed: number, size: number): Terrain {
       x, y,
       len: rng.range(600, 1200),
       wid: rng.range(250, 450),
-      angle: (-20 + rng.range(-8, 8)) * DEG,
+      angle: (20 + rng.range(-8, 8)) * DEG, // WNW-ESE: runs east-and-south in the y-south frame
       hgt: rng.range(12, 30),
     });
   }
