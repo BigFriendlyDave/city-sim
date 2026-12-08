@@ -185,7 +185,8 @@ Each stage consumes the output of earlier stages:
    spaced along them.
 5. **Main roads:** radial roads from the grid edge out to the city edge,
    with gentle curves that follow terrain, and one or two partial ring or
-   orbital routes. A motorway-class road is optional.
+   orbital routes. Motorways are required (user request, 2026-12-08), see
+   "Motorways" below.
 6. **Bridges and crossings:** wherever a road or railway crosses the river,
    canal or a railway. The crossings are recorded so the network stays
    connected.
@@ -213,6 +214,24 @@ Each stage consumes the output of earlier stages:
 13. **Units:** a dwelling or business-unit count per plot, tuned so total
     residents land in the target range. Use a household-size assumption
     of about 2.1 people per dwelling to check.
+
+## Motorways (added 2026-12-08 at the user's request)
+
+- Glasgow-style urban motorways:
+  - one inner motorway that skirts the west and north edges of the central
+    grid. It crosses the river on a high bridge and runs out to the city
+    boundary at both ends;
+  - one or two radial motorways that branch from it towards the
+    south-west and/or north-east boundary.
+- **Limited access:** motorways meet the rest of the network only at
+  interchanges, spaced roughly 1.5–3 km apart where a motorway meets a main
+  road. Everywhere else they cross roads, railways, the river and the canal
+  grade-separated, on bridges or flyovers. There are no junctions with
+  local streets, no frontage plots and no addresses.
+- **Width:** 24 m.
+- **Names:** invented motorway numbers in UK style, e.g. "M81", "M84".
+  They are exempt from the street-word list.
+- **Routing:** motorways are car-only, and walking routes never use them.
 
 ## The map (decided)
 

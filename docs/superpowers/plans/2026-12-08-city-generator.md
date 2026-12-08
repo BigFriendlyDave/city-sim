@@ -748,6 +748,67 @@ export interface City { version: number; seed: number; size: number; centre: Vec
 
 ---
 
+### Task 10A: Motorways (added at the user's request)
+
+**Files:**
+- Create: `src/gen/motorways.ts`
+- Modify: `src/gen/roadgraph.ts` (grade-separated add), the pipeline
+  helpers, and the street, naming and plot stages, wherever they must skip
+  motorways
+- Test: `tests/gen/motorways.test.ts`
+
+**Interfaces:**
+- Produces:
+  - `buildMotorways(seed, t, water, centre, gridPolygon, roads: RoadGraph): { routes: number[][] }`.
+    Call it right after `buildMainRoads`, before rail.
+  - `RoadGraph.addPolyline(..., { gradeSeparated: true })`: no nodes are
+    created at crossings except at chosen interchange points, and crossed
+    pieces of the motorway are marked as bridges.
+
+- [ ] **Step 1: Write failing tests** (seed 1 at full size, seeds 2–3 as a
+  loop).
+  - **Routes:**
+    - there is an inner motorway passing within 300–1000 m of the grid
+      polygon on its west and north sides;
+    - it crosses the river once, as a bridge;
+    - both of its ends reach the city boundary;
+    - there are 1–2 radial motorways reaching the boundary.
+  - **Width and class:** every motorway edge is 24 m wide and has class
+    `motorway`.
+  - **Limited access:**
+    - every node on a motorway with degree above 2 is an interchange;
+    - interchanges join only motorway and main edges, and lie 1.2–3.5 km
+      apart along each motorway;
+    - no motorway node connects to a local, lane or footpath edge.
+  - **No improper crossings:** a road or rail that crosses a motorway away
+    from an interchange crosses as a bridge on the motorway edge, with no
+    shared node.
+  - **Connectivity:** the main network stays connected, and motorways are
+    reachable from the centre node through interchanges.
+  - **Downstream** (pipeline through plots at size 6000 and full size):
+    - local streets never snap onto motorway nodes;
+    - no plot fronts a motorway;
+    - motorway streets are named `M<number>`, are unique, and are exempt
+      from the word rules;
+    - existing stage tests still pass. Re-tune only stated thresholds if
+      they truly shift, and report any change.
+- [ ] **Step 2: Run and expect FAIL.**
+- [ ] **Step 3: Implement.**
+  - Trace the inner motorway with the radial steering helper, offset
+    around the grid on the west and north, crossing the river west of the
+    grid.
+  - Branch 1–2 radial motorways from it towards the south-west and/or
+    north-east.
+  - Add interchanges where the motorway meets main roads, honouring the
+    1.2–3.5 km spacing; skip a crossing if it would make spacing too
+    tight.
+  - Make `markCrossings`/`markSpans` keep working.
+- [ ] **Step 4: Run and expect PASS.** Full-size pipeline timing must not
+  grow by more than 0.5 s.
+- [ ] **Step 5: Commit** `feat: grade-separated motorways with interchanges`.
+
+---
+
 ### Task 11: Addressing
 
 **Files:**
