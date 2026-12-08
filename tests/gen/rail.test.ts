@@ -170,6 +170,18 @@ describe('rail (size 4000)', () => {
   });
 });
 
+describe('rail termini in small cities', () => {
+  for (const size of [3000, 4000]) {
+    for (const seed of [1, 2, 3, 5, 7, 8]) {
+      it(`every terminus is on dry ground (seed ${seed}, size ${size})`, () => {
+        const b = build(seed, size);
+        const wet = b.rail.nodes.filter((n) => n.station?.terminus && b.w.isWater(n.x, n.y)).map((n) => `${n.id} ${n.x.toFixed(0)},${n.y.toFixed(0)}`);
+        expect(wet).toEqual([]);
+      });
+    }
+  }
+});
+
 describe('rail (full size)', () => {
   let b1: Built;
   beforeAll(() => { b1 = build(1, 15000); }, 120000);

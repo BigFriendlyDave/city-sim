@@ -176,6 +176,11 @@ function check(seed: number, size: number) {
   });
 }
 
+// small cities (the e2e / screenshot size): termini off the river, every station linked
+check(2, 3000);
+check(7, 3000);
+check(2, 4000);
+check(7, 4000);
 check(1, 8000);
 check(2, 8000);
 check(1, 15000);

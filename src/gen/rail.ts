@@ -19,6 +19,9 @@ const VALLEY_PULL = 0.01;
 /** Formation half-width (m), and the wider throats at termini and stations. */
 const CORRIDOR_R = 12;
 const TERMINUS_R = 24;
+/** Wet-terminus fallback: step along the ring (m) and dry margin either side of the station (m). */
+const TERM_STEP = 10;
+const TERM_DRY = 30;
 const STATION_R = 18;
 /** Road bridge over rail: abutment each side beyond the formation, and the overall cap (m). */
 const ABUTMENT = 10;
@@ -168,7 +171,17 @@ export function buildRail(
       const f = 0.5 + (j % 2 ? 1 : -1) * Math.ceil(j / 2) * 0.03;
       s = s0 + len * f;
       pt = ringAt(ring, s);
-      if (!isWater(pt.x, pt.y)) break;
+      if (!isWater(pt.x, pt.y)) return { id: -1, s, pt, r: TERMINUS_R };
+    }
+    // Still wet (small cities, where the river fills a whole ring side): the nearest dry point
+    // anywhere on the ring, with a margin either side so the station is not on the bank's lip.
+    const mid = s0 + len / 2;
+    const dry = (c: number): boolean => {
+      for (const o of [-TERM_DRY, 0, TERM_DRY]) { const q = ringAt(ring, c + o); if (isWater(q.x, q.y)) return false; }
+      return true;
+    };
+    for (let o = TERM_STEP; o <= ring.total / 2; o += TERM_STEP) {
+      for (const c of [mid + o, mid - o]) if (dry(c)) return { id: -1, s: ((c % ring.total) + ring.total) % ring.total, pt: ringAt(ring, c), r: TERMINUS_R };
     }
     return { id: -1, s, pt, r: TERMINUS_R };
   };
