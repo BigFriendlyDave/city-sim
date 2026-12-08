@@ -45,14 +45,14 @@ function segBox(a: Vec2, b: Vec2, pad: number): BBox {
   };
 }
 
-function cumulative(pts: Vec2[]): number[] {
+export function cumulative(pts: Vec2[]): number[] {
   const cum = [0];
   for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + dist(pts[i - 1], pts[i]));
   return cum;
 }
 
 /** Point at chainage s using precomputed cumulative lengths. */
-function pointAt(pts: Vec2[], cum: number[], s: number): Vec2 {
+export function pointAt(pts: Vec2[], cum: number[], s: number): Vec2 {
   for (let i = 1; i < pts.length; i++) {
     if (s <= cum[i] || i === pts.length - 1) {
       const l = cum[i] - cum[i - 1];
@@ -64,7 +64,7 @@ function pointAt(pts: Vec2[], cum: number[], s: number): Vec2 {
 }
 
 /** Sub-polyline between chainages s0 < s1, with the given exact end points. */
-function slice(pts: Vec2[], cum: number[], s0: number, s1: number, p0: Vec2, p1: Vec2): Vec2[] {
+export function slice(pts: Vec2[], cum: number[], s0: number, s1: number, p0: Vec2, p1: Vec2): Vec2[] {
   const out: Vec2[] = [{ x: p0.x, y: p0.y }];
   for (let i = 0; i < pts.length; i++) {
     if (cum[i] > s0 + 1e-6 && cum[i] < s1 - 1e-6) {

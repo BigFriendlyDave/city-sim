@@ -56,7 +56,7 @@ function rayExitPolygon(c: Vec2, d: Vec2, poly: Vec2[]): Vec2 {
 }
 
 /** Point where the ray from c along d leaves [0,size]^2 (c inside). */
-function rayExitSquare(c: Vec2, d: Vec2, size: number): Vec2 {
+export function rayExitSquare(c: Vec2, d: Vec2, size: number): Vec2 {
   let t = Infinity;
   if (d.x > 0) t = Math.min(t, (size - c.x) / d.x);
   if (d.x < 0) t = Math.min(t, -c.x / d.x);
@@ -70,7 +70,7 @@ function rayExitSquare(c: Vec2, d: Vec2, size: number): Vec2 {
  * surroundings (250 m along the boundary and inland) are dry, so radials do not end in or
  * along the river mouth.
  */
-function dryBoundaryPoint(p: Vec2, size: number, isWater: IsWater): Vec2 {
+export function dryBoundaryPoint(p: Vec2, size: number, isWater: IsWater): Vec2 {
   const onV = p.x <= 0 || p.x >= size; // on a vertical (west/east) side
   const inward = onV ? { x: p.x <= 0 ? 1 : -1, y: 0 } : { x: 0, y: p.y <= 0 ? 1 : -1 };
   const along = onV ? { x: 0, y: 1 } : { x: 1, y: 0 };
@@ -116,8 +116,17 @@ function clipStep(p: Vec2, q: Vec2, size: number): { q: Vec2; out: boolean } {
  * would enter water on the way across the river, or while already in water, the radial commits
  * to crossing: it may turn up to 60 deg and prefers the heading with the least water ahead, so
  * bridges go square-on instead of the road running along the bank or in the river.
+ * Other users (railways) can weight the grade term and add a position cost via opts.
  */
-function traceRadial(t: Terrain, water: Water, start: Vec2, target: Vec2): Vec2[] {
+export interface TraceOpts {
+  /** Multiplier on the grade (%) cost; default 1. */
+  gradeW?: number;
+  /** Extra cost of stepping to q (same units as the grade cost), e.g. attraction to a valley. */
+  extra?: (q: Vec2) => number;
+}
+
+export function traceRadial(t: Terrain, water: Water, start: Vec2, target: Vec2, opts: TraceOpts = {}): Vec2[] {
+  const gradeW = opts.gradeW ?? 1, extra = opts.extra;
   const size = t.size;
   const isWater = water.isWater;
   const side = (q: Vec2): boolean => q.y < riverYAt(water, q.x);
@@ -156,7 +165,7 @@ function traceRadial(t: Terrain, water: Water, start: Vec2, target: Vec2): Vec2[
         const grade = (100 * Math.abs(heightAt(t, c.q.x, c.q.y) - hp)) / l;
         const ahead: number = crossing ? toFarBank(p, d) : waterAhead(p, d, isWater);
         const wcost: number = wet ? (wetPrev || crossing ? WATER_STAY : WATER_ENTER) + WATER_AHEAD * ahead : 0;
-        const cost: number = grade + DEV_COST * Math.abs(off) + wcost;
+        const cost: number = gradeW * grade + DEV_COST * Math.abs(off) + wcost + (extra ? extra(c.q) : 0);
         if (!best || cost < best.cost) best = { cost, q: c.q, wet, out: c.out };
       }
     }
@@ -262,13 +271,14 @@ function snapRingToRadials(ring: RingTrace, radials: Vec2[][]): Vec2[] {
 
 /**
  * Barrier test for markCrossings: true if any point of segment a-b (sampled every 2 m,
- * ends included) is water, so narrow streams and clipped mask cells are not missed.
+ * ends included) satisfies inside, so narrow streams and clipped mask cells are not missed.
+ * Used with isWater for rivers and with the rail corridor for railways.
  */
-export function waterBarrier(isWater: IsWater): (a: Vec2, b: Vec2) => boolean {
+export function waterBarrier(inside: IsWater): (a: Vec2, b: Vec2) => boolean {
   return (a, b) => {
     const n = Math.max(1, Math.ceil(dist(a, b) / 2));
     for (let i = 0; i <= n; i++) {
-      if (isWater(a.x + ((b.x - a.x) * i) / n, a.y + ((b.y - a.y) * i) / n)) return true;
+      if (inside(a.x + ((b.x - a.x) * i) / n, a.y + ((b.y - a.y) * i) / n)) return true;
     }
     return false;
   };
