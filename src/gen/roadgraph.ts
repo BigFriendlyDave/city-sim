@@ -3,16 +3,23 @@ import { dist, polylineLength, projectToPolyline, pointAtChainage } from '../cor
 import type { Vec2, BBox } from '../core/geom';
 import type { Graph, GNode, GEdge, RoadClass } from '../model/types';
 
-/** Points closer than this (metres) are the same junction; edges are never split closer to an end. */
-const JOIN = 0.5;
+/**
+ * Junction cluster radius (metres): crossings and nodes closer than this become one node, so no two
+ * nodes are closer and no edge made by addPolyline is shorter.
+ */
+const CLUSTER = 1.2;
 /** Tolerance (metres) for segment intersection, so crossings at polyline vertices are not missed. */
 const EPS = 1e-3;
 /** markCrossings walk step (metres). */
 const CROSS_STEP = 10;
 /** markCrossings never cuts closer than this to an edge end (metres). */
-const CROSS_MIN = 1;
+const CROSS_MIN = CLUSTER;
 
 interface EdgePoint { eid: number; s: number; d: number }
+/** A crossing found while adding a polyline: chainage along it, point, crossed edge (as found). */
+interface Ev { s: number; pt: Vec2; eid: number }
+/** Crossings sharing one junction node; s/pt are the anchor (first crossing, or the endpoint). */
+interface Group { s: number; pt: Vec2; evs: Ev[]; node: number }
 
 /** Intersection of segments a-b and c-d with an absolute tolerance; parallel segments give null. */
 function intersectEps(a: Vec2, b: Vec2, c: Vec2, d: Vec2): { t: number; pt: Vec2 } | null {
@@ -71,8 +78,18 @@ function slice(pts: Vec2[], cum: number[], s0: number, s1: number, p0: Vec2, p1:
 }
 
 /**
- * Planar-ish road network. Node and edge ids equal their array index and are never reused or
- * removed: splitting an edge keeps the original id for the first piece and appends the rest.
+ * Planar road network. Node and edge ids equal their array index and are never reused: splitting
+ * an edge keeps the original id for the first piece and appends the rest (see lineage()).
+ *
+ * Guarantees from addPolyline: proper crossings become shared nodes; nodes stay >= 1.2 m apart and
+ * new edges >= 1.2 m long (junction clustering may bend edges by up to about that much).
+ *
+ * Preconditions / limitations (callers must avoid or handle):
+ * - collinear overlaps are not merged: a polyline running along an existing edge is only joined
+ *   where its ends attach (an exact duplicate edge is skipped);
+ * - a polyline's self-intersections are not split;
+ * - there is no deletion yet (removing edges/nodes would need a tombstone to keep ids stable);
+ * - markCrossings snaps cuts to nodes within 1.2 m but otherwise does not re-check planarity.
  */
 export class RoadGraph implements Graph {
   readonly nodes: GNode[] = [];
@@ -170,37 +187,54 @@ export class RoadGraph implements Graph {
     return id;
   }
 
-  private nearestEdgePoint(p: Vec2, maxDist: number): EdgePoint | null {
+  private nearestEdgePoint(p: Vec2, maxDist: number, accept?: (eid: number) => boolean): EdgePoint | null {
     let best: EdgePoint | null = null;
     for (const eid of this.candidates(segBox(p, p, maxDist))) {
+      if (accept && !accept(eid)) continue;
       const pr = projectToPolyline(this.edges[eid].pts, p);
       if (pr.dist <= maxDist && (!best || pr.dist < best.d)) best = { eid, s: pr.s, d: pr.dist };
     }
     return best;
   }
 
+  /** True if edge id is root or was split (possibly repeatedly) from root. */
+  private descends(id: number, root: number): boolean {
+    for (let k = id; k >= 0; k = this.origin[k]) if (k === root) return true;
+    return false;
+  }
+
   /**
-   * Split edge eid at chainage s. Returns the junction node and the appended edge id
-   * (-1 when s is within JOIN of an end, in which case that end node is returned).
+   * Split edge eid at chainage s and join both pieces at node `onto` (the pieces are bent to end
+   * exactly on it). Returns the appended edge id, or -1 when onto is already an end of the edge.
    */
-  private splitEdge(eid: number, s: number): { node: number; edge: number } {
+  private splitEdge(eid: number, s: number, onto: number): { node: number; edge: number } {
     const e = this.edges[eid];
+    if (onto === e.a || onto === e.b) return { node: onto, edge: -1 };
     const cum = cumulative(e.pts);
     const L = cum[cum.length - 1];
-    if (s <= JOIN) return { node: e.a, edge: -1 };
-    if (s >= L - JOIN) return { node: e.b, edge: -1 };
-    const p = pointAt(e.pts, cum, s);
-    const node = this.addNode(p);
-    const first = slice(e.pts, cum, 0, s, e.pts[0], p);
-    const second = slice(e.pts, cum, s, L, p, e.pts[e.pts.length - 1]);
+    const sc = s < 0 ? 0 : s > L ? L : s;
+    const np = this.nodes[onto];
+    const first = slice(e.pts, cum, 0, sc, e.pts[0], np);
+    const second = slice(e.pts, cum, sc, L, np, e.pts[e.pts.length - 1]);
     const oldB = e.b;
     e.pts = first;
-    e.b = node;
-    this.adj[node].push(eid);
+    e.b = onto;
+    this.adj[onto].push(eid);
     const ob = this.adj[oldB];
     ob.splice(ob.lastIndexOf(eid), 1);
-    const edge = this.addEdge(node, oldB, second, e.cls, e.width, e.bridge, eid, e.streetId);
-    return { node, edge };
+    // first piece: its old index entries still cover it except near a bent end
+    this.edgeIndex.insert(eid, segBox(first[first.length - 2], first[first.length - 1], 0));
+    const edge = this.addEdge(onto, oldB, second, e.cls, e.width, e.bridge, eid, e.streetId);
+    return { node: onto, edge };
+  }
+
+  /** Split edge eid at chainage s onto the node within CLUSTER of that point (or a new node there). */
+  private splitNear(eid: number, s: number): { node: number; edge: number } {
+    const e = this.edges[eid];
+    const q = pointAt(e.pts, cumulative(e.pts), s);
+    let node = this.nearestNode(q, CLUSTER);
+    if (node < 0) node = this.addNode(q);
+    return this.splitEdge(eid, s, node);
   }
 
   /** Node for an endpoint: an existing node within snap, else a split of an edge within snap, else new. */
@@ -208,7 +242,7 @@ export class RoadGraph implements Graph {
     const n = this.nearestNode(p, snap);
     if (n >= 0) return n;
     const ep = this.nearestEdgePoint(p, snap);
-    if (ep) return this.splitEdge(ep.eid, ep.s).node;
+    if (ep) return this.splitNear(ep.eid, ep.s).node;
     return this.addNode(p);
   }
 
@@ -225,16 +259,19 @@ export class RoadGraph implements Graph {
 
   /**
    * Add a road polyline. Endpoints snap to nodes (or edge interiors) within opts.snap (default 12 m);
-   * every crossing with an existing edge splits both at a shared node. Returns the new edge ids
-   * in order along the polyline. Identical duplicates of existing edges are not added.
+   * every crossing with an existing edge splits both at a shared node. Crossings closer than
+   * CLUSTER (1.2 m) to each other, to an endpoint or to an existing node share one junction node:
+   * the crossed edges and the new line are bent by at most about CLUSTER to meet there, which keeps
+   * nodes >= CLUSTER apart and edges >= CLUSTER long. Returns the new edge ids in order along the
+   * polyline. Identical duplicates of existing edges are not added.
    */
   addPolyline(ptsIn: Vec2[], cls: RoadClass, width: number, opts?: { snap?: number }): number[] {
-    const snap = opts?.snap ?? 12;
+    const snap = Math.max(CLUSTER, opts?.snap ?? 12);
     const pts: Vec2[] = [];
     for (const p of ptsIn) {
       if (!pts.length || dist(pts[pts.length - 1], p) > 1e-6) pts.push({ x: p.x, y: p.y });
     }
-    if (pts.length < 2 || polylineLength(pts) <= 2 * JOIN) return [];
+    if (pts.length < 2 || polylineLength(pts) < CLUSTER) return [];
 
     const sNode = this.attach(pts[0], snap);
     pts[0] = { x: this.nodes[sNode].x, y: this.nodes[sNode].y };
@@ -242,10 +279,10 @@ export class RoadGraph implements Graph {
     pts[pts.length - 1] = { x: this.nodes[eNode].x, y: this.nodes[eNode].y };
     const cum = cumulative(pts);
     const total = cum[cum.length - 1];
-    if (total <= 2 * JOIN) return [];
+    if (total < CLUSTER) return [];
 
     // Crossings with existing edges, by chainage along the new polyline.
-    const events: { s: number; pt: Vec2 }[] = [];
+    const events: Ev[] = [];
     for (let i = 1; i < pts.length; i++) {
       const a = pts[i - 1], b = pts[i];
       const li = cum[i] - cum[i - 1];
@@ -258,36 +295,55 @@ export class RoadGraph implements Graph {
           if (Math.max(c.x, d.x) < box.minX || Math.min(c.x, d.x) > box.maxX ||
               Math.max(c.y, d.y) < box.minY || Math.min(c.y, d.y) > box.maxY) continue;
           const r = intersectEps(a, b, c, d);
-          if (!r) continue;
-          const s = cum[i - 1] + r.t * li;
-          if (s < JOIN || s > total - JOIN) continue;
-          events.push({ s, pt: r.pt });
+          if (r) events.push({ s: cum[i - 1] + r.t * li, pt: r.pt, eid });
         }
       }
     }
-    events.sort((p, q) => p.s - q.s || p.pt.x - q.pt.x || p.pt.y - q.pt.y);
+    events.sort((p, q) => p.s - q.s || p.pt.x - q.pt.x || p.pt.y - q.pt.y || p.eid - q.eid);
 
-    const stops: { s: number; node: number }[] = [{ s: 0, node: sNode }];
+    // Cluster crossings into junctions.
+    const ePos = this.nodes[eNode];
+    const start: Group = { s: 0, pt: pts[0], evs: [], node: sNode };
+    const end: Group = { s: total, pt: ePos, evs: [], node: eNode };
+    const mids: Group[] = [];
     for (const ev of events) {
-      if (ev.s - stops[stops.length - 1].s < JOIN) continue;
-      let node = this.nearestNode(ev.pt, JOIN);
-      if (node < 0) {
-        const ep = this.nearestEdgePoint(ev.pt, JOIN);
-        if (!ep) continue;
-        node = this.splitEdge(ep.eid, ep.s).node;
-      }
-      if (node === stops[stops.length - 1].node) continue;
-      stops.push({ s: ev.s, node });
+      if (total - ev.s < CLUSTER || dist(ev.pt, ePos) < CLUSTER) { end.evs.push(ev); continue; }
+      const last = mids.length ? mids[mids.length - 1] : start;
+      if (ev.s - last.s < CLUSTER || dist(ev.pt, last.pt) < CLUSTER) last.evs.push(ev);
+      else mids.push({ s: ev.s, pt: ev.pt, evs: [ev], node: -1 });
     }
-    if (total - stops[stops.length - 1].s < JOIN && stops.length > 1) stops.pop();
-    stops.push({ s: total, node: eNode });
+    while (mids.length) {
+      const m = mids[mids.length - 1];
+      if (total - m.s >= CLUSTER && dist(m.pt, ePos) >= CLUSTER) break;
+      end.evs.push(...m.evs);
+      mids.pop();
+    }
+    const groups = [start, ...mids, end];
+    for (const gr of groups) {
+      if (gr.node < 0) {
+        let bd = CLUSTER;
+        for (const ev of gr.evs) {
+          const n = this.nearestNode(ev.pt, CLUSTER);
+          if (n >= 0) {
+            const d = dist(this.nodes[n], ev.pt);
+            if (d < bd || (d === bd && n < gr.node)) { bd = d; gr.node = n; }
+          }
+        }
+        if (gr.node < 0) gr.node = this.addNode(gr.pt);
+      }
+      for (const ev of gr.evs) {
+        const ep = this.nearestEdgePoint(ev.pt, 3 * CLUSTER, (id) => this.descends(id, ev.eid));
+        if (ep) this.splitEdge(ep.eid, ep.s, gr.node);
+      }
+    }
 
     const out: number[] = [];
-    for (let k = 1; k < stops.length; k++) {
-      const A = stops[k - 1], B = stops[k];
+    for (let k = 1; k < groups.length; k++) {
+      const A = groups[k - 1], B = groups[k];
+      if (A.node === B.node && B.s - A.s <= 4 * CLUSTER) continue;
       const piece = slice(pts, cum, A.s, B.s, this.nodes[A.node], this.nodes[B.node]);
       const L = polylineLength(piece);
-      if (A.node === B.node && L <= 2 * JOIN) continue;
+      if (A.node === B.node && L <= 4 * CLUSTER) continue;
       if (this.hasTwin(A.node, B.node, piece, L)) continue;
       out.push(this.addEdge(A.node, B.node, piece, cls, width, false, -1));
     }
@@ -346,7 +402,7 @@ export class RoadGraph implements Graph {
         else merged.push({ ...p });
       }
       for (let c = merged.length - 1; c >= 1; c--) {
-        const r = this.splitEdge(eid, merged[c].s0);
+        const r = this.splitNear(eid, merged[c].s0);
         if (r.edge >= 0) this.edges[r.edge].bridge = merged[c].wet;
       }
       e.bridge = merged[0].wet;

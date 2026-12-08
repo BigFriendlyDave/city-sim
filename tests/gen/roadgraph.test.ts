@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { RoadGraph } from '../../src/gen/roadgraph';
-import { dist } from '../../src/core/geom';
+import { dist, polylineLength } from '../../src/core/geom';
+import { makeRng } from '../../src/core/rng';
 import type { Vec2 } from '../../src/core/geom';
 
 const P = (x: number, y: number): Vec2 => ({ x, y });
@@ -18,6 +19,46 @@ function checkConsistent(g: RoadGraph): void {
     const inc = g.edges.filter((e) => e.a === i).length + g.edges.filter((e) => e.b === i).length;
     expect(g.degree(i)).toBe(inc);
   });
+}
+
+
+/** Proper crossings between edges (both segments cut by more than 1 cm on each side). */
+function improperCrossings(g: RoadGraph): string[] {
+  const side = (p: Vec2, q: Vec2, r: Vec2): number => ((q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x)) / dist(p, q);
+  const out: string[] = [];
+  for (const A of g.edges) {
+    for (let a = 1; a < A.pts.length; a++) {
+      const p = A.pts[a - 1], q = A.pts[a];
+      if (dist(p, q) === 0) continue;
+      const box = { minX: Math.min(p.x, q.x), minY: Math.min(p.y, q.y), maxX: Math.max(p.x, q.x), maxY: Math.max(p.y, q.y) };
+      for (const j of new Set(g.edgeIndex.query(box))) {
+        if (j <= A.id) continue;
+        const B = g.edges[j];
+        for (let b = 1; b < B.pts.length; b++) {
+          const u = B.pts[b - 1], v = B.pts[b];
+          if (dist(u, v) === 0) continue;
+          const d1 = side(p, q, u), d2 = side(p, q, v), d3 = side(u, v, p), d4 = side(u, v, q);
+          if (d1 * d2 < 0 && d3 * d4 < 0 && Math.min(Math.abs(d1), Math.abs(d2), Math.abs(d3), Math.abs(d4)) > 0.01) {
+            out.push(`${A.id}x${j}`);
+          }
+        }
+      }
+    }
+  }
+  return out;
+}
+
+function checkPlanar(g: RoadGraph): void {
+  expect(improperCrossings(g)).toEqual([]);
+  expect(g.edges.filter((e) => polylineLength(e.pts) < 1).map((e) => e.id)).toEqual([]);
+  const byX = g.nodes.slice().sort((a, b) => a.x - b.x || a.id - b.id);
+  const close: string[] = [];
+  for (let i = 0; i < byX.length; i++) {
+    for (let j = i + 1; j < byX.length && byX[j].x - byX[i].x < 1; j++) {
+      if (dist(byX[i], byX[j]) < 1) close.push(`${byX[i].id}~${byX[j].id}`);
+    }
+  }
+  expect(close).toEqual([]);
 }
 
 describe('RoadGraph', () => {
@@ -84,6 +125,57 @@ describe('RoadGraph', () => {
     expect(g.componentOf(0).size).toBe(g.nodes.length);
     checkConsistent(g);
   });
+
+  it('a crossing within a metre of another one still splits both crossed edges (repro 1)', () => {
+    const g = new RoadGraph(1000);
+    g.addPolyline([P(500, 500), P(900, 510)], 'local', 9);
+    g.addPolyline([P(500, 500), P(900, 490)], 'local', 9);
+    g.addPolyline([P(501, 300), P(501, 700)], 'local', 9);
+    checkPlanar(g);
+    checkConsistent(g);
+    expect(g.componentOf(0).size).toBe(g.nodes.length);
+  });
+
+  it('a line passing 0.7 m from a 3-way junction goes through it (repro 2)', () => {
+    const g = new RoadGraph(1000);
+    g.addPolyline([P(500, 500), P(500, 300)], 'local', 9);
+    g.addPolyline([P(500, 500), P(700, 500)], 'local', 9);
+    g.addPolyline([P(500, 500), P(300, 700)], 'local', 9);
+    g.addPolyline([P(300, 300.99), P(700, 700.99)], 'local', 9);
+    checkPlanar(g);
+    checkConsistent(g);
+    expect(g.degree(g.nearestNode(P(500, 500), 0.01))).toBe(5);
+  });
+
+  it('stays planar with no sub-metre edges or node pairs after many random additions', () => {
+    const g = new RoadGraph(2000);
+    const rng = makeRng(42);
+    for (let k = 0; k < 700; k++) {
+      let pts: Vec2[];
+      if (k % 5 === 4 && g.nodes.length) {
+        // graze an existing node at 0.2-1.5 m
+        const n = g.nodes[rng.int(0, g.nodes.length - 1)];
+        const off = rng.range(0.2, 1.5), a = rng.range(0, 6.28);
+        const c = { x: n.x + off * Math.cos(a), y: n.y + off * Math.sin(a) };
+        const h = rng.range(0, 6.28), L = rng.range(40, 200);
+        pts = [P(c.x - L * Math.cos(h), c.y - L * Math.sin(h)), P(c.x + L * Math.cos(h), c.y + L * Math.sin(h))];
+      } else {
+        const x = rng.range(200, 1800), y = rng.range(200, 1800), n = rng.int(1, 3);
+        let h = rng.range(0, 6.28);
+        pts = [P(x, y)];
+        for (let i = 0; i < n; i++) {
+          h += rng.range(-0.3, 0.3);
+          const l = rng.range(30, 150);
+          const p = pts[pts.length - 1];
+          pts.push(P(p.x + l * Math.cos(h), p.y + l * Math.sin(h)));
+        }
+      }
+      g.addPolyline(pts, 'local', 9, { snap: rng.chance(0.5) ? 12 : 3 });
+    }
+    expect(g.edges.length).toBeGreaterThan(1500);
+    checkPlanar(g);
+    checkConsistent(g);
+  }, 20000);
 
   it('does not duplicate an identical edge', () => {
     const g = new RoadGraph(1000);

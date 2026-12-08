@@ -42,7 +42,7 @@ function samples(e: GEdge, step: number, skip: number): Vec2[] {
 
 interface Built {
   t: Terrain; w: Water; g: RoadGraph; centre: Vec2; gridAngle: number; gridPolygon: Vec2[];
-  gridEdges: number; radials: number[][]; rings: number[][];
+  gridEdges: number; gridConnected: boolean; radials: number[][]; rings: number[][];
 }
 
 function build(seed: number, size: number): Built {
@@ -52,8 +52,9 @@ function build(seed: number, size: number): Built {
   const g = new RoadGraph(size);
   buildCentreGrid(seed, t, centre, gridAngle, g, w.isWater);
   const gridEdges = g.edges.length;
+  const gridConnected = gridEdges > 0 && g.componentOf(0).size === g.nodes.length;
   const { radials, rings } = buildMainRoads(seed, t, w, centre, g, gridPolygon);
-  return { t, w, g, centre, gridAngle, gridPolygon, gridEdges, radials, rings };
+  return { t, w, g, centre, gridAngle, gridPolygon, gridEdges, gridConnected, radials, rings };
 }
 
 function checkMainRoads(b: Built, size: number): void {
@@ -144,8 +145,31 @@ describe('centre and main roads (seed 1, full size)', () => {
     }
   });
 
+  it('drops steep grid sides (seed 1: 2-6% of 333), keeping the grid connected', () => {
+    // Ruling: >12% always; top up to ~5% from sides >6%. Seed 1 has only 10 sides >6% (2 of
+    // which would disconnect the grid), so it drops 8 = 2.4%; see task-5 report fix round 1.
+    const dropped = (333 - b.gridEdges) / 333;
+    expect(dropped).toBeGreaterThanOrEqual(0.02);
+    expect(dropped).toBeLessThanOrEqual(0.06);
+    expect(b.gridConnected).toBe(true);
+  });
+
   it('builds radials, rings, bridges and a connected main network', () => {
     checkMainRoads(b, SIZE);
+  });
+});
+
+describe('centre grid hill drops', () => {
+  it('drops 3-6% of grid sides and stays connected where the grid has enough slopes over 6% (seed 4)', () => {
+    const t = generateTerrain(4, SIZE);
+    const w = generateWater(4, t);
+    const { centre, gridAngle } = placeCentre(4, t, w);
+    const g = new RoadGraph(SIZE);
+    buildCentreGrid(4, t, centre, gridAngle, g, w.isWater);
+    const dropped = (333 - g.edges.length) / 333;
+    expect(dropped).toBeGreaterThanOrEqual(0.03);
+    expect(dropped).toBeLessThanOrEqual(0.06);
+    expect(g.componentOf(0).size).toBe(g.nodes.length);
   });
 });
 

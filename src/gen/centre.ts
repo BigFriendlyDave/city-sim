@@ -11,6 +11,10 @@ const DEG = 3.141592653589793 / 180;
 const DU = 110;
 const DV = 140;
 const MAX_GRID_SLOPE = 0.12;
+/** If the 12% rule drops fewer than MIN_DROP of the sides, sides over 6% go too, up to TARGET_DROP. */
+const SOFT_GRID_SLOPE = 0.06;
+const MIN_DROP = 0.03;
+const TARGET_DROP = 0.05;
 const GRID_WIDTH = 9;
 
 /** Grid cell counts: 14 x 11 at full size (1540 m x 1540 m), scaled down for small cities. */
@@ -93,34 +97,74 @@ export function placeCentre(seed: number, t: Terrain, water: Water): { centre: V
 
 /**
  * Centre street grid, 110 m along the grid axis x 140 m across, rotated by angle, as local roads.
- * Blocks sides steeper than 12% are dropped (the hills that break the grid), as are any that touch
- * water when isWater is given.
+ * Block sides touching water are left out. Hills break the grid: every side steeper than 12% is
+ * dropped; if that drops fewer than 3% of the sides, the steepest remaining sides over 6% are
+ * dropped too until about 5% are gone (steepest first, ties by index). A side is never dropped if
+ * that would disconnect its two ends from each other.
  */
 export function buildCentreGrid(
   seed: number, t: Terrain, centre: Vec2, angle: number, g: RoadGraph,
-  isWater?: (x: number, y: number) => boolean,
+  isWater: (x: number, y: number) => boolean,
 ): void {
-  void seed; // the grid is fully determined by the placement; kept for the stage signature
+  void seed; // the grid is fully determined by the placement and terrain; kept for the stage signature
   const { nu, nv } = gridDims(t.size);
   const hu = (nu * DU) / 2, hv = (nv * DV) / 2;
   const { u, v } = axes(angle);
-  const node = (i: number, j: number): Vec2 => at(centre, u, v, -hu + i * DU, -hv + j * DV);
-  const ok = (p: Vec2, q: Vec2): boolean => {
-    const L = Math.sqrt((q.x - p.x) * (q.x - p.x) + (q.y - p.y) * (q.y - p.y));
-    const n = Math.ceil(L / 5);
-    for (let s = 0; s <= n; s++) {
-      const x = p.x + ((q.x - p.x) * s) / n, y = p.y + ((q.y - p.y) * s) / n;
-      if (x < 0 || y < 0 || x > t.size || y > t.size) return false;
-      if (isWater && isWater(x, y)) return false;
-      if (s > 0 && s < n && s % 5 === 0 && slopeAt(t, x, y) > MAX_GRID_SLOPE) return false;
-    }
-    return slopeAt(t, (p.x + q.x) / 2, (p.y + q.y) / 2) <= MAX_GRID_SLOPE;
-  };
+  const nodeId = (i: number, j: number): number => j * (nu + 1) + i;
+  const pos = (id: number): Vec2 => at(centre, u, v, -hu + (id % (nu + 1)) * DU, -hv + Math.floor(id / (nu + 1)) * DV);
+
+  // Block sides: water test and steepness (max slope at the midpoint and every 25 m).
+  const sides: { a: number; b: number; slope: number; keep: boolean }[] = [];
   for (let j = 0; j <= nv; j++) {
     for (let i = 0; i <= nu; i++) {
-      const p = node(i, j);
-      if (i < nu) { const q = node(i + 1, j); if (ok(p, q)) g.addPolyline([p, q], 'local', GRID_WIDTH, { snap: 1 }); }
-      if (j < nv) { const q = node(i, j + 1); if (ok(p, q)) g.addPolyline([p, q], 'local', GRID_WIDTH, { snap: 1 }); }
+      if (i < nu) sides.push({ a: nodeId(i, j), b: nodeId(i + 1, j), slope: 0, keep: true });
+      if (j < nv) sides.push({ a: nodeId(i, j), b: nodeId(i, j + 1), slope: 0, keep: true });
     }
   }
+  for (const sd of sides) {
+    const p = pos(sd.a), q = pos(sd.b);
+    const L = Math.sqrt((q.x - p.x) * (q.x - p.x) + (q.y - p.y) * (q.y - p.y));
+    const n = Math.ceil(L / 5);
+    let slope = slopeAt(t, (p.x + q.x) / 2, (p.y + q.y) / 2);
+    for (let k = 0; k <= n; k++) {
+      const x = p.x + ((q.x - p.x) * k) / n, y = p.y + ((q.y - p.y) * k) / n;
+      if (x < 0 || y < 0 || x > t.size || y > t.size || isWater(x, y)) sd.keep = false;
+      if (k > 0 && k < n && k % 5 === 0) slope = Math.max(slope, slopeAt(t, x, y));
+    }
+    sd.slope = slope;
+  }
+
+  // Drop steep sides without disconnecting the grid.
+  const adj: number[][] = Array.from({ length: (nu + 1) * (nv + 1) }, () => []);
+  sides.forEach((sd, k) => { if (sd.keep) { adj[sd.a].push(k); adj[sd.b].push(k); } });
+  const stillLinked = (k: number): boolean => {
+    const { a, b } = sides[k];
+    const seen = new Uint8Array(adj.length);
+    const stack = [a];
+    seen[a] = 1;
+    while (stack.length) {
+      const x = stack.pop()!;
+      if (x === b) return true;
+      for (const e of adj[x]) {
+        if (e === k || !sides[e].keep) continue;
+        const y = sides[e].a === x ? sides[e].b : sides[e].a;
+        if (!seen[y]) { seen[y] = 1; stack.push(y); }
+      }
+    }
+    return false;
+  };
+  const order = sides.map((_, k) => k).filter((k) => sides[k].keep)
+    .sort((p, q) => sides[q].slope - sides[p].slope || p - q);
+  let dropped = 0;
+  const drop = (k: number): void => { if (stillLinked(k)) { sides[k].keep = false; dropped++; } };
+  for (const k of order) if (sides[k].slope > MAX_GRID_SLOPE) drop(k);
+  if (dropped < MIN_DROP * sides.length) {
+    const target = Math.round(TARGET_DROP * sides.length);
+    for (const k of order) {
+      if (dropped >= target) break;
+      if (sides[k].keep && sides[k].slope > SOFT_GRID_SLOPE) drop(k);
+    }
+  }
+
+  for (const sd of sides) if (sd.keep) g.addPolyline([pos(sd.a), pos(sd.b)], 'local', GRID_WIDTH, { snap: 1 });
 }
