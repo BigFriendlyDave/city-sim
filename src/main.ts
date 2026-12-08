@@ -3,14 +3,19 @@ import { Camera } from './map/camera';
 import { COLORS } from './map/style';
 import { TileCache } from './map/tiles';
 import { CityClient, type WorkerLike } from './worker/client';
-import type { City } from './model/types';
+import type { City, Plot } from './model/types';
+import { formatAddress } from './gen/addressing';
+import { drawLabels } from './map/labels';
+import { makePicker } from './map/picking';
+import { SearchIndex, type SearchResult } from './map/search';
+import { createUI } from './map/ui';
 
 declare global {
-  interface Window { __cityReady?: boolean; __city?: City; __cam?: Camera; __tiles?: TileCache }
+  interface Window { __cityReady?: boolean; __city?: City; __cam?: Camera; __tiles?: TileCache; __debug?: { sampleAddress(): string } }
 }
 
 const params = new URLSearchParams(location.search);
-const seed = seedFromInput(params.get('seed') ?? '1');
+const seedText = params.get('seed') ?? '1';
 const sizeParam = Number(params.get('size'));
 const size = sizeParam > 0 && isFinite(sizeParam) ? sizeParam : 15000;
 
@@ -38,6 +43,10 @@ cam.fit();
 window.__cam = cam;
 
 let cache: TileCache | null = null;
+let city: City | null = null;
+let pick: ((p: { x: number; y: number }) => Plot | null) | null = null;
+let index: SearchIndex | null = null;
+let selected: Plot | null = null;
 let drawnOnce = false;
 let sig: number[] = [];
 
@@ -85,6 +94,17 @@ function draw() {
       }
     }
   }
+  if (selected) {
+    ctx.beginPath();
+    selected.footprint.forEach((v, i) => { const q = cam.toScreen(v.x, v.y); if (i) ctx.lineTo(q.x, q.y); else ctx.moveTo(q.x, q.y); });
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(91,143,192,0.35)';
+    ctx.strokeStyle = '#d2461e';
+    ctx.lineWidth = 2;
+    ctx.fill();
+    ctx.stroke();
+  }
+  if (city) drawLabels(ctx, city, cam);
 }
 
 function frame() {
@@ -107,7 +127,10 @@ requestAnimationFrame(frame);
 // ---- input ----
 const pointers = new Map<number, { x: number; y: number }>();
 let pinch = 0;
+let down: { x: number; y: number; moved: number; multi: boolean } | null = null;
 canvas.addEventListener('pointerdown', (e) => {
+  if (pointers.size === 0) down = { x: e.clientX, y: e.clientY, moved: 0, multi: false };
+  else if (down) down.multi = true;
   canvas.setPointerCapture(e.pointerId);
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   canvas.classList.add('drag');
@@ -117,6 +140,7 @@ canvas.addEventListener('pointermove', (e) => {
   const p = pointers.get(e.pointerId);
   if (!p) return;
   const nx = e.clientX, ny = e.clientY;
+  if (down) down.moved = Math.max(down.moved, Math.hypot(nx - down.x, ny - down.y));
   if (pointers.size === 1) {
     cam.panBy(nx - p.x, ny - p.y);
   } else if (pointers.size === 2) {
@@ -135,7 +159,16 @@ canvas.addEventListener('pointermove', (e) => {
   p.x = nx; p.y = ny;
   dirty = true;
 });
+function select(p: Plot | null) {
+  selected = p;
+  ui.showPlot(p, city);
+  dirty = true;
+}
 const endPointer = (e: PointerEvent) => {
+  if (e.type === 'pointerup' && down && !down.multi && down.moved < 4 && pointers.size === 1 && pick) {
+    select(pick(cam.toWorld(e.clientX, e.clientY)));
+  }
+  if (pointers.size <= 1) down = null;
   pointers.delete(e.pointerId);
   pinch = 0;
   if (pointers.size === 0) canvas.classList.remove('drag');
@@ -151,17 +184,78 @@ canvas.addEventListener('wheel', (e) => {
 
 // ---- generation ----
 const client = new CityClient(() => new Worker(new URL('./worker/genWorker.ts', import.meta.url), { type: 'module' }) as unknown as WorkerLike);
-client.generate(seed, size, (stage, frac) => {
-  stageEl.textContent = `Generating city: ${stage}`;
-  fillEl.style.width = `${Math.round(frac * 100)}%`;
-}).then((city) => {
-  progressEl.style.display = 'none';
-  window.__city = city;
-  cache = new TileCache(city);
-  window.__tiles = cache;
-  if (!fitted) { fitted = true; cam.fit(); }
+
+function flyToResult(r: SearchResult) {
+  if (!city) return;
+  if (r.plotId !== undefined) {
+    const p = city.plots.find((q) => q.id === r.plotId) ?? null;
+    cam.flyTo(r.at, 0.3);
+    select(p);
+    return;
+  }
+  const line = r.streetId !== undefined ? city.streets.find((s) => s.id === r.streetId)?.line
+    : city.districts.find((d) => d.id === r.districtId)?.polygon;
+  if (!line || line.length === 0) { cam.flyTo(r.at, cam.mpp); dirty = true; return; }
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const v of line) { x0 = Math.min(x0, v.x); y0 = Math.min(y0, v.y); x1 = Math.max(x1, v.x); y1 = Math.max(y1, v.y); }
+  const mpp = Math.max((x1 - x0) / (cam.w * 0.7), (y1 - y0) / (cam.h * 0.7), 0.3);
+  cam.flyTo({ x: (x0 + x1) / 2, y: (y0 + y1) / 2 }, mpp);
   dirty = true;
-}, (err) => {
-  if (err instanceof Error && err.message === 'superseded') return;
-  stageEl.textContent = `Generation failed: ${err?.message ?? err}`;
+}
+
+const ui = createUI(document.getElementById('app')!, {
+  newCity: (input) => start(input, true),
+  search: (q) => index?.search(q) ?? [],
+  choose: flyToResult,
 });
+
+function start(input: string, refit: boolean) {
+  const text = input.trim() === '' ? '1' : input.trim();
+  const u = new URL(location.href);
+  u.searchParams.set('seed', text);
+  history.replaceState(null, '', u);
+  ui.setSeed(text);
+  ui.setStats(null);
+  select(null);
+  progressEl.style.display = '';
+  stageEl.textContent = 'Generating city…';
+  fillEl.style.width = '0';
+  window.__cityReady = false;
+  drawnOnce = false;
+  cache = null; city = null; pick = null; index = null; selected = null;
+  dirty = true;
+  client.generate(seedFromInput(text), size, (stage, frac) => {
+    stageEl.textContent = `Generating city: ${stage}`;
+    fillEl.style.width = `${Math.round(frac * 100)}%`;
+  }).then((c) => {
+    progressEl.style.display = 'none';
+    city = c;
+    window.__city = c;
+    cache = new TileCache(c);
+    window.__tiles = cache;
+    pick = makePicker(c);
+    index = new SearchIndex(c);
+    const warm = index;
+    setTimeout(() => warm.search('a', 1), 300); // build the index off the first keystroke
+    ui.setStats(c);
+    if (refit || !fitted) { fitted = true; cam.fit(); }
+    dirty = true;
+  }, (err) => {
+    if (err instanceof Error && err.message === 'superseded') return;
+    stageEl.textContent = `Generation failed: ${err?.message ?? err}`;
+  });
+}
+
+window.__debug = {
+  sampleAddress() {
+    if (!city) return '';
+    const mid = Math.floor(city.plots.length / 2);
+    for (let k = 0; k < city.plots.length; k++) {
+      const p = city.plots[(mid + k) % city.plots.length];
+      if (p.address.number !== undefined && p.address.numberTo === undefined && !p.address.name) return formatAddress(p);
+    }
+    return '';
+  },
+};
+
+start(seedText, false);
