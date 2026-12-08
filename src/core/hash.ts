@@ -1,3 +1,4 @@
+import type { City } from '../model/types';
 // Stable, engine-independent hashing (integer maths only).
 
 const FNV_OFFSET = 0x811c9dc5;
@@ -32,4 +33,52 @@ export function hashNumbers(a: ArrayLike<number>, h: number = FNV_OFFSET): numbe
     x = mixWord(x, Math.floor(q / 4294967296) | 0);
   }
   return x >>> 0;
+}
+
+/**
+ * Canonical digest of a city: nodes, edges, plots (id, footprint, type, address, units),
+ * districts, streets, transfers, in id order. stats.genMs is excluded. Coordinates are quantised
+ * to 1e-3 by hashNumbers.
+ */
+export function hashCity(c: City): number {
+  let h = FNV_OFFSET;
+  const str = (s: string | undefined): void => { h = fnv1a32(s === undefined ? '\u0000' : `${s}\u0001`, h); };
+  const nums = (a: number[]): void => { h = hashNumbers(a, h); };
+  nums([c.version, c.seed, c.size, c.centre.x, c.centre.y]);
+  nums([c.roads.nodes.length]);
+  for (const n of c.roads.nodes) nums([n.id, n.x, n.y]);
+  nums([c.roads.edges.length]);
+  for (const e of c.roads.edges) {
+    nums([e.id, e.a, e.b, e.width, e.bridge ? 1 : 0, e.pts.length]);
+    str(e.cls); str(e.streetId);
+    for (const p of e.pts) nums([p.x, p.y]);
+  }
+  nums([c.rail.nodes.length]);
+  for (const n of c.rail.nodes) { nums([n.id, n.x, n.y]); str(n.station?.name); nums([n.station ? (n.station.terminus ? 2 : 1) : 0]); }
+  for (const e of c.rail.edges) { nums([e.id, e.a, e.b, e.bridge ? 1 : 0, e.pts.length]); for (const p of e.pts) nums([p.x, p.y]); }
+  for (const n of c.waterGraph.nodes) { nums([n.id, n.x, n.y]); str(n.kind); }
+  for (const e of c.waterGraph.edges) { nums([e.id, e.a, e.b]); str(e.kind); for (const p of e.pts) nums([p.x, p.y]); }
+  for (const d of c.districts) {
+    nums([d.id, d.area, d.polygon.length]); str(d.name); str(d.type); str(d.lean);
+    for (const p of d.polygon) nums([p.x, p.y]);
+  }
+  for (const s of c.streets) {
+    nums([s.length, s.districtId, s.scale, s.skip13 ? 1 : 0, s.edgeIds.length, ...s.edgeIds]);
+    str(s.id); str(s.name); str(s.word); str(s.cls);
+  }
+  nums([c.plots.length]);
+  for (const p of c.plots) {
+    str(p.id); str(p.streetId); str(p.type);
+    nums([p.side, p.s0, p.s1, p.districtId, p.dwellings, p.businessUnits, p.seed]);
+    for (const f of p.footprint) nums([f.x, f.y]);
+    const a = p.address;
+    str(a.street); str(a.name);
+    nums([a.number ?? -1, a.numberTo ?? -1]);
+    if (a.subUnits) for (const u of a.subUnits) str(u);
+  }
+  for (const o of c.openSpaces) { str(o.id); str(o.kind); str(o.name); for (const p of o.polygon) nums([p.x, p.y]); }
+  for (const s of c.shopping) { str(s.id); str(s.kind); str(s.name); nums([s.districtId]); for (const id of s.streetIds) str(id); }
+  for (const t of c.transfers) { str(t.id); str(t.kind); nums([t.roadNode, t.railNode ?? -1, t.waterNode ?? -1]); }
+  nums([c.stats.dwellings, c.stats.residents, c.stats.businessUnits, c.stats.plots]);
+  return h >>> 0;
 }

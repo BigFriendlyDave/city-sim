@@ -1,69 +1,56 @@
 import { expect } from 'vitest';
-import { generateTerrain } from '../../src/gen/terrain';
-import { generateWater } from '../../src/gen/water';
+import { runPipeline } from '../../src/gen/city';
+import type { Pipeline } from '../../src/gen/city';
 import { RoadGraph } from '../../src/gen/roadgraph';
-import { placeCentre, buildCentreGrid } from '../../src/gen/centre';
-import { buildMainRoads } from '../../src/gen/mainroads';
-import { buildMotorways } from '../../src/gen/motorways';
-import { buildRail } from '../../src/gen/rail';
-import { buildDistricts } from '../../src/gen/districts';
-import { buildLocalStreets } from '../../src/gen/streets';
-import { assembleStreets } from '../../src/gen/streetnet';
-import { nameDistricts, nameStations, nameStreets } from '../../src/gen/names';
-import type { Landmark } from '../../src/gen/names';
-import { buildPlots } from '../../src/gen/plots';
 import { dist, pointAtChainage, polylineLength, segIntersect } from '../../src/core/geom';
 import { hashNumbers } from '../../src/core/hash';
 import type { Vec2 } from '../../src/core/geom';
 
 /** Pipeline up to districts (terrain, water, centre, grid, main roads, motorways, rail, districts). */
 export function buildToDistricts(seed: number, size: number) {
-  const t = generateTerrain(seed, size);
-  const w = generateWater(seed, t);
-  const { centre, gridAngle, gridPolygon } = placeCentre(seed, t, w);
-  const g = new RoadGraph(size);
-  buildCentreGrid(seed, t, centre, gridAngle, g, w.isWater);
-  const main = buildMainRoads(seed, t, w, centre, g, gridPolygon);
-  const motor = buildMotorways(seed, t, w, centre, gridPolygon, g);
-  const rail = buildRail(seed, t, w, centre, gridPolygon, g);
-  /** Motorway routes (inner first) as edge ids valid until local streets compact the graph. */
-  const motorRoutes = motor.routes.map((ids) => g.lineage(ids));
-  const d = buildDistricts(seed, t, w, g, rail, centre, gridPolygon);
-  return { seed, size, t, w, g, main, motor, motorRoutes, rail, centre, gridAngle, gridPolygon, districts: d.districts, districtAt: d.districtAt };
+  const p = runPipeline(seed, { size, until: 'districts' }) as Required<Pipeline>;
+  return {
+    seed, size, t: p.t, w: p.w, g: p.g, main: p.main, motor: p.motor, motorRoutes: p.motorRoutes, rail: p.rail,
+    centre: p.centre, gridAngle: p.gridAngle, gridPolygon: p.gridPolygon, districts: p.districts, districtAt: p.districtAt,
+  };
 }
 
 /** Pipeline up to local streets (adds local/lane edges to g in place). */
 export function buildToStreets(seed: number, size: number) {
-  const b = buildToDistricts(seed, size);
   /** Geometry of the edges that existed before the local-streets stage (ids change in that stage). */
-  const preEdges = b.g.edges.map((e) => ({ cls: e.cls, bridge: e.bridge, pts: e.pts.map((p) => ({ x: p.x, y: p.y })) }));
-  const { underpasses } = buildLocalStreets(seed, b.t, b.districts, b.districtAt, b.w.isWater, b.rail.corridor, b.g);
-  return { ...b, preEdges, underpasses };
+  let preEdges: { cls: string; bridge: boolean; pts: Vec2[] }[] = [];
+  const p = runPipeline(seed, {
+    size, until: 'local',
+    before: (stage, q) => {
+      if (stage === 'local') preEdges = q.g!.edges.map((e) => ({ cls: e.cls, bridge: e.bridge, pts: e.pts.map((v) => ({ x: v.x, y: v.y })) }));
+    },
+  }) as Required<Pipeline>;
+  return { ...pipelineFields(p), preEdges, underpasses: p.underpasses };
+}
+
+function pipelineFields(p: Required<Pipeline>) {
+  return {
+    seed: p.seed, size: p.size, t: p.t, w: p.w, g: p.g, main: p.main, motor: p.motor, motorRoutes: p.motorRoutes, rail: p.rail,
+    centre: p.centre, gridAngle: p.gridAngle, gridPolygon: p.gridPolygon, districts: p.districts, districtAt: p.districtAt,
+  };
 }
 
 /** Pipeline up to named streets: assembles streets, names districts, stations and streets (edges relabelled). */
 export function buildToNames(seed: number, size: number) {
-  const b = buildToStreets(seed, size);
-  const streets = assembleStreets(b.g, b.centre, b.districtAt);
-  nameDistricts(seed, b.districts);
-  nameStations(b.rail.nodes, b.districts, b.districtAt);
-  const landmarks: Landmark[] = [];
-  for (const n of b.rail.nodes) if (n.station) landmarks.push({ kind: 'station', at: { x: n.x, y: n.y }, name: n.station.name });
-  for (const wb of b.w.bodies) {
-    if (wb.kind === 'canal' && wb.centreline.length) landmarks.push({ kind: 'canal', at: wb.centreline[Math.floor(wb.centreline.length / 2)], name: 'Canal' });
-  }
-  nameStreets(seed, streets, b.districts, b.t, landmarks, b.g);
-  return { ...b, streets, landmarks };
+  let preEdges: { cls: string; bridge: boolean; pts: Vec2[] }[] = [];
+  const p = runPipeline(seed, {
+    size, until: 'names',
+    before: (stage, q) => {
+      if (stage === 'local') preEdges = q.g!.edges.map((e) => ({ cls: e.cls, bridge: e.bridge, pts: e.pts.map((v) => ({ x: v.x, y: v.y })) }));
+    },
+  }) as Required<Pipeline>;
+  return { ...pipelineFields(p), preEdges, underpasses: p.underpasses, streets: p.streets, landmarks: p.landmarks };
 }
 
 /** Pipeline up to plots (temporary plot ids). */
 export function buildToPlots(seed: number, size: number) {
-  const b = buildToNames(seed, size);
-  const res = buildPlots(seed, {
-    size, terrain: b.t, roads: b.g, streets: b.streets, districts: b.districts, districtAt: b.districtAt,
-    isWater: b.w.isWater, corridor: b.rail.corridor, rail: b.rail, centre: b.centre, gridAngle: b.gridAngle,
-  });
-  return { ...b, ...res };
+  const p = runPipeline(seed, { size, until: 'plots' }) as Required<Pipeline>;
+  return { ...pipelineFields(p), underpasses: p.underpasses, streets: p.streets, landmarks: p.landmarks, plots: p.plots, openSpaces: p.openSpaces, shopping: p.shopping };
 }
 
 /** Order-sensitive digest of a road graph (node positions, edge ends, attributes and geometry). */

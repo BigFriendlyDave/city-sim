@@ -1,0 +1,161 @@
+import { GENERATOR_VERSION } from '../model/types';
+import type { City, District, OpenSpace, Plot, ShoppingArea, Street, Terrain, Transfer } from '../model/types';
+import type { Vec2 } from '../core/geom';
+import { generateTerrain } from './terrain';
+import { generateWater } from './water';
+import type { Water } from './water';
+import { RoadGraph } from './roadgraph';
+import { placeCentre, buildCentreGrid } from './centre';
+import { buildMainRoads } from './mainroads';
+import { buildMotorways } from './motorways';
+import { buildRail } from './rail';
+import { buildDistricts } from './districts';
+import { buildLocalStreets } from './streets';
+import { assembleStreets } from './streetnet';
+import { nameDistricts, nameStations, nameStreets } from './names';
+import type { Landmark } from './names';
+import { buildPlots } from './plots';
+import { assignAddresses } from './addressing';
+import { assignUnits, subUnits, PEOPLE_PER_DWELLING, TARGET_RESIDENTS } from './units';
+import { buildTransfers } from './transfers';
+
+export { hashCity } from '../core/hash';
+
+export const DEFAULT_SIZE = 15000;
+
+/** Pipeline stages in execution order (the one source of truth for the ordering). */
+export const STAGES = [
+  'terrain', 'water', 'centre', 'roads', 'rail', 'districts', 'local', 'streets', 'names', 'plots', 'addressing', 'units', 'transfers',
+] as const;
+export type StageName = (typeof STAGES)[number];
+
+export interface GenOptions {
+  size?: number;
+  onProgress?: (stage: string, frac: number) => void;
+}
+
+/** Everything the stages produce, filled in as the pipeline advances. */
+export interface Pipeline {
+  seed: number;
+  size: number;
+  t: Terrain;
+  w: Water;
+  centre: Vec2;
+  gridAngle: number;
+  gridPolygon: Vec2[];
+  g: RoadGraph;
+  main: ReturnType<typeof buildMainRoads>;
+  motor: ReturnType<typeof buildMotorways>;
+  /** Motorway routes (inner first) as edge ids valid until local streets compact the graph. */
+  motorRoutes: number[][];
+  rail: ReturnType<typeof buildRail>;
+  districts: District[];
+  districtAt: (x: number, y: number) => number;
+  underpasses: Vec2[];
+  streets: Street[];
+  landmarks: Landmark[];
+  plots: Plot[];
+  openSpaces: OpenSpace[];
+  shopping: ShoppingArea[];
+  transfers: Transfer[];
+}
+
+export interface RunOptions extends GenOptions {
+  /** Last stage to run (default: all). */
+  until?: StageName;
+  /** Called just before a stage runs. */
+  before?: (stage: StageName, p: Partial<Pipeline>) => void;
+  /** Called after a stage with its elapsed milliseconds. */
+  onStageTime?: (stage: StageName, ms: number) => void;
+}
+
+const now = (): number => (typeof performance !== 'undefined' ? performance.now() : 0);
+
+/**
+ * Run the pipeline up to `until`. Each stage function derives its own sub-seed from `seed`
+ * (deriveSeed(seed, '<stage>')), so the stages are independent of one another's random draws.
+ */
+export function runPipeline(seed: number, opts: RunOptions = {}): Partial<Pipeline> {
+  const size = opts.size ?? DEFAULT_SIZE;
+  const last = STAGES.indexOf(opts.until ?? 'transfers');
+  const p: Partial<Pipeline> = { seed, size };
+  const k = size / DEFAULT_SIZE;
+  const run: Record<StageName, () => void> = {
+    terrain: () => { p.t = generateTerrain(seed, size); },
+    water: () => { p.w = generateWater(seed, p.t!); },
+    centre: () => {
+      const c = placeCentre(seed, p.t!, p.w!);
+      p.centre = c.centre; p.gridAngle = c.gridAngle; p.gridPolygon = c.gridPolygon;
+      p.g = new RoadGraph(size);
+      buildCentreGrid(seed, p.t!, c.centre, c.gridAngle, p.g, p.w!.isWater);
+    },
+    roads: () => {
+      p.main = buildMainRoads(seed, p.t!, p.w!, p.centre!, p.g!, p.gridPolygon!);
+      p.motor = buildMotorways(seed, p.t!, p.w!, p.centre!, p.gridPolygon!, p.g!);
+    },
+    rail: () => {
+      p.rail = buildRail(seed, p.t!, p.w!, p.centre!, p.gridPolygon!, p.g!);
+      // Edge ids of each motorway route, including pieces split by the rail stage; valid until local streets compact the graph.
+      p.motorRoutes = p.motor!.routes.map((ids) => p.g!.lineage(ids));
+    },
+    districts: () => {
+      const d = buildDistricts(seed, p.t!, p.w!, p.g!, p.rail!, p.centre!, p.gridPolygon!);
+      p.districts = d.districts; p.districtAt = d.districtAt;
+    },
+    local: () => {
+      p.underpasses = buildLocalStreets(seed, p.t!, p.districts!, p.districtAt!, p.w!.isWater, p.rail!.corridor, p.g!).underpasses;
+    },
+    streets: () => { p.streets = assembleStreets(p.g!, p.centre!, p.districtAt!); },
+    names: () => {
+      nameDistricts(seed, p.districts!);
+      nameStations(p.rail!.nodes, p.districts!, p.districtAt!);
+      const landmarks: Landmark[] = [];
+      for (const n of p.rail!.nodes) if (n.station) landmarks.push({ kind: 'station', at: { x: n.x, y: n.y }, name: n.station.name });
+      for (const wb of p.w!.bodies) {
+        if (wb.kind === 'canal' && wb.centreline.length) landmarks.push({ kind: 'canal', at: wb.centreline[Math.floor(wb.centreline.length / 2)], name: 'Canal' });
+      }
+      p.landmarks = landmarks;
+      nameStreets(seed, p.streets!, p.districts!, p.t!, landmarks, p.g!);
+    },
+    plots: () => {
+      const res = buildPlots(seed, {
+        size, terrain: p.t!, roads: p.g!, streets: p.streets!, districts: p.districts!, districtAt: p.districtAt!,
+        isWater: p.w!.isWater, corridor: p.rail!.corridor, rail: p.rail!, centre: p.centre!, gridAngle: p.gridAngle!,
+      });
+      p.plots = res.plots; p.openSpaces = res.openSpaces; p.shopping = res.shopping;
+    },
+    addressing: () => { assignAddresses(seed, p.streets!, p.plots!); },
+    units: () => {
+      assignUnits(seed, p.plots!, TARGET_RESIDENTS, k * k);
+      for (const pl of p.plots!) { const u = subUnits(pl); if (u.length) pl.address.subUnits = u; }
+    },
+    transfers: () => { p.transfers = buildTransfers(seed, p.g!, p.rail!, p.w!.graph, p.w!, p.centre!); },
+  };
+  let tStage = now();
+  for (let i = 0; i <= last; i++) {
+    const name = STAGES[i];
+    opts.before?.(name, p);
+    run[name]();
+    const t = now();
+    opts.onStageTime?.(name, t - tStage);
+    tStage = t;
+    opts.onProgress?.(name, (i + 1) / (STAGES.length + 1));
+  }
+  return p;
+}
+
+/** Generate the whole city for a seed. */
+export function generateCity(seed: number, opts: GenOptions & { onStageTime?: RunOptions['onStageTime'] } = {}): City {
+  const t0 = now();
+  const p = runPipeline(seed, opts) as Pipeline;
+  let dwellings = 0, businessUnits = 0;
+  for (const pl of p.plots) { dwellings += pl.dwellings; businessUnits += pl.businessUnits; }
+  const city: City = {
+    version: GENERATOR_VERSION, seed, size: p.size, centre: p.centre, terrain: p.t, water: p.w.bodies, waterGraph: p.w.graph,
+    roads: { nodes: p.g.nodes, edges: p.g.edges }, rail: { nodes: p.rail.nodes, edges: p.rail.edges },
+    districts: p.districts, streets: p.streets, plots: p.plots, openSpaces: p.openSpaces, shopping: p.shopping, transfers: p.transfers,
+    stats: { dwellings, residents: dwellings * PEOPLE_PER_DWELLING, businessUnits, plots: p.plots.length, genMs: now() - t0 },
+  };
+  opts.onProgress?.('done', 1);
+  return city;
+}
