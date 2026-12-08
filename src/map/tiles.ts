@@ -1,0 +1,316 @@
+import type { BBox, Vec2 } from '../core/geom';
+import { SpatialGrid } from '../core/spatial';
+import type { City, GEdge, Plot } from '../model/types';
+import { COLORS, FOOTPRINT_MIN_Z, ROAD_ORDER, ROAD_STYLE, SHOP_TYPES } from './style';
+
+export const MAX_Z = 9;
+const now = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+
+type Ctx = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
+type TileCanvas = HTMLCanvasElement | OffscreenCanvas;
+
+function makeCanvas(w: number, h: number): TileCanvas {
+  if (typeof OffscreenCanvas !== 'undefined') return new OffscreenCanvas(w, h);
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  return c;
+}
+
+const hits = (a: BBox, b: BBox): boolean => a.minX <= b.maxX && a.maxX >= b.minX && a.minY <= b.maxY && a.maxY >= b.minY;
+
+function boxOf(pts: Vec2[]): BBox {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const p of pts) {
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  }
+  return { minX, minY, maxX, maxY };
+}
+
+interface Boxed<T> { item: T; box: BBox }
+
+export class TileCache {
+  private readonly tiles = new Map<string, TileCanvas>();
+  private readonly pending = new Map<string, { z: number; tx: number; ty: number; seq: number }>();
+  private seq = 0;
+  private frame = 0;
+  private hill: TileCanvas | null | undefined;
+
+  private plotGrid: SpatialGrid<Plot> | null = null;
+  private edgeGrid: SpatialGrid<GEdge> | null = null;
+  private edgeBox = new Map<GEdge, BBox>();
+  private water: Boxed<Vec2[]>[] | null = null;
+  private parks: Boxed<Vec2[]>[] | null = null;
+  private rail: Boxed<{ pts: Vec2[]; bridge: boolean }>[] | null = null;
+  private lean: boolean[] = []; // districtId -> business?
+
+  constructor(private readonly city: City, private readonly tileSize = 256, private readonly maxTiles = 512) {
+    for (const d of city.districts) this.lean[d.id] = d.lean === 'business';
+  }
+
+  get tileCount(): number { return this.tiles.size; }
+
+  /** Cached tile, or null (and queued for rendering) when not rendered yet. */
+  get(z: number, tx: number, ty: number): CanvasImageSource | null {
+    const n = 1 << z;
+    if (z < 0 || z > MAX_Z || tx < 0 || ty < 0 || tx >= n || ty >= n) return null;
+    const key = `${z}/${tx}/${ty}`;
+    const t = this.tiles.get(key);
+    if (t) {
+      this.tiles.delete(key); // refresh LRU position
+      this.tiles.set(key, t);
+      return t as CanvasImageSource;
+    }
+    this.pending.set(key, { z, tx, ty, seq: ++this.seq });
+    return null;
+  }
+
+  /** Cached tile without queueing or LRU refresh. */
+  peek(z: number, tx: number, ty: number): CanvasImageSource | null {
+    return (this.tiles.get(`${z}/${tx}/${ty}`) as CanvasImageSource | undefined) ?? null;
+  }
+
+  /** Render queued tiles, most recently requested first, until budgetMs is spent (at least one). Returns tiles rendered. */
+  renderPending(budgetMs: number): number {
+    const t0 = now();
+    this.frame++;
+    let done = 0;
+    while (this.pending.size > 0) {
+      if (done > 0 && now() - t0 >= budgetMs) break;
+      let bestKey = '';
+      let best = -1;
+      for (const [k, p] of this.pending) {
+        if (p.seq > best) { best = p.seq; bestKey = k; }
+      }
+      const p = this.pending.get(bestKey)!;
+      this.pending.delete(bestKey);
+      this.tiles.set(bestKey, this.render(p.z, p.tx, p.ty));
+      done++;
+      while (this.tiles.size > this.maxTiles) {
+        const oldest = this.tiles.keys().next().value as string;
+        this.tiles.delete(oldest);
+      }
+    }
+    // Drop requests nobody has repeated for a while (the view moved on).
+    if (this.pending.size > 0 && this.frame % 30 === 0) {
+      const cutoff = this.seq - 400;
+      for (const [k, p] of this.pending) if (p.seq < cutoff) this.pending.delete(k);
+    }
+    return done;
+  }
+
+  hasPending(): boolean { return this.pending.size > 0; }
+
+  // ---- indices -----------------------------------------------------------
+
+  private plotsIn(box: BBox): Plot[] {
+    if (!this.plotGrid) {
+      const g = new SpatialGrid<Plot>(this.city.size, 200);
+      for (const p of this.city.plots) g.insert(p, boxOf(p.footprint));
+      this.plotGrid = g;
+    }
+    return this.plotGrid.query(box);
+  }
+
+  private edgesIn(box: BBox): GEdge[] {
+    if (!this.edgeGrid) {
+      const g = new SpatialGrid<GEdge>(this.city.size, 300);
+      for (const e of this.city.roads.edges) {
+        const b = boxOf(e.pts);
+        this.edgeBox.set(e, b);
+        g.insert(e, b);
+      }
+      this.edgeGrid = g;
+    }
+    return this.edgeGrid.query(box).filter((e) => hits(this.edgeBox.get(e)!, box));
+  }
+
+  private static polys(list: Vec2[][]): Boxed<Vec2[]>[] {
+    return list.map((p) => ({ item: p, box: boxOf(p) }));
+  }
+
+  // ---- drawing -----------------------------------------------------------
+
+  private hillshade(): TileCanvas | null {
+    if (this.hill !== undefined) return this.hill;
+    this.hill = null;
+    const t = this.city.terrain;
+    const w = t.w, h = t.h;
+    if (!(w > 2 && h > 2)) return null;
+    const c = makeCanvas(w, h);
+    const ctx = c.getContext('2d') as Ctx | null;
+    if (!ctx || typeof ctx.createImageData !== 'function') return null;
+    const img = ctx.createImageData(w, h);
+    const d = img.data;
+    const H = t.height;
+    const k = 3 / (2 * t.cell);
+    for (let j = 0; j < h; j++) {
+      const j0 = j > 0 ? j - 1 : j, j1 = j < h - 1 ? j + 1 : j;
+      for (let i = 0; i < w; i++) {
+        const i0 = i > 0 ? i - 1 : i, i1 = i < w - 1 ? i + 1 : i;
+        const gx = (H[j * w + i1] - H[j * w + i0]) * k;
+        const gy = (H[j1 * w + i] - H[j0 * w + i]) * k;
+        const s = (gx + gy) * 0.7071; // light from the north-west
+        const a = Math.min(0.2, Math.abs(s) * 0.6);
+        const o = (j * w + i) * 4;
+        const v = s > 0 ? 255 : 70;
+        d[o] = v; d[o + 1] = v; d[o + 2] = v + (s > 0 ? 0 : 20);
+        d[o + 3] = Math.round(a * 255);
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    this.hill = c;
+    return c;
+  }
+
+  private render(z: number, tx: number, ty: number): TileCanvas {
+    const S = this.tileSize;
+    const canvas = makeCanvas(S, S);
+    const ctx = canvas.getContext('2d') as Ctx | null;
+    if (!ctx) return canvas;
+    const city = this.city;
+    const span = city.size / (1 << z);
+    const x0 = tx * span, y0 = ty * span;
+    const k = S / span; // px per metre
+    const mpp = 1 / k;
+    const margin = 8 * mpp;
+    const box: BBox = { minX: x0 - margin, minY: y0 - margin, maxX: x0 + span + margin, maxY: y0 + span + margin };
+
+    // land
+    ctx.fillStyle = COLORS.land;
+    ctx.fillRect(0, 0, S, S);
+    const hill = this.hillshade();
+    if (hill) {
+      const t = city.terrain;
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(hill as CanvasImageSource, x0 / t.cell, y0 / t.cell, span / t.cell, span / t.cell, 0, 0, S, S);
+    }
+
+    const trace = (pts: Vec2[], close: boolean) => {
+      let lx = (pts[0].x - x0) * k, ly = (pts[0].y - y0) * k;
+      ctx.moveTo(lx, ly);
+      const n = pts.length;
+      for (let i = 1; i < n; i++) {
+        const px = (pts[i].x - x0) * k, py = (pts[i].y - y0) * k;
+        if (i < n - 1 && Math.abs(px - lx) < 0.4 && Math.abs(py - ly) < 0.4) continue;
+        ctx.lineTo(px, py);
+        lx = px; ly = py;
+      }
+      if (close) ctx.closePath();
+    };
+
+    // open spaces
+    if (!this.parks) this.parks = TileCache.polys(city.openSpaces.map((o) => o.polygon));
+    ctx.fillStyle = COLORS.park;
+    ctx.beginPath();
+    for (const p of this.parks) if (hits(p.box, box)) trace(p.item, true);
+    ctx.fill();
+
+    // water
+    if (!this.water) this.water = TileCache.polys(city.water.map((w) => w.polygon));
+    ctx.fillStyle = COLORS.water;
+    ctx.beginPath();
+    for (const p of this.water) if (hits(p.box, box)) trace(p.item, true);
+    ctx.fill();
+
+    // rail
+    if (!this.rail) this.rail = city.rail.edges.map((e) => ({ item: { pts: e.pts, bridge: e.bridge }, box: boxOf(e.pts) }));
+    const railW = Math.max(1.4, 3 * k);
+    ctx.lineCap = 'butt';
+    ctx.lineJoin = 'round';
+    for (const bridge of [false, true]) {
+      const sel = this.rail.filter((r) => r.item.bridge === bridge && hits(r.box, box));
+      if (!sel.length) continue;
+      if (bridge) {
+        ctx.strokeStyle = COLORS.bridgeCasing;
+        ctx.lineWidth = railW + 2;
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        for (const r of sel) trace(r.item.pts, false);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = COLORS.rail;
+      ctx.lineWidth = railW;
+      ctx.setLineDash([railW * 3 + 2, railW * 2 + 1]);
+      ctx.beginPath();
+      for (const r of sel) trace(r.item.pts, false);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+
+    // roads
+    const edges = this.edgesIn(box);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    const strokeClass = (list: GEdge[], cls: (typeof ROAD_ORDER)[number], bridge: boolean) => {
+      if (!list.length) return;
+      const st = ROAD_STYLE[cls];
+      // width varies by edge; bucket by rounded pixel width to keep path batching.
+      const buckets = new Map<number, GEdge[]>();
+      for (const e of list) {
+        const wpx = Math.max(st.minPx, e.width * k);
+        const key = Math.round(wpx * 2) / 2;
+        const b = buckets.get(key);
+        if (b) b.push(e); else buckets.set(key, [e]);
+      }
+      const dashed = cls === 'footpath';
+      for (const pass of [0, 1]) {
+        if (pass === 0 && !bridge && st.casePx === 0) continue;
+        for (const [wpx, es] of buckets) {
+          ctx.beginPath();
+          for (const e of es) trace(e.pts, false);
+          if (pass === 0) {
+            ctx.strokeStyle = bridge ? COLORS.bridgeCasing : st.casing;
+            ctx.lineWidth = wpx + 2 * (bridge ? st.casePx + 0.8 : st.casePx);
+            ctx.setLineDash([]);
+          } else {
+            ctx.strokeStyle = st.fill;
+            ctx.lineWidth = wpx;
+            ctx.setLineDash(dashed ? [3, 2] : []);
+          }
+          ctx.stroke();
+        }
+      }
+      ctx.setLineDash([]);
+    };
+    for (const bridge of [false, true]) {
+      for (const cls of ROAD_ORDER) {
+        if (z < ROAD_STYLE[cls].minZ) continue;
+        strokeClass(edges.filter((e) => e.cls === cls && !!e.bridge === bridge), cls, bridge);
+      }
+    }
+
+    // footprints
+    if (z >= FOOTPRINT_MIN_Z) {
+      const groups: [string, Plot[]][] = [[COLORS.housing, []], [COLORS.business, []], [COLORS.shopping, []]];
+      for (const p of this.plotsIn(box)) {
+        const fp = p.footprint;
+        if (fp.length < 3) continue;
+        if (SHOP_TYPES.has(p.type)) groups[2][1].push(p);
+        else if (this.lean[p.districtId]) groups[1][1].push(p);
+        else groups[0][1].push(p);
+      }
+      for (const [colour, ps] of groups) {
+        if (!ps.length) continue;
+        ctx.fillStyle = colour;
+        ctx.beginPath();
+        for (const p of ps) {
+          const f = p.footprint;
+          ctx.moveTo((f[0].x - x0) * k, (f[0].y - y0) * k);
+          for (let i = 1; i < f.length; i++) ctx.lineTo((f[i].x - x0) * k, (f[i].y - y0) * k);
+          ctx.closePath();
+        }
+        ctx.fill();
+        if (z >= 7) {
+          ctx.strokeStyle = 'rgba(90,70,40,0.35)';
+          ctx.lineWidth = 0.6;
+          ctx.stroke();
+        }
+      }
+    }
+    return canvas;
+  }
+}

@@ -1,5 +1,22 @@
 <!doctype html>
 <html lang="en">
-  <head><meta charset="utf-8" /><title>City generator</title></head>
-  <body><div id="app"></div></body>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no" />
+    <title>City generator</title>
+    <style>
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #e4e0d3; font-family: system-ui, sans-serif; }
+      #map { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; display: block; }
+      #map.drag { cursor: grabbing; }
+      #progress { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 320px; text-align: center; color: #444; }
+      #progress .bar { height: 8px; background: #d3cfc2; border-radius: 4px; overflow: hidden; margin-top: 8px; }
+      #progress .fill { height: 100%; width: 0; background: #5b8fc0; transition: width 0.15s; }
+    </style>
+  </head>
+  <body>
+    <canvas id="map"></canvas>
+    <div id="progress"><div id="stage">Generating city…</div><div class="bar"><div class="fill" id="fill"></div></div></div>
+    <div id="app"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
 </html>
