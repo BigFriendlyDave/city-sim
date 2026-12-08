@@ -180,7 +180,8 @@ function connectorTo(g: RoadGraph, p: Vec2, dir: Vec2, isWater: (x: number, y: n
  */
 function addConnectors(
   g: RoadGraph, pts: Vec2[], ics: number[], cr: Crossing[], isWater: (x: number, y: number) => boolean,
-): void {
+): number {
+  let added = 0;
   const L = polylineLength(pts);
   const marks = [{ s: 0, ic: ics.length > 0 && ics[0] < 1 }];
   for (const s of ics) if (s >= 1) marks.push({ s, ic: true });
@@ -202,6 +203,7 @@ function addConnectors(
           if (!q) continue;
           if (!g.addPolyline([pt, q], 'main', MAIN_WIDTH, { snap: BRANCH_SNAP }).length) continue;
           placed = sc;
+          added++;
           break;
         }
       }
@@ -209,6 +211,32 @@ function addConnectors(
       a = { s: placed, ic: true };
     }
   }
+  return added;
+}
+
+/**
+ * A motorway with no interchange onto the main network (small cities, where no main road crosses
+ * it cleanly and it is shorter than IC_MAX) gets one connector interchange: the chainage nearest
+ * the middle, BRANCH_CLEAR from any crossing, preferring IC_MIN from the fixed branch points.
+ * Returns true when one was added.
+ */
+function forceConnector(
+  g: RoadGraph, pts: Vec2[], fixed: number[], cr: Crossing[], isWater: (x: number, y: number) => boolean,
+): boolean {
+  const L = polylineLength(pts);
+  for (const gap of [IC_MIN, BRANCH_CLEAR, 0]) {
+    for (let o = 0; o <= L / 2; o += CONN_STEP) {
+      for (const sg of o === 0 ? [1] : [1, -1]) {
+        const sc = L / 2 + sg * o;
+        if (sc < BRANCH_CLEAR || sc > L - BRANCH_CLEAR) continue;
+        if (cr.some((c) => Math.abs(c.s - sc) < BRANCH_CLEAR) || fixed.some((f) => Math.abs(f - sc) < gap)) continue;
+        const { pt, dir } = pointAtChainage(pts, sc);
+        const q = connectorTo(g, pt, dir, isWater);
+        if (q && g.addPolyline([pt, q], 'main', MAIN_WIDTH, { snap: BRANCH_SNAP }).length) return true;
+      }
+    }
+  }
+  return false;
 }
 
 /**
@@ -444,7 +472,8 @@ export function buildMotorways(
   const chosen = picked.filter((c) => !c.fixed).map((c) => c.pt);
   const routes: number[][] = [];
   routes.push(roads.addPolyline(inner, 'motorway', MOTORWAY_WIDTH, { snap: CLUSTER_SNAP, gradeSeparated: { junctions: chosen } }));
-  addConnectors(roads, inner, picked.map((c) => c.s), crIn, isWater);
+  const conns = addConnectors(roads, inner, picked.map((c) => c.s), crIn, isWater);
+  if (chosen.length === 0 && conns === 0) forceConnector(roads, inner, picked.map((c) => c.s), crIn, isWater);
 
   for (const b of branches) {
     const start = pointAtChainage(inner, b.s).pt;

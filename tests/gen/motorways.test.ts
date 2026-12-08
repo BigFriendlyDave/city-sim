@@ -3,6 +3,7 @@ import { buildToDistricts, buildToNames, checkMotorwayClearance, graphHash, impr
 import { buildPlots } from '../../src/gen/plots';
 import { RoadGraph } from '../../src/gen/roadgraph';
 import { chooseInterchanges } from '../../src/gen/motorways';
+import { runPipeline, type Pipeline } from '../../src/gen/city';
 import { STREET_WORDS } from '../../src/gen/names';
 import { dist, norm, polylineLength, pointAtChainage, segIntersect } from '../../src/core/geom';
 import type { Vec2 } from '../../src/core/geom';
@@ -246,6 +247,29 @@ describe('motorways determinism', () => {
   it('two runs give the same graph (size 6000 and full size)', () => {
     for (const size of [6000, 15000]) expect(graphHash(buildToDistricts(1, size).g)).toBe(graphHash(buildToDistricts(1, size).g));
   }, 60000);
+});
+
+describe('motorways in small cities', () => {
+  for (const size of [3000, 4000]) {
+    for (const seed of [1, 2, 5, 7]) {
+      it(`have an interchange and are reachable from the centre (seed ${seed}, size ${size})`, () => {
+        const b = buildToDistricts(seed, size);
+        const { g } = b;
+        const motor = g.edges.filter((e) => e.cls === 'motorway' && !g.isRemoved(e.id));
+        expect(motor.length).toBeGreaterThan(0);
+        const comp = g.componentOf(g.nearestNode(b.centre, 300));
+        expect(motor.filter((e) => !(comp.has(e.a) && comp.has(e.b))).length).toBe(0);
+        // interchanges join only motorway and main edges
+        for (const e of motor) for (const n of [e.a, e.b]) for (const id of g.edgesAt(n)) expect(['motorway', 'main']).toContain(g.edges[id].cls);
+      });
+    }
+  }
+  it('stays reachable in the finished city (seed 7, size 4000)', () => {
+    const c = runPipeline(7, { size: 4000 }) as Required<Pipeline>;
+    const g = c.g;
+    const comp = g.componentOf(g.nearestNode(c.centre, 300));
+    expect(g.edges.filter((e) => e.cls === 'motorway' && !g.isRemoved(e.id) && !(comp.has(e.a) && comp.has(e.b))).length).toBe(0);
+  });
 });
 
 describe('motorways, seeds 2-3 full size', () => {
