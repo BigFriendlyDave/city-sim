@@ -52,7 +52,9 @@ export function assignAddresses(seed: number, streets: Street[], plots: Plot[]):
     if (!a) { a = []; byStreet.set(p.streetId, a); }
     a.push(p);
   }
+  // Building names never repeat a street name ("Mackay Court" the tower vs Mackay Court the street).
   const usedNames = new Set<string>();
+  for (const s of streets) usedNames.add(s.name);
   for (const p of plots) if (p.address.name) usedNames.add(p.address.name);
   const usedIds = new Set<string>();
   const claim = (base: string): string => {

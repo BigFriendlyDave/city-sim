@@ -259,6 +259,13 @@ function cityChecks(size: number, seed: number) {
     }
   });
 
+  it('no building name equals a street name ("Flat 3, Mackay Court" is never ambiguous)', () => {
+    const streetNames = new Set(streets.map((s) => s.name));
+    const clash = plots.filter((p) => p.address.name && streetNames.has(p.address.name)).map((p) => `${p.address.name} on ${p.address.street}`);
+    expect(clash.slice(0, 5)).toEqual([]);
+    expect(clash.length).toBe(0);
+  });
+
   it('is stable: same ids on a second generation', () => {
     const again = buildToPlots(seed, size);
     assignAddresses(seed, again.streets, again.plots);
