@@ -241,6 +241,26 @@ export class RoadGraph implements Graph {
     return { node: onto, edge };
   }
 
+  /**
+   * Split edge eid exactly at its interior vertex vi (0 < vi < pts.length - 1) with a new node there
+   * (no snapping, so topology is unchanged). The first piece keeps the id; returns the appended id.
+   */
+  splitAtVertex(eid: number, vi: number): number {
+    const e = this.edges[eid];
+    if (vi <= 0 || vi >= e.pts.length - 1) return -1;
+    const at = e.pts[vi];
+    const node = this.addNode(at);
+    const first = e.pts.slice(0, vi + 1);
+    const second = e.pts.slice(vi);
+    const oldB = e.b;
+    e.pts = first;
+    e.b = node;
+    this.adj[node].push(eid);
+    const ob = this.adj[oldB];
+    ob.splice(ob.lastIndexOf(eid), 1);
+    return this.addEdge(node, oldB, second, e.cls, e.width, e.bridge, eid, e.streetId);
+  }
+
   /** Split edge eid at chainage s onto the node within CLUSTER of that point (or a new node there). */
   private splitNear(eid: number, s: number): { node: number; edge: number } {
     const e = this.edges[eid];

@@ -1,0 +1,157 @@
+import { describe, it, expect } from 'vitest';
+import { buildToStreets } from './helpers';
+import { assembleStreets, relabelEdges } from '../../src/gen/streetnet';
+import {
+  nameDistricts, nameStations, nameStreets, normaliseStreetName, curvature, meanGradient, STREET_WORDS,
+  type Landmark,
+} from '../../src/gen/names';
+import { STEM_POOL } from '../../src/gen/namedata';
+
+const DENY = [
+  'Sauchiehall', 'Buchanan', 'Argyle', 'Byres', 'Hope', 'Gordon', 'Bath', 'Renfield', 'Duke', 'Dumbarton',
+  'Paisley', 'Clarkston', 'Great Western', 'Maryhill', 'Gallowgate', 'Trongate', 'Dalmarnock', 'Pollokshaws',
+  'Hillhead', 'Partick', 'Govan', 'Gorbals', 'Anniesland', 'Possilpark', 'Springburn', 'Shettleston',
+  'Parkhead', 'Bridgeton', 'Cathcart', 'Langside', 'Shawlands', 'Pollokshields', 'Kelvinside', 'Dennistoun',
+  'Cambuslang', 'Rutherglen', 'Queen', 'Union', 'Hanover', 'Wellington', 'Nelson', 'Cowcaddens', 'Candleriggs',
+  'Saltmarket', 'Ingram', 'Jamaica', 'Cadogan', 'Elmbank', 'Garscube', 'Blythswood',
+].map((s) => s.toLowerCase());
+
+function build(seed: number, size: number) {
+  const b = buildToStreets(seed, size);
+  const streets = assembleStreets(b.g, b.centre, b.districtAt);
+  nameDistricts(seed, b.districts);
+  nameStations(b.rail.nodes, b.districts, b.districtAt);
+  const landmarks: Landmark[] = [];
+  for (const n of b.rail.nodes) if (n.station) landmarks.push({ kind: 'station', at: { x: n.x, y: n.y }, name: n.station.name });
+  for (const wb of b.w.bodies ?? []) {
+    if (wb.kind === 'canal' && wb.centreline.length) landmarks.push({ kind: 'canal', at: wb.centreline[Math.floor(wb.centreline.length / 2)], name: 'Canal' });
+  }
+  const map = nameStreets(seed, streets, b.districts, b.t, landmarks, b.g);
+  relabelEdges(b.g, map);
+  return { ...b, streets, landmarks };
+}
+
+function checkAll(B: ReturnType<typeof build>, full: boolean) {
+  const { streets, districts, g, t } = B;
+  const stemOf = (s: { name: string; word: string }) => s.name.slice(0, s.name.length - s.word.length - 1);
+  const degAt = (s: (typeof streets)[number]) => {
+    const e0 = g.edges[s.edgeIds[0]], e1 = g.edges[s.edgeIds[s.edgeIds.length - 1]];
+    const nearest = (e: typeof e0, p: { x: number; y: number }) => {
+      const a = g.nodes[e.a], b = g.nodes[e.b];
+      return Math.hypot(a.x - p.x, a.y - p.y) <= Math.hypot(b.x - p.x, b.y - p.y) ? e.a : e.b;
+    };
+    return [g.degree(nearest(e0, s.line[0])), g.degree(nearest(e1, s.line[s.line.length - 1]))];
+  };
+
+  it('district names are unique and at least 2 letters', () => {
+    const names = districts.map((d) => d.name);
+    expect(new Set(names).size).toBe(names.length);
+    for (const n of names) expect(n.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('every street is named, words allowed, full names unique, ids unique slugs matching edges', () => {
+    const allowed = new Set<string>(STREET_WORDS);
+    const seen = new Set<string>(), ids = new Set<string>();
+    for (const s of streets) {
+      expect(s.name.length).toBeGreaterThan(0);
+      expect(allowed.has(s.word)).toBe(true);
+      expect(s.name.endsWith(` ${s.word}`)).toBe(true);
+      expect(seen.has(s.name)).toBe(false);
+      seen.add(s.name);
+      expect(ids.has(s.id)).toBe(false);
+      ids.add(s.id);
+      expect(s.id).toMatch(/^[a-z0-9]+(-[a-z0-9]+)*$/);
+      for (const id of s.edgeIds) expect(g.edges[id].streetId).toBe(s.id);
+    }
+  });
+
+  it('word rules: Close, Crescent, Brae, main roads', () => {
+    let close = 0, cres = 0, brae = 0;
+    for (const s of streets) {
+      if (s.word === 'Close') {
+        close++;
+        expect(s.length).toBeLessThan(250);
+        expect(Math.min(...degAt(s))).toBe(1);
+      }
+      if (s.word === 'Crescent') { cres++; expect(curvature(s.line)).toBeLessThan(0.85); }
+      if (s.word === 'Brae') { brae++; expect(meanGradient(t, s.line)).toBeGreaterThanOrEqual(0.06); }
+      if (s.cls === 'main' || s.cls === 'motorway') expect(['Road', 'Street', 'Gate']).toContain(s.word);
+    }
+    console.log(`words: ${streets.length} streets, ${close} Close, ${cres} Crescent, ${brae} Brae`);
+    if (full) { expect(close).toBeGreaterThan(0); expect(cres).toBeGreaterThan(0); expect(brae).toBeGreaterThan(0); }
+  });
+
+  it('at least 3% of streets take their stem from a district or landmark', () => {
+    const dn = new Set(districts.map((d) => d.name));
+    const lm = new Set<string>(['Station', 'Canal', 'Riverside', 'Kirk', 'Park']);
+    for (const l of B.landmarks) lm.add(l.name.replace(/\s+(Station|Central)$/, ''));
+    const n = streets.filter((s) => dn.has(stemOf(s)) || lm.has(stemOf(s))).length;
+    console.log(`landmark/district stems: ${n}/${streets.length}`);
+    expect(n / streets.length).toBeGreaterThanOrEqual(0.03);
+  });
+
+  it('avoids real Glasgow names', () => {
+    for (const s of streets) {
+      for (const w of s.name.toLowerCase().split(/\s+/)) expect(DENY).not.toContain(w);
+      expect(DENY).not.toContain(s.name.toLowerCase().replace(/\s+\w+$/, ''));
+    }
+    for (const d of districts) for (const w of d.name.toLowerCase().split(/\s+/)) expect(DENY).not.toContain(w);
+  });
+
+  it('scale follows district type; orientation untouched', () => {
+    const by = new Map(districts.map((d) => [d.id, d.type]));
+    for (const s of streets) {
+      const ty = by.get(s.districtId)!;
+      const want = ['villa', 'scheme', 'estate'].includes(ty) ? 7 : ['industrial', 'docks', 'business_park'].includes(ty) ? 12 : 5;
+      expect(s.scale).toBe(want);
+    }
+  });
+
+  it('station names are unique and real', () => {
+    const names = B.rail.nodes.filter((n) => n.station).map((n) => n.station!.name);
+    expect(names.length).toBeGreaterThan(0);
+    expect(new Set(names).size).toBe(names.length);
+    for (const n of names) expect(n).not.toMatch(/^Station \d+$/);
+    expect(B.rail.nodes.filter((n) => n.station?.terminus).every((n) => n.station!.name.endsWith(' Central'))).toBe(true);
+  });
+}
+
+describe('names, size 6000', () => {
+  for (const seed of [1, 2]) {
+    describe(`seed ${seed}`, () => checkAll(build(seed, 6000), false));
+  }
+
+  it('is deterministic', () => {
+    const a = build(1, 6000), b = build(1, 6000);
+    expect(b.streets.map((s) => s.id)).toEqual(a.streets.map((s) => s.id));
+    expect(b.districts.map((d) => d.name)).toEqual(a.districts.map((d) => d.name));
+  });
+});
+
+describe('names, full size seed 1', () => {
+  const B = build(1, 15000);
+  it('assemble + name speed', () => {
+    const b = buildToStreets(1, 15000);
+    nameDistricts(1, b.districts);
+    const t0 = performance.now();
+    const s2 = assembleStreets(b.g, b.centre, b.districtAt);
+    nameStreets(1, s2, b.districts, b.t, [], b.g);
+    const ms = performance.now() - t0;
+    console.log(`full-size assemble+name: ${ms.toFixed(0)} ms for ${s2.length} streets`);
+    expect(ms).toBeLessThan(1500);
+  }, 60000);
+  checkAll(B, true);
+});
+
+describe('helpers', () => {
+  it('normaliseStreetName', () => {
+    expect(normaliseStreetName('45 Hamilton St.')).toBe('45 hamilton street');
+    expect(normaliseStreetName('12 Oak Ave, ')).toBe('12 oak avenue');
+    expect(normaliseStreetName('Kelvin Gdns')).toBe('kelvin gardens');
+    expect(normaliseStreetName('A Rd Dr Cres Pl Ct Sq Ter Terr Av')).toBe('a road drive crescent place court square terrace terrace avenue');
+  });
+  it('stem pool has at least 300 stems with no real Glasgow names', () => {
+    expect(STEM_POOL.length).toBeGreaterThanOrEqual(300);
+    for (const s of STEM_POOL) expect(DENY).not.toContain(s.toLowerCase());
+  });
+});
