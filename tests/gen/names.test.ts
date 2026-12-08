@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { buildToStreets } from './helpers';
-import { assembleStreets, relabelEdges } from '../../src/gen/streetnet';
+import { assembleStreets } from '../../src/gen/streetnet';
 import {
   nameDistricts, nameStations, nameStreets, normaliseStreetName, curvature, meanGradient, STREET_WORDS,
   type Landmark,
@@ -26,8 +26,7 @@ function build(seed: number, size: number) {
   for (const wb of b.w.bodies ?? []) {
     if (wb.kind === 'canal' && wb.centreline.length) landmarks.push({ kind: 'canal', at: wb.centreline[Math.floor(wb.centreline.length / 2)], name: 'Canal' });
   }
-  const map = nameStreets(seed, streets, b.districts, b.t, landmarks, b.g);
-  relabelEdges(b.g, map);
+  nameStreets(seed, streets, b.districts, b.t, landmarks, b.g);
   return { ...b, streets, landmarks };
 }
 
@@ -79,6 +78,21 @@ function checkAll(B: ReturnType<typeof build>, full: boolean) {
     }
     console.log(`words: ${streets.length} streets, ${close} Close, ${cres} Crescent, ${brae} Brae`);
     if (full) { expect(close).toBeGreaterThan(0); expect(cres).toBeGreaterThan(0); expect(brae).toBeGreaterThan(0); }
+  });
+
+  it('street words respect length caps (also landmark-claimed names)', () => {
+    const cap: Record<string, number> = { Wynd: 300, Lane: 300, Place: 400, Court: 400, Square: 400, Gardens: 500, Terrace: 900, Brae: 900, Close: 250 };
+    for (const s of streets) if (cap[s.word] !== undefined) expect(s.length, s.name).toBeLessThanOrEqual(cap[s.word]);
+  });
+
+  it('after nameStreets every non-footpath edge carries an existing street id', () => {
+    const ids = new Set(streets.map((s) => s.id));
+    for (const e of g.edges) {
+      if (e.cls === 'footpath') continue;
+      expect(e.streetId, `edge ${e.id}`).toBeDefined();
+      expect(e.streetId!.startsWith('#')).toBe(false);
+      expect(ids.has(e.streetId!)).toBe(true);
+    }
   });
 
   it('at least 3% of streets take their stem from a district or landmark', () => {

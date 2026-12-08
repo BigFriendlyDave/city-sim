@@ -42,11 +42,11 @@ Hay Kennedy Livingstone Lockhart Mitchell Orr Primrose Pringle Sandeman Tennant 
 
 const NATURE = `Alder Ash Aspen Beech Birch Bramble Broom Bracken Cedar Chestnut Clover Elder Elm Fern Fir Gorse
 Hawthorn Hazel Heather Holly Hornbeam Juniper Larch Laurel Lime Linden Maple Oak Orchard Pine Poplar Primrose
-Rowan Rushes Sycamore Thistle Thorn Willow Yew Bluebell Foxglove Harebell Honeysuckle Meadow Moss Heron Curlew
+Rowan Sycamore Thistle Thorn Willow Yew Bluebell Foxglove Harebell Honeysuckle Meadow Moss Heron Curlew
 Lapwing Osprey Kestrel Swallow Plover Wren Falcon Otter Badger Stag Roe Hare Skylark Rookery Daisy Violet
 Bluebird Greenfield Sparrow Linnet Goldfinch Merlin Eider Swan`;
 
-const PLACEY = `Abbey Bridgend Burnside Cairn Castle Chapel Cobble Croft Dene Dovecot Ferry Fountain Glebe Granary Haven
+const PLACEY = `Abbey Bridgend Burnside Cairn Castle Chapel Croft Dene Dovecot Ferry Fountain Glebe Granary Haven
 Hillfoot Holm Howe Kilns Knowe Linn Loan Mains Manse Market Moor Newhall Pend Quarry Rigg Rood Sandy Shore Smithy
 Spital Steading Tannery Toll Tower Vennel Wellhead Windmill Woodend Brewery Foundry Distillery Ropeworks Maltings
 Craigend Hillend Kirkgate Burnbank Meadowbank Crosshill Millbrae Braehead Southfield Northfield Westfield
@@ -55,8 +55,8 @@ Gladstone Ashgrove Elmpark Oakbank Thornhill Rosebank Woodside Linkfield Craigha
 
 const HISTORY = `Abbotsford Bannockburn Covenant Drover Fisher Forester Jacobite Mason Merchant Piper Pilgrim Chancellor
 Provost Bailie Laird Thane Templar Cooper Weaver Shepherd Skinner Tanner Baxter Fletcher Walker Wright Glover
-Mercat Mercer Saddler Chandler Cordiner Brewster Lorimer Waulker Flaxmill Quarrymen Reformers Covenanters
-Chieftain Clansman Highland Lowland Borders Lothian Galloway Fife Ayr Angus Moray Atholl Breadalbane Cromarty
+Mercat Mercer Saddler Chandler Cordiner Brewster Lorimer Waulker Flaxmill Covenanters
+Chieftain Highland Lowland Borders Lothian Galloway Moray Atholl Breadalbane Cromarty
 Caledonian Pictish Roman Antonine Bannock Wallace-Green Thistlebank Saltire Tartan Claymore`;
 
 const split = (s: string): string[] => s.split(/\s+/).filter((w) => w.length > 0 && !w.includes('-'));

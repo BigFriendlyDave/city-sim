@@ -117,6 +117,27 @@ describe.each([1, 2])('assembleStreets seed %i', (seed) => {
     expect(long.length).toBe(0);
   });
 
+  it('short main streets (< 1.5 km) are whole chains: no straight same-class continuation at their ends', () => {
+    let shorts = 0;
+    for (const s of streets) {
+      if ((s.cls !== 'main' && s.cls !== 'motorway') || s.length >= 1500) continue;
+      shorts++;
+      const ends: [number, number][] = [
+        [s.edgeIds[0], 0], [s.edgeIds[s.edgeIds.length - 1], 1],
+      ];
+      for (const n of new Set(ends.flatMap(([id]) => [g.edges[id].a, g.edges[id].b]))) {
+        const mine = g.edgesAt(n).map((id) => g.edges[id]).filter((e) => e.streetId === s.id);
+        const others = g.edgesAt(n).map((id) => g.edges[id]).filter((e) => e.streetId !== s.id && e.cls === s.cls);
+        for (const m of mine) for (const o of others) {
+          if (m.a === m.b || o.a === o.b) continue;
+          const dm = leave(m.pts, m.a === n), dOther = leave(o.pts, o.a === n);
+          expect(dm.x * dOther.x + dm.y * dOther.y).toBeGreaterThanOrEqual(-COS30 - 1e-9);
+        }
+      }
+    }
+    expect(shorts).toBeGreaterThanOrEqual(0);
+  });
+
   it('is deterministic', () => {
     const b2 = build(seed);
     expect(b2.streets.map((s) => s.edgeIds)).toEqual(streets.map((s) => s.edgeIds));

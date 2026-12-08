@@ -3,6 +3,7 @@ import type { Vec2 } from '../core/geom';
 import { makeRng, deriveSeed } from '../core/rng';
 import type { Rng } from '../core/rng';
 import type { District, DistrictType, RailNode, Street, Terrain } from '../model/types';
+import { relabelEdges } from './streetnet';
 import { heightAt } from './terrain';
 import type { RoadGraph } from './roadgraph';
 import { DISTRICT_PREFIX, DISTRICT_SUFFIX, DISTRICT_WORDS, QUALIFIERS, REAL_GLASGOW, STEM_POOL } from './namedata';
@@ -22,6 +23,11 @@ export const CRESCENT_CURVATURE = 0.85;
 /** Brae needs a mean gradient of at least this. */
 export const BRAE_GRADIENT = 0.06;
 const SAMPLE = 10;
+/** Longest street (m) that may take each word; longer streets fall back to Road/Street/Avenue/Drive. */
+export const WORD_CAP: Partial<Record<string, number>> = {
+  Wynd: 300, Lane: 300, Place: 400, Court: 400, Square: 400, Gardens: 500, Terrace: 900, Brae: 900, Close: CLOSE_MAX,
+};
+const CAP = WORD_CAP;
 
 const realWords = new Set(REAL_GLASGOW);
 const isReal = (name: string): boolean => name.toLowerCase().split(/\s+/).some((w) => realWords.has(w));
@@ -145,6 +151,12 @@ function chooseWord(s: Street, info: Info, rng: Rng): StreetWord {
       w.Crescent = resi ? 6 : 1.5;
     }
   }
+  for (const k of STREET_WORDS) if (CAP[k] !== undefined && s.length > CAP[k]!) delete w[k];
+  if (!STREET_WORDS.some((k) => (w[k] ?? 0) > 0)) {
+    const old = info.type === 'centre' || info.type === 'tenement';
+    if (s.cls === 'lane') { w.Road = 3; w.Street = 2; }
+    else { w.Road = 3; w.Street = old ? 3 : 1; w.Avenue = 1; if (!old) w.Drive = 2; }
+  }
   const items = STREET_WORDS.filter((k) => (w[k] ?? 0) > 0).map((k) => [k, w[k]!] as [StreetWord, number]);
   return rng.weighted(items);
 }
@@ -178,8 +190,8 @@ function distToLine(p: Vec2, line: Vec2[]): number {
  * "<District> Road"), the rest draw from a stem pool plus generated place names.
  *
  * `roads` (optional extra argument) gives node degrees so dead-end streets can be Closes; without
- * it no street is treated as a dead end. Returns the old->new street id map, to be applied to the
- * graph's edges with relabelEdges (streetnet).
+ * it no street is treated as a dead end and edges are not relabelled. Returns the old->new street id map, to be applied to the
+ * graph's edges with relabelEdges (streetnet); when `roads` is given the edges are relabelled here.
  */
 export function nameStreets(
   seed: number, streets: Street[], districts: District[], t: Terrain, landmarks: Landmark[], roads?: RoadGraph,
@@ -277,5 +289,6 @@ export function nameStreets(
     map.set(s.id, id);
     s.id = id;
   }
+  if (roads) relabelEdges(roads, map);
   return map;
 }
