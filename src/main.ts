@@ -61,14 +61,27 @@ function draw() {
       const dy1 = Math.ceil(((ty + 1) * span - cam.cy) / cam.mpp + cam.h / 2);
       const img = cache.get(z, tx, ty);
       if (img) { ctx.drawImage(img, dx0, dy0, dx1 - dx0, dy1 - dy0); continue; }
-      // Fall back to the nearest cached ancestor, scaled.
-      for (let d = 1; d <= z; d++) {
+      // Fall back to the nearest cached ancestor, scaled; else to cached children (zooming out).
+      const T = cache.tileSize;
+      let found = false;
+      for (let d = 1; d <= z && !found; d++) {
         const p = cache.peek(z - d, tx >> d, ty >> d);
         if (!p) continue;
         const f = 1 << d;
-        const sw = 256 / f;
+        const sw = T / f;
         ctx.drawImage(p, (tx & (f - 1)) * sw, (ty & (f - 1)) * sw, sw, sw, dx0, dy0, dx1 - dx0, dy1 - dy0);
-        break;
+        found = true;
+      }
+      if (!found && z < 9) {
+        const mx = (dx0 + dx1) / 2, my = (dy0 + dy1) / 2;
+        for (let cy = 0; cy < 2; cy++) {
+          for (let cx = 0; cx < 2; cx++) {
+            const c = cache.peek(z + 1, tx * 2 + cx, ty * 2 + cy);
+            if (!c) continue;
+            const ax = cx ? mx : dx0, ay = cy ? my : dy0;
+            ctx.drawImage(c, 0, 0, T, T, ax, ay, (cx ? dx1 : mx) - ax, (cy ? dy1 : my) - ay);
+          }
+        }
       }
     }
   }
@@ -76,19 +89,18 @@ function draw() {
 
 function frame() {
   requestAnimationFrame(frame);
-  if (cache) {
-    const rendered = cache.renderPending(6);
-    if (rendered > 0 || cache.hasPending()) dirty = true;
-  }
   if (cam.cx !== sig[0] || cam.cy !== sig[1] || cam.mpp !== sig[2] || cam.w !== sig[3] || cam.h !== sig[4]) {
     sig = [cam.cx, cam.cy, cam.mpp, cam.w, cam.h];
     dirty = true;
+    cache?.clearPending(); // the draw below re-requests what is visible now
   }
   if (dirty) {
     dirty = false;
     draw();
     if (cache && !drawnOnce) { drawnOnce = true; window.__cityReady = true; }
   }
+  if (cache && cache.renderPending(6) > 0) dirty = true;
+  else if (cache?.hasPending()) dirty = true;
 }
 requestAnimationFrame(frame);
 

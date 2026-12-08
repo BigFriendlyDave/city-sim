@@ -8,7 +8,11 @@ class StubCtx {
   fillStyle = ''; strokeStyle = ''; lineWidth = 1; lineCap = ''; lineJoin = ''; imageSmoothingEnabled = true;
   createImageData(w: number, h: number) { return { data: new Uint8ClampedArray(w * h * 4), width: w, height: h }; }
 }
-for (const m of ['fillRect', 'beginPath', 'moveTo', 'lineTo', 'closePath', 'fill', 'stroke', 'setLineDash', 'drawImage', 'putImageData']) {
+const pts: [number, number][] = [];
+for (const m of ['moveTo', 'lineTo']) {
+  (StubCtx.prototype as any)[m] = function (x: number, y: number) { calls.push(m); pts.push([x, y]); };
+}
+for (const m of ['fillRect', 'beginPath', 'closePath', 'fill', 'stroke', 'setLineDash', 'drawImage', 'putImageData']) {
   (StubCtx.prototype as any)[m] = function () { calls.push(m); };
 }
 class StubCanvas {
@@ -57,5 +61,30 @@ describe('TileCache', () => {
     // newest requests render first, so the earliest requests are the last rendered and survive
     expect(cache.peek(3, 0, 0)).not.toBeNull();
     expect(cache.peek(3, 7, 0)).toBeNull();
+  });
+
+  it('draws a wide road whose centreline is just outside the tile but whose body reaches in', () => {
+    const fake = {
+      ...city, plots: [], water: [], openSpaces: [], districts: [], terrain: { ...city.terrain, w: 0, h: 0 },
+      rail: { nodes: [], edges: [] },
+      roads: { nodes: [], edges: [{ id: 0, a: 0, b: 1, cls: 'motorway', width: 60, bridge: false,
+        pts: [{ x: 1140, y: 0 }, { x: 1140, y: 375 }] }] },
+    } as unknown as City;
+    // z3 tile (2,0) spans x 750..1125 m, y 0..375 m; 256 px across, so the road centre is at ~266 px.
+    const cache = new TileCache(fake);
+    cache.get(3, 2, 0);
+    pts.length = 0;
+    cache.renderPending(1000);
+    expect(pts.some(([x]) => x > 256 && x < 300)).toBe(true);
+  });
+
+  it('does not cache a tile when no 2d context is available', () => {
+    const cache = new TileCache(city);
+    const orig = StubCanvas.prototype.getContext;
+    StubCanvas.prototype.getContext = () => null as any;
+    cache.get(1, 0, 0);
+    cache.renderPending(100);
+    StubCanvas.prototype.getContext = orig;
+    expect(cache.tileCount).toBe(0);
   });
 });

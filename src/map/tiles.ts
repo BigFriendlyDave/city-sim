@@ -1,7 +1,7 @@
 import type { BBox, Vec2 } from '../core/geom';
 import { SpatialGrid } from '../core/spatial';
 import type { City, GEdge, Plot } from '../model/types';
-import { COLORS, FOOTPRINT_MIN_Z, ROAD_ORDER, ROAD_STYLE, SHOP_TYPES } from './style';
+import { COLORS, FOOTPRINT_MIN_Z, NEUTRAL_TYPES, ROAD_ORDER, ROAD_STYLE, SHOP_TYPES, TINT_FADE_Z, WATER_MIN_PX } from './style';
 
 export const MAX_Z = 9;
 const now = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now());
@@ -47,9 +47,16 @@ export class TileCache {
   private rail: Boxed<{ pts: Vec2[]; bridge: boolean }>[] | null = null;
   private lean: boolean[] = []; // districtId -> business?
 
-  constructor(private readonly city: City, private readonly tileSize = 256, private readonly maxTiles = 512) {
+  private maxHalfWidth = 0;
+  private districtBoxes: Boxed<Vec2[]>[] | null = null;
+
+  constructor(private readonly city: City, readonly tileSize = 256, private readonly maxTiles = 512) {
     for (const d of city.districts) this.lean[d.id] = d.lean === 'business';
+    for (const e of city.roads.edges) if (e.width / 2 > this.maxHalfWidth) this.maxHalfWidth = e.width / 2;
   }
+
+  /** Forget queued requests (the view changed; visible tiles are re-requested by the next draw). */
+  clearPending(): void { this.pending.clear(); }
 
   get tileCount(): number { return this.tiles.size; }
 
@@ -87,8 +94,10 @@ export class TileCache {
       }
       const p = this.pending.get(bestKey)!;
       this.pending.delete(bestKey);
-      this.tiles.set(bestKey, this.render(p.z, p.tx, p.ty));
+      const t = this.render(p.z, p.tx, p.ty);
       done++;
+      if (!t) continue;
+      this.tiles.set(bestKey, t);
       while (this.tiles.size > this.maxTiles) {
         const oldest = this.tiles.keys().next().value as string;
         this.tiles.delete(oldest);
@@ -166,17 +175,18 @@ export class TileCache {
     return c;
   }
 
-  private render(z: number, tx: number, ty: number): TileCanvas {
+  private render(z: number, tx: number, ty: number): TileCanvas | null {
     const S = this.tileSize;
     const canvas = makeCanvas(S, S);
     const ctx = canvas.getContext('2d') as Ctx | null;
-    if (!ctx) return canvas;
+    if (!ctx) return null;
     const city = this.city;
     const span = city.size / (1 << z);
     const x0 = tx * span, y0 = ty * span;
     const k = S / span; // px per metre
     const mpp = 1 / k;
-    const margin = 8 * mpp;
+    // Wide roads whose centreline is just outside the tile still reach into it.
+    const margin = this.maxHalfWidth + 12 * mpp;
     const box: BBox = { minX: x0 - margin, minY: y0 - margin, maxX: x0 + span + margin, maxY: y0 + span + margin };
 
     // land
@@ -202,6 +212,28 @@ export class TileCache {
       if (close) ctx.closePath();
     };
 
+    // district tints (low zoom only), under everything else
+    if (z < TINT_FADE_Z) {
+      if (!this.districtBoxes) this.districtBoxes = city.districts.map((d) => ({ item: d.polygon, box: boxOf(d.polygon) }));
+      const base = z <= 2 ? 0.24 : z === 3 ? 0.18 : 0.1;
+      for (const dtype of [false, true]) {
+        for (const centre of [false, true]) {
+          const col = dtype ? COLORS.tintBusiness : COLORS.tintHousing;
+          ctx.fillStyle = `rgba(${col[0]},${col[1]},${col[2]},${centre ? base * 1.5 : base})`;
+          ctx.beginPath();
+          let any = false;
+          city.districts.forEach((d, i) => {
+            if ((d.lean === 'business') !== dtype || (d.type === 'centre') !== centre) return;
+            const db = this.districtBoxes![i];
+            if (d.polygon.length < 3 || !hits(db.box, box)) return;
+            trace(d.polygon, true);
+            any = true;
+          });
+          if (any) ctx.fill();
+        }
+      }
+    }
+
     // open spaces
     if (!this.parks) this.parks = TileCache.polys(city.openSpaces.map((o) => o.polygon));
     ctx.fillStyle = COLORS.park;
@@ -215,6 +247,17 @@ export class TileCache {
     ctx.beginPath();
     for (const p of this.water) if (hits(p.box, box)) trace(p.item, true);
     ctx.fill();
+    ctx.strokeStyle = COLORS.water;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (const [i, wb] of city.water.entries()) {
+      const mp = WATER_MIN_PX[wb.kind] ?? 0;
+      if (!mp || wb.centreline.length < 2 || !hits(this.water[i].box, box)) continue;
+      ctx.lineWidth = mp;
+      ctx.beginPath();
+      trace(wb.centreline, false);
+      ctx.stroke();
+    }
 
     // rail
     if (!this.rail) this.rail = city.rail.edges.map((e) => ({ item: { pts: e.pts, bridge: e.bridge }, box: boxOf(e.pts) }));
@@ -257,6 +300,7 @@ export class TileCache {
         if (b) b.push(e); else buckets.set(key, [e]);
       }
       const dashed = cls === 'footpath';
+      ctx.lineCap = bridge ? 'butt' : 'round';
       for (const pass of [0, 1]) {
         if (pass === 0 && !bridge && st.casePx === 0) continue;
         for (const [wpx, es] of buckets) {
@@ -285,11 +329,12 @@ export class TileCache {
 
     // footprints
     if (z >= FOOTPRINT_MIN_Z) {
-      const groups: [string, Plot[]][] = [[COLORS.housing, []], [COLORS.business, []], [COLORS.shopping, []]];
+      const groups: [string, Plot[]][] = [[COLORS.housing, []], [COLORS.business, []], [COLORS.shopping, []], [COLORS.neutral, []]];
       for (const p of this.plotsIn(box)) {
         const fp = p.footprint;
         if (fp.length < 3) continue;
         if (SHOP_TYPES.has(p.type)) groups[2][1].push(p);
+        else if (NEUTRAL_TYPES.has(p.type)) groups[3][1].push(p);
         else if (this.lean[p.districtId]) groups[1][1].push(p);
         else groups[0][1].push(p);
       }

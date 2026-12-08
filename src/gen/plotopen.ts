@@ -56,12 +56,16 @@ export function placeOpenSpaces(w: PlotWorld): void {
     parkFree(x, y) && openMask[Math.floor(y / PCELL) * PN + Math.floor(x / PCELL)] === 0;
 
   /** Star-shaped blob grown from (x, y) inside district `did`; null when under the minimum area. */
-  const growBlob = (x: number, y: number, did: number, rMax: number, rot: number): Vec2[] | null => {
+  const growBlob = (x: number, y: number, did: number, rMax0: number, rot: number, r0: Rng): Vec2[] | null => {
     if (!free(x, y)) return null;
+    // Irregular outline: smooth low-order harmonics plus a little per-ray jitter modulate the reach.
+    const p1 = r0.range(0, TAU), p2 = r0.range(0, TAU), p3 = r0.range(0, TAU);
+    const a1 = r0.range(0.1, 0.22), a2 = r0.range(0.06, 0.14), a3 = r0.range(0.03, 0.09);
     const rad: number[] = [];
     for (let k = 0; k < PARK_RAYS; k++) {
       const a = rot + (k * TAU) / PARK_RAYS;
       const dx = dcos(a), dy = dsin(a);
+      const rMax = rMax0 * (1 + a1 * dsin(2 * a + p1) + a2 * dsin(3 * a + p2) + a3 * dsin(5 * a + p3) + r0.range(-0.05, 0.05));
       let r = 0;
       while (r + PARK_STEP <= rMax) {
         const nx = x + dx * (r + PARK_STEP), ny = y + dy * (r + PARK_STEP);
@@ -111,7 +115,7 @@ export function placeOpenSpaces(w: PlotWorld): void {
     for (let k = 0; k < tries; k++) {
       const p = cellPoint(cells[r.int(0, cells.length - 1)], r);
       if (districtAt(p.x, p.y) !== d.id) continue;
-      const poly = growBlob(p.x, p.y, d.id, rMax, r.range(0, TAU));
+      const poly = growBlob(p.x, p.y, d.id, rMax, r.range(0, TAU), r);
       if (!poly) continue;
       const a = Math.abs(polygonArea(poly));
       if (a > bestA) { bestA = a; best = poly; }

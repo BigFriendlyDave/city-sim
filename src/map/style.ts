@@ -6,6 +6,9 @@ export const COLORS = {
   housing: '#e6d3b8',
   business: '#cfd5df',
   shopping: '#f0c9a6',
+  neutral: '#d9d6cc',
+  tintHousing: [232, 196, 140],
+  tintBusiness: [140, 165, 210],
   rail: '#555',
   mainFill: '#fff',
   mainCasing: '#c9b48a',
@@ -16,6 +19,9 @@ export const COLORS = {
   footpath: '#a89f8a',
   bridgeCasing: '#6f6350',
 } as const;
+
+/** Minimum centreline stroke (px) so thin water stays visible when zoomed out. */
+export const WATER_MIN_PX: Record<string, number> = { river: 2.5, tributary: 1.6, canal: 1.8, dock: 0 };
 
 export type RoadClassName = 'motorway' | 'main' | 'local' | 'lane' | 'footpath';
 
@@ -42,4 +48,7 @@ export const ROAD_ORDER: RoadClassName[] = ['footpath', 'lane', 'local', 'main',
 
 /** Plot footprints are drawn from this z. */
 export const FOOTPRINT_MIN_Z = 5;
+/** Last z at which district tints show (they fade out as footprints appear at FOOTPRINT_MIN_Z). */
+export const TINT_FADE_Z = 5;
+export const NEUTRAL_TYPES = new Set(['gap_site', 'car_park']);
 export const SHOP_TYPES = new Set(['shop', 'shop_with_flats', 'shopping_centre']);
