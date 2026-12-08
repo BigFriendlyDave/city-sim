@@ -15,8 +15,8 @@ const MERGE_P = 0.03;
 const MERGE_RATIO = 1.8;
 
 const RESIDENTIAL: ReadonlySet<BuildingType> = new Set<BuildingType>(['tenement', 'terrace', 'semi', 'detached', 'villa', 'flats']);
-/** Types that are addressed by name only (no number, no slot). */
-const NAME_ONLY: ReadonlySet<BuildingType> = new Set<BuildingType>(['station', 'school', 'church', 'shopping_centre']);
+/** Types that are addressed by name only (no number, no slot). Footpaths never demolish these. */
+export const NAME_ONLY: ReadonlySet<BuildingType> = new Set<BuildingType>(['station', 'school', 'church', 'shopping_centre']);
 /** Types that occupy a number slot but show no number. */
 const VACANT: ReadonlySet<BuildingType> = new Set<BuildingType>(['gap_site', 'car_park']);
 

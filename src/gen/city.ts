@@ -134,7 +134,7 @@ export function runPipeline(seed: number, opts: RunOptions = {}): Partial<Pipeli
     // Before units: footpaths that must cross plots turn them into gap sites, so totals see that.
     transfers: () => {
       const stats = { converted: 0 };
-      p.transfers = buildTransfers(seed, p.g!, p.rail!, p.w!.graph, p.w!, p.centre!, p.plots!, stats);
+      p.transfers = buildTransfers(seed, p.g!, p.rail!, p.w!.graph, p.w!, p.centre!, p.plots!, p.streets!, stats);
       p.converted = stats.converted;
     },
   };

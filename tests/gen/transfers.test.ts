@@ -21,7 +21,12 @@ function chainageOf(pts: Vec2[], p: Vec2): number {
 
 function check(seed: number, size: number) {
   describe(`transfers seed ${seed} size ${size}`, () => {
-    const p = runPipeline(seed, { size }) as Required<Pipeline>;
+    // plot type and name before the transfers stage converts any plots
+    const before = new Map<object, { type: string; name?: string; id: string }>();
+    const p = runPipeline(seed, {
+      size,
+      before: (stage, q) => { if (stage === 'transfers') for (const pl of q.plots!) before.set(pl, { type: pl.type, name: pl.address.name, id: pl.id }); },
+    }) as Required<Pipeline>;
     const g = p.g;
     const centreNode = g.nearestNode(p.centre, size);
 
@@ -132,6 +137,30 @@ function check(seed: number, size: number) {
       console.log(`size ${size} seed ${seed}: ${p.converted} plots converted to gap sites for footpaths`);
     });
 
+    it('footpaths never demolish stations, schools, churches or the shopping centre (names kept)', () => {
+      const bad: string[] = [];
+      for (const pl of p.plots) {
+        const b = before.get(pl)!;
+        if (!['station', 'school', 'church', 'shopping_centre'].includes(b.type)) continue;
+        if (pl.type !== b.type || pl.address.name !== b.name) bad.push(`${b.type} ${b.name} -> ${pl.type} ${pl.address.name}`);
+      }
+      expect(bad).toEqual([]);
+    });
+
+    it('converted plots keep their number slot (car parks use the street\'s real scale)', () => {
+      const slot = (id: string) => /\|(?:gap)?(\d+)\|/.exec(id)?.[1];
+      let n = 0;
+      const bad: string[] = [];
+      for (const pl of p.plots) {
+        const b = before.get(pl)!;
+        if (b.type === 'gap_site' || pl.type !== 'gap_site') continue;
+        n++;
+        if (slot(pl.id) !== slot(b.id)) bad.push(`${b.type} ${b.id} -> ${pl.id}`);
+      }
+      console.log(`size ${size} seed ${seed}: ${n} converted, car parks among them: ${p.plots.filter((pl) => before.get(pl)!.type === 'car_park' && pl.type === 'gap_site').length}`);
+      expect(bad).toEqual([]);
+    });
+
     it('walking (no motorways) connects every entrance, landing and footbridge to the centre', () => {
       for (const t of p.transfers) expect(reach[t.roadNode], `${t.id}`).toBe(1);
     });
@@ -150,3 +179,4 @@ function check(seed: number, size: number) {
 check(1, 8000);
 check(2, 8000);
 check(1, 15000);
+check(2, 15000);

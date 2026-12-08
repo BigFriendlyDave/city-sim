@@ -1,10 +1,11 @@
 import { dist, norm, perp, pointAtChainage, pointInPolygon, polylineLength, segIntersect } from '../core/geom';
 import type { Vec2 } from '../core/geom';
 import { SpatialGrid } from '../core/spatial';
-import type { Plot, RailNode, Transfer, WaterEdge, WaterNode } from '../model/types';
+import type { Plot, RailNode, Street, Transfer, WaterEdge, WaterNode } from '../model/types';
 import type { RoadGraph } from './roadgraph';
 import type { Water } from './water';
 import { waterBarrier } from './mainroads';
+import { NAME_ONLY } from './addressing';
 
 // Transfers join travel modes: station entrances (rail <-> walking), landings (water <-> walking)
 // and footbridges (walking <-> walking across the river).
@@ -94,12 +95,15 @@ function streetNodesNear(roads: RoadGraph, comp: Uint8Array, p: Pt, radius: numb
   return out.sort((a, b) => dist(roads.nodes[a], p) - dist(roads.nodes[b], p) || a - b);
 }
 
+/** Plots a footpath may never cross (and so never demolish): stations, schools, churches, the shopping centre. */
+const isProtected = (pl: Plot): boolean => NAME_ONLY.has(pl.type);
+
 /** Plots indexed for footpath routing; gap_site plots are open ground and never block. */
 class PlotIndex {
   private readonly grid: SpatialGrid<Plot>;
   readonly used = new Set<string>();
   converted = 0;
-  constructor(size: number, readonly plots: Plot[]) {
+  constructor(size: number, readonly plots: Plot[], private readonly scaleOf: (streetId: string) => number) {
     this.grid = new SpatialGrid<Plot>(size, 50);
     for (const pl of plots) {
       this.used.add(pl.id);
@@ -123,11 +127,15 @@ class PlotIndex {
     return out;
   }
 
-  /** Turn plots into gap sites (as addressing does for unbuilt slots): number hidden, id in gap form, no units. */
+  /**
+   * Turn plots into gap sites (as addressing does for unbuilt slots): number hidden, id in gap form, no units.
+   * Protected plots are never passed in (chooseNode rejects links crossing them); skip them all the same.
+   */
   convert(list: Iterable<Plot>): void {
     for (const pl of list) {
-      if (pl.type === 'gap_site') continue;
-      const n = pl.address.number ?? (Math.floor(pl.s0 / 5) * 2 + (pl.side === 1 ? 1 : 2));
+      if (pl.type === 'gap_site' || isProtected(pl)) continue;
+      // car parks have no number: use their positional slot on the street's real scale
+      const n = pl.address.number ?? (Math.floor(pl.s0 / this.scaleOf(pl.streetId)) * 2 + (pl.side === 1 ? 1 : 2));
       let id = `${pl.streetId}|gap${n}|${pl.side}`;
       for (let k = 2; this.used.has(id); k++) id = `${pl.streetId}|gap${n}|${pl.side}#${k}`;
       this.used.add(id);
@@ -146,8 +154,8 @@ class PlotIndex {
 
 /**
  * The street node to link p to: among the nearest valid street nodes (reachable over dry land, no
- * motorway or bridge crossing) the first whose straight link crosses no plot, else the one crossing
- * the fewest plots. Returns null when no street node qualifies.
+ * motorway or bridge crossing, no protected building in the way) the first whose straight link
+ * crosses no plot, else the one crossing the fewest plots. Returns null when no street node qualifies.
  */
 function chooseNode(
   roads: RoadGraph, comp: Uint8Array, p: Pt, water: Water, plots: PlotIndex, radii: number[], door?: Pt,
@@ -163,6 +171,7 @@ function chooseNode(
       const q = roads.nodes[id];
       if (dist(p, q) < 2 || crossesProtected(roads, p, q) || wet(p, q)) continue;
       const crossed = plots.crossed(p, q, door);
+      if (crossed.some(isProtected)) continue;
       if (!best || crossed.length < best.crossed.length) best = { id, crossed };
       if (!crossed.length) return best;
       if (++tried >= CANDIDATES) return best;
@@ -246,9 +255,11 @@ export function isRiverCrossing(river: { centreline: Vec2[]; width: number[] }, 
  */
 export function buildTransfers(
   _seed: number, roads: RoadGraph, rail: { nodes: RailNode[] }, waterGraph: { nodes: WaterNode[]; edges: WaterEdge[] }, water: Water,
-  centrePt: Vec2, plots: Plot[], out?: { converted: number },
+  centrePt: Vec2, plots: Plot[], streets: Street[], out?: { converted: number },
 ): Transfer[] {
-  const pi = new PlotIndex(roads.size, plots);
+  const scale = new Map<string, number>();
+  for (const st of streets) scale.set(st.id, st.scale);
+  const pi = new PlotIndex(roads.size, plots, (id) => scale.get(id) ?? 5);
   const transfers: Transfer[] = [];
   const centre = roads.nearestNode(centrePt, roads.size);
   const wet = waterBarrier(water.isWater);
@@ -303,11 +314,13 @@ export function buildTransfers(
         const a = ca.id, b = cb.id;
         const qa = roads.nodes[a], qb = roads.nodes[b];
         if (crossesProtected(roads, ends[0], ends[1]) || nearMotorway(roads, ends[0], 2) || nearMotorway(roads, ends[1], 2)) continue;
+        const span = pi.crossed(ends[0], ends[1]);
+        if (span.some(isProtected)) continue;
         const path = [{ x: qa.x, y: qa.y }, ends[0], ends[1], { x: qb.x, y: qb.y }];
         const n0 = roads.edges.length;
         const ids = roads.addPolyline(path, 'footpath', PATH_W, { snap: 1.2, passUnder: UNDER_MOTORWAY });
         if (!ids.length) continue;
-        pi.convert([...ca.crossed, ...cb.crossed, ...pi.crossed(ends[0], ends[1])]);
+        pi.convert([...ca.crossed, ...cb.crossed, ...span]);
         roads.markCrossings(wet, (e) => e.id >= n0 && e.cls === 'footpath');
         const first = roads.edges[ids[0]];
         added++;
