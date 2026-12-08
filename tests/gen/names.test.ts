@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { buildToStreets } from './helpers';
+import { runPipeline, type Pipeline } from '../../src/gen/city';
 import { assembleStreets } from '../../src/gen/streetnet';
 import {
   nameDistricts, nameStations, nameStreets, normaliseStreetName, curvature, meanGradient, STREET_WORDS,
@@ -20,7 +21,7 @@ function build(seed: number, size: number) {
   const b = buildToStreets(seed, size);
   const streets = assembleStreets(b.g, b.centre, b.districtAt);
   nameDistricts(seed, b.districts);
-  nameStations(b.rail.nodes, b.districts, b.districtAt);
+  nameStations(b.rail.nodes, b.districts, b.districtAt, b.centre);
   const landmarks: Landmark[] = [];
   for (const n of b.rail.nodes) if (n.station) landmarks.push({ kind: 'station', at: { x: n.x, y: n.y }, name: n.station.name });
   for (const wb of b.w.bodies ?? []) {
@@ -134,7 +135,36 @@ function checkAll(B: ReturnType<typeof build>, full: boolean) {
     for (const n of names) expect(n).not.toMatch(/^Station \d+$/);
     expect(B.rail.nodes.filter((n) => n.station?.terminus).every((n) => n.station!.name.endsWith(' Central'))).toBe(true);
   });
+
+  it('every station is named after a real district (no literal "Central" fallback)', () => {
+    expect(stationNameProblems(B.rail.nodes, districts)).toEqual([]);
+  });
 }
+
+/** Stations whose base name is not a district name, or that read "Central Central". */
+function stationNameProblems(nodes: { station?: { name: string; terminus: boolean } }[], districts: { name: string }[]): string[] {
+  const names = new Set(districts.map((d) => d.name));
+  const bad: string[] = [];
+  for (const n of nodes) {
+    if (!n.station) continue;
+    const name = n.station.name;
+    if (name.includes('Central Central')) { bad.push(name); continue; }
+    const stem = name.replace(/ \d+$/, '').replace(/ (Station|Central)$/, '');
+    if (![...names].some((d) => stem === d || stem.endsWith(` ${d}`))) bad.push(name);
+  }
+  return bad;
+}
+
+describe('station names at the map edge and in small cities', () => {
+  const cases: [number, number][] = [];
+  for (const size of [3000, 4000, 8000]) for (const seed of [1, 2, 3, 5, 7, 8]) cases.push([seed, size]);
+  for (const [seed, size] of cases) {
+    it(`seed ${seed} size ${size}`, () => {
+      const p = runPipeline(seed, { size, until: 'names' }) as Required<Pipeline>;
+      expect(stationNameProblems(p.rail.nodes, p.districts)).toEqual([]);
+    }, 60000);
+  }
+});
 
 describe('names, size 6000', () => {
   for (const seed of [1, 2]) {

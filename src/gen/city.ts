@@ -110,7 +110,7 @@ export function runPipeline(seed: number, opts: RunOptions = {}): Partial<Pipeli
     streets: () => { p.streets = assembleStreets(p.g!, p.centre!, p.districtAt!); },
     names: () => {
       nameDistricts(seed, p.districts!);
-      nameStations(p.rail!.nodes, p.districts!, p.districtAt!);
+      nameStations(p.rail!.nodes, p.districts!, p.districtAt!, p.centre!);
       const landmarks: Landmark[] = [];
       for (const n of p.rail!.nodes) if (n.station) landmarks.push({ kind: 'station', at: { x: n.x, y: n.y }, name: n.station.name });
       for (const wb of p.w!.bodies) {

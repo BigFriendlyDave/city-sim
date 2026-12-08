@@ -57,7 +57,10 @@ describe('districts', () => {
         expect(dc.type).toBe('centre');
         expect(dc.lean).toBe('business');
         expect(b.districtAt(-5, 10)).toBe(-1);
-        expect(b.districtAt(15000, 10)).toBe(-1);
+        // the far edge (x == size) is in the last cell; beyond it is outside
+        expect(b.districtAt(15000, 10)).toBe(b.districtAt(14999, 10));
+        expect(b.districtAt(10, 15000)).toBe(b.districtAt(10, 14999));
+        expect(b.districtAt(15001, 10)).toBe(-1);
       }, 60000);
       it('areas 0.5-6 km2 except centre; lean share', () => {
         for (const d of b.districts) {

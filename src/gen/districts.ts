@@ -495,8 +495,9 @@ export function buildDistricts(
   return {
     districts,
     districtAt(x: number, y: number): number {
-      if (!(x >= 0 && y >= 0 && x < W * CELL && y < W * CELL)) return -1;
-      return final[Math.floor(y / CELL) * W + Math.floor(x / CELL)];
+      // the far edges (x or y == size, where rail lines end) belong to the last cell
+      if (!(x >= 0 && y >= 0 && x <= W * CELL && y <= W * CELL)) return -1;
+      return final[Math.min(W - 1, Math.floor(y / CELL)) * W + Math.min(W - 1, Math.floor(x / CELL))];
     },
   };
 }

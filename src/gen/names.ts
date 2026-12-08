@@ -95,17 +95,46 @@ export function nameDistricts(seed: number, districts: District[]): void {
   }
 }
 
+/** Step size (m) when walking from a station towards the centre to find a district. */
+const STATION_STEP = 25;
+
+/**
+ * The district a station is named after: the one at the node, else the first one met walking
+ * straight towards the city centre (a terminus on the map edge or on water), else the district
+ * with the nearest outline vertex. Never a made-up name.
+ */
+function stationDistrict(p: Vec2, centre: Vec2, districts: District[], districtAt: (x: number, y: number) => number): number {
+  const L = dist(p, centre);
+  const n = Math.max(1, Math.ceil(L / STATION_STEP));
+  for (let i = 0; i <= n; i++) {
+    const t = i / n;
+    const id = districtAt(p.x + (centre.x - p.x) * t, p.y + (centre.y - p.y) * t);
+    if (id >= 0) return id;
+  }
+  let best = -1, bd = Infinity;
+  for (const d of districts) {
+    for (const v of d.polygon) {
+      const dd = dist(v, p);
+      if (dd < bd) { bd = dd; best = d.id; }
+    }
+  }
+  return best;
+}
+
 /**
  * Give stations real names, after nameDistricts: "<District> Station", termini "<District> Central";
- * a repeat within one district gets a compass/upper/lower qualifier. Uses the district at the node.
+ * a repeat within one district gets a compass/upper/lower qualifier. Uses the district at the node,
+ * or the nearest one towards the centre (see stationDistrict).
  */
-export function nameStations(nodes: RailNode[], districts: District[], districtAt: (x: number, y: number) => number): void {
+export function nameStations(nodes: RailNode[], districts: District[], districtAt: (x: number, y: number) => number, centre: Vec2): void {
   const byId = new Map<number, District>();
   for (const d of districts) byId.set(d.id, d);
   const used = new Set<string>();
   for (const n of nodes) {
     if (!n.station) continue;
-    const base = byId.get(districtAt(n.x, n.y))?.name ?? 'Central';
+    const d = byId.get(stationDistrict(n, centre, districts, districtAt));
+    if (!d) throw new Error('nameStations: no districts');
+    const base = d.name;
     const tail = n.station.terminus ? 'Central' : 'Station';
     let name = `${base} ${tail}`;
     for (let i = 0; used.has(name); i++) name = `${QUALIFIERS[i % QUALIFIERS.length]} ${base} ${tail}${i >= QUALIFIERS.length ? ` ${i}` : ''}`;
