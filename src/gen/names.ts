@@ -201,6 +201,27 @@ const CLAIM_R: Record<Landmark['kind'], number> = { station: 150, canal: 60, riv
 /** Streets claimed for each district's own name. */
 const DISTRICT_CLAIMS = 3;
 
+/** A random-pool stem is not reused by a street within this distance (m) unless the two meet. */
+const STEM_NEAR = 400;
+/** Vertices closer than this (m) count as a shared node. */
+const MEET = 0.5;
+
+interface Box { minX: number; minY: number; maxX: number; maxY: number }
+function bbox(line: Vec2[]): Box {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const p of line) { minX = Math.min(minX, p.x); minY = Math.min(minY, p.y); maxX = Math.max(maxX, p.x); maxY = Math.max(maxY, p.y); }
+  return { minX, minY, maxX, maxY };
+}
+
+/** Lines a and b come within r of each other but share no vertex (streets that meet share a node). */
+function linesNear(a: Vec2[], ba: Box, b: Vec2[], bb: Box, r: number): boolean {
+  if (ba.minX - bb.maxX > r || bb.minX - ba.maxX > r || ba.minY - bb.maxY > r || bb.minY - ba.maxY > r) return false;
+  for (const p of a) for (const q of b) if (dist(p, q) < MEET) return false;
+  for (const p of a) if (distToLine(p, b) < r) return true;
+  for (const q of b) if (distToLine(q, a) < r) return true;
+  return false;
+}
+
 function distToLine(p: Vec2, line: Vec2[]): number {
   let best = Infinity;
   for (let i = 1; i < line.length; i++) {
@@ -315,22 +336,41 @@ export function nameStreets(
     }
   }
 
+  // Streets by stem, so a random stem is not reused one block away (see nearSameStem).
+  const byStem = new Map<string, number[]>();
+  const noteStem = (i: number, stem: string): void => {
+    const a = byStem.get(stem);
+    if (a) a.push(i); else byStem.set(stem, [i]);
+  };
+  streets.forEach((s, i) => { if (done[i] && s.word) noteStem(i, s.name.slice(0, s.name.length - s.word.length - 1)); });
+  const boxes = streets.map((s) => bbox(s.line));
+  /** True if a street already named `stem` comes within STEM_NEAR of street i without meeting it. */
+  const nearSameStem = (i: number, stem: string): boolean => {
+    for (const j of byStem.get(stem) ?? []) if (linesNear(streets[i].line, boxes[i], streets[j].line, boxes[j], STEM_NEAR)) return true;
+    return false;
+  };
+
   const pool = STEM_POOL;
-  const drawStem = (): string => {
+  const drawStem = (): { stem: string; random: boolean } => {
     const r = rng.next();
-    if (r < 0.55) return rng.pick(pool);
-    if (r < 0.85) return placeName(rng);
-    return districts.length ? rng.pick(districts).name : rng.pick(pool);
+    if (r < 0.55) return { stem: rng.pick(pool), random: true };
+    if (r < 0.85) return { stem: placeName(rng), random: true };
+    return districts.length ? { stem: rng.pick(districts).name, random: false } : { stem: rng.pick(pool), random: true };
   };
   for (let i = 0; i < streets.length; i++) {
     if (done[i]) continue;
     const word = chooseWord(streets[i], infos[i], rng);
     let ok = false;
-    for (let k = 0; k < 8 && !ok; k++) ok = assign(i, drawStem(), word);
+    for (let k = 0; k < 8 && !ok; k++) {
+      const { stem, random } = drawStem();
+      if (random && nearSameStem(i, stem)) continue;
+      ok = assign(i, stem, word);
+      if (ok) noteStem(i, stem);
+    }
     for (let k = 0; !ok; k++) {
       const q = QUALIFIERS[rng.int(0, QUALIFIERS.length - 1)];
       const extra = k > 40 ? `${QUALIFIERS[rng.int(0, QUALIFIERS.length - 1)]} ` : '';
-      ok = assign(i, `${extra}${q} ${drawStem()}`, word);
+      ok = assign(i, `${extra}${q} ${drawStem().stem}`, word);
     }
   }
 

@@ -193,6 +193,41 @@ describe('names, full size seed 1', () => {
   checkAll(B, true);
 });
 
+/** Pairs of streets sharing a pool stem (not a district or landmark stem) within r m that do not meet. */
+function nearbySameStemPairs(streets: { name: string; word: string; line: { x: number; y: number }[] }[], districtNames: string[], r: number): string[] {
+  const skip = new Set([...districtNames, 'Station', 'Canal', 'Riverside', 'Kirk', 'Park']);
+  const by = new Map<string, typeof streets>();
+  for (const s of streets) {
+    if (!s.word) continue;
+    const stem = s.name.slice(0, s.name.length - s.word.length - 1);
+    if (skip.has(stem)) continue;
+    if (!by.has(stem)) by.set(stem, []);
+    by.get(stem)!.push(s);
+  }
+  const out: string[] = [];
+  for (const arr of by.values()) {
+    for (let i = 0; i < arr.length; i++) {
+      for (let j = i + 1; j < arr.length; j++) {
+        let m = Infinity;
+        for (const p of arr[i].line) for (const q of arr[j].line) m = Math.min(m, Math.hypot(p.x - q.x, p.y - q.y));
+        if (m >= 0.5 && m < r) out.push(`${arr[i].name} / ${arr[j].name} ${m.toFixed(0)} m`);
+      }
+    }
+  }
+  return out;
+}
+
+describe('pool stems are not repeated by nearby streets that do not meet', () => {
+  for (const [seed, size] of [[7, 4000], [1, 6000]] as const) {
+    it(`seed ${seed} size ${size}`, () => {
+      const p = runPipeline(seed, { size, until: 'names' }) as Required<Pipeline>;
+      const pairs = nearbySameStemPairs(p.streets, p.districts.map((d) => d.name), 300);
+      console.log(`seed ${seed} size ${size}: ${pairs.length} same-stem pairs within 300 m`, pairs.slice(0, 4));
+      expect(pairs.length).toBeLessThanOrEqual(1);
+    }, 60000);
+  }
+});
+
 describe('helpers', () => {
   it('normaliseStreetName', () => {
     expect(normaliseStreetName('45 Hamilton St.')).toBe('45 hamilton street');
