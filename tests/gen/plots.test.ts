@@ -3,7 +3,7 @@ import { buildToNames } from './helpers';
 import { buildPlots } from '../../src/gen/plots';
 import type { PlotResult } from '../../src/gen/plots';
 import { SpatialGrid } from '../../src/core/spatial';
-import { convexOverlap, dist, pointInPolygon, polygonArea, projectToPolyline } from '../../src/core/geom';
+import { convexOverlap, dist, pointAtChainage, pointInPolygon, polygonArea, projectToPolyline } from '../../src/core/geom';
 import type { Vec2 } from '../../src/core/geom';
 import type { BuildingType, Plot, RoadClass } from '../../src/model/types';
 
@@ -92,6 +92,40 @@ function checkStructure(B: B, stride = 1) {
       if (pr.side !== p.side) wrong++;
     }
     expect(wrong / n).toBeLessThan(0.01);
+  });
+
+  it('s0/s1 locate the plot along its street, and plots on one street side do not share chainage', () => {
+    const bad: string[] = [];
+    const bySide = new Map<string, Plot[]>();
+    let near = 0, n = 0;
+    for (const p of plots) {
+      const st = streetBy.get(p.streetId)!;
+      if (p.type !== 'station') {
+        n++;
+        // The street point at the middle of [s0, s1] must face the plot's front edge: this pins s0/s1 to the
+        // plot even where a street curls back beside itself (where a nearest-point projection would not).
+        const at = pointAtChainage(st.line, (p.s0 + p.s1) / 2).pt;
+        const d = dist(at, mid(p.footprint[0], p.footprint[1]));
+        if (d > (p.s1 - p.s0) / 2 + 12 || d < 1) bad.push(`${p.id} ${p.type} chainage-mid is ${d.toFixed(1)} m from the front [${p.s0.toFixed(1)}, ${p.s1.toFixed(1)}]`);
+        // and the front edge's own nearest street point is within a few metres of the interval unless the street loops back
+        const s = projectToPolyline(st.line, mid(p.footprint[0], p.footprint[1])).s;
+        if (s < p.s0 - 8 || s > p.s1 + 8) near++;
+        if (p.type === 'shopping_centre') expect(p.s1 - p.s0).toBeGreaterThan(100);
+      }
+      const k = `${p.streetId}|${p.side}`;
+      const l = bySide.get(k);
+      if (l) l.push(p); else bySide.set(k, [p]);
+    }
+    expect(bad.slice(0, 5)).toEqual([]);
+    expect(near / n).toBeLessThan(0.001); // nearest-point projection agrees except on streets looping beside themselves
+    // Stations stand free (their interval is only an address anchor); every other plot's interval is its own.
+    for (const [k, list] of bySide) {
+      const l = list.filter((p) => p.type !== 'station').sort((a, b) => a.s0 - b.s0 || a.s1 - b.s1);
+      for (let i = 1; i < l.length; i++) {
+        if (l[i].s0 < l[i - 1].s1 - 1e-6) bad.push(`${k} ${l[i - 1].id}[${l[i - 1].s0.toFixed(1)},${l[i - 1].s1.toFixed(1)}] ${l[i].id}[${l[i].s0.toFixed(1)},${l[i].s1.toFixed(1)}]`);
+      }
+    }
+    expect(bad.slice(0, 5)).toEqual([]);
   });
 
   it('footprints avoid water, rail corridor, road corridors and open spaces', () => {

@@ -50,7 +50,8 @@ export function quadSegDist2(q: Vec2[], ax: number, ay: number, bx: number, by: 
 }
 
 export interface Box { minX: number; minY: number; maxX: number; maxY: number }
-export function quadBox(q: Vec2[]): Box {
+/** Bounding box of a quad; written into `out` when given (no allocation). */
+export function quadBox(q: Vec2[], out?: Box): Box {
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   for (let i = 0; i < 4; i++) {
     if (q[i].x < minX) minX = q[i].x;
@@ -58,6 +59,7 @@ export function quadBox(q: Vec2[]): Box {
     if (q[i].y < minY) minY = q[i].y;
     if (q[i].y > maxY) maxY = q[i].y;
   }
+  if (out) { out.minX = minX; out.minY = minY; out.maxX = maxX; out.maxY = maxY; return out; }
   return { minX, minY, maxX, maxY };
 }
 
@@ -107,11 +109,34 @@ export class Line {
     const t = l === 0 ? 0 : (s - cum[lo]) / l;
     return { x: pts[lo].x + (pts[hi].x - pts[lo].x) * t, y: pts[lo].y + (pts[hi].y - pts[lo].y) * t };
   }
+  private px = 0;
+  private py = 0;
+  /** Point at chainage s into this.px/py (clamped to the line), without allocating. */
+  private locate(s: number): void {
+    const { pts, cum } = this;
+    const n = pts.length;
+    if (s <= 0) { this.px = pts[0].x; this.py = pts[0].y; return; }
+    if (s >= cum[n - 1]) { this.px = pts[n - 1].x; this.py = pts[n - 1].y; return; }
+    let lo = 0, hi = n - 1;
+    while (hi - lo > 1) { const m = (lo + hi) >> 1; if (cum[m] <= s) lo = m; else hi = m; }
+    const l = cum[hi] - cum[lo];
+    const t = l === 0 ? 0 : (s - cum[lo]) / l;
+    this.px = pts[lo].x + (pts[hi].x - pts[lo].x) * t;
+    this.py = pts[lo].y + (pts[hi].y - pts[lo].y) * t;
+  }
+  /** Point at chainage s written into `out` (no allocation). */
+  atInto(s: number, out: Vec2): void {
+    this.locate(s);
+    out.x = this.px; out.y = this.py;
+  }
   /** Point at s and the unit tangent over a +-3 m chord, written to the out array [x, y, tx, ty]. */
   frame(s: number, out: number[]): void {
-    const p = this.at(s), a = this.at(s - 3), b = this.at(s + 3);
-    out[0] = p.x; out[1] = p.y;
-    const dx = b.x - a.x, dy = b.y - a.y;
+    this.locate(s);
+    out[0] = this.px; out[1] = this.py;
+    this.locate(s - 3);
+    const ax = this.px, ay = this.py;
+    this.locate(s + 3);
+    const dx = this.px - ax, dy = this.py - ay;
     const l = Math.sqrt(dx * dx + dy * dy);
     out[2] = l === 0 ? 1 : dx / l; out[3] = l === 0 ? 0 : dy / l;
   }
@@ -133,4 +158,14 @@ export function mergeIntervals(iv: [number, number][]): [number, number][] {
     else out.push([it[0], it[1]]);
   }
   return out;
+}
+
+/** Centre of a quad (midpoint of its first diagonal). */
+export function quadCentre(q: Vec2[]): Vec2 {
+  return { x: (q[0].x + q[2].x) / 2, y: (q[0].y + q[2].y) / 2 };
+}
+
+/** Fresh copy of a quad (for keeping one built in a scratch array). */
+export function cloneQuad(q: Vec2[]): Vec2[] {
+  return [{ x: q[0].x, y: q[0].y }, { x: q[1].x, y: q[1].y }, { x: q[2].x, y: q[2].y }, { x: q[3].x, y: q[3].y }];
 }
