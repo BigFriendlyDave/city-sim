@@ -8,10 +8,24 @@ import type { District, DistrictType, RailEdge, Terrain } from '../model/types';
 
 const CELL = 50;
 const CELL_AREA = CELL * CELL;
-const MIN_CELLS = 200; // 0.5 km2
-const MAX_CELLS = 2400; // 6 km2
+const MIN_CELLS = 200; // 0.5 km2: the spec floor for a district
+const MAX_CELLS = 2400; // 6 km2: the spec ceiling
+/**
+ * Count control: the spec wants 40-80 districts. If the merge/split passes leave more than
+ * TARGET_MAX (a margin under 80), the small-district threshold is raised in 50-cell steps up to
+ * MERGE_CAP cells (3.5 km2), merging only where the result still fits under 6 km2. This is why the
+ * effective floor in practice is well above the 0.5 km2 minimum (about 2 km2 at seeds 1-8): the
+ * road/rail/river barriers cut the land into more regions than the 40-80 count allows.
+ */
 const TARGET_MAX = 72;
+const MERGE_CAP = 1400;
 const SPLIT_CELLS = 1200; // 3 km2 per piece
+/** Close-in regions (median distance below INNER_R) over INNER_MAX_CELLS are split into ~INNER_PIECE pieces so tenements form a ring. */
+const INNER_R = 3500;
+const INNER_MAX_CELLS = 1000; // 2.5 km2
+const INNER_PIECE = 800; // 2 km2
+/** Share of a district's cells that must lie near river/rail for the industrial draw. */
+const NEAR_SHARE = 0.3;
 const KMEANS_ITERS = 10;
 const NEAR_R = 600;
 const POLY_TOL = 10;
@@ -140,12 +154,10 @@ export function buildDistricts(
       }
     }
   };
-  const nearRiver = new Uint8Array(N), nearRail = new Uint8Array(N), nearRail300 = new Uint8Array(N);
+  const nearRiver = new Uint8Array(N), nearRail = new Uint8Array(N);
   for (const b of water.bodies) if (b.kind === 'river') stamp(nearRiver, densify(b.centreline, 40), NEAR_R);
   for (const e of rail.edges) {
-    const d = densify(e.pts, 40);
-    stamp(nearRail, d, NEAR_R);
-    stamp(nearRail300, d, 300);
+    stamp(nearRail, densify(e.pts, 40), NEAR_R);
   }
   // Dock contact: land cells within 2 cells of a cell inside a dock polygon.
   const nearDock = new Uint8Array(N);
@@ -224,7 +236,13 @@ export function buildDistricts(
   };
   const sortedIds = (m: Map<number, number[]>): number[] => [...m.keys()].sort((a, b) => a - b);
 
-  const mergeSmall = (minCells: number, strict: boolean): void => {
+  const medianDist = (cells: number[]): number => {
+    const ds = cells.map((c) => (cx(c) - centre.x) * (cx(c) - centre.x) + (cy(c) - centre.y) * (cy(c) - centre.y));
+    ds.sort((a, b) => a - b);
+    return Math.sqrt(ds[Math.floor(ds.length / 2)]);
+  };
+
+  const mergeSmall = (minCells: number, strict: boolean, keepInner = false): void => {
     for (;;) {
       const m = cellsOf();
       const ids = sortedIds(m);
@@ -240,7 +258,7 @@ export function buildDistricts(
         if (x < W - 1) { addB(label[c], label[c + 1]); addB(label[c + 1], label[c]); }
         if (c + W < N) { addB(label[c], label[c + W]); addB(label[c + W], label[c]); }
       }
-      const small = ids.filter((id) => id !== CENTRE && m.get(id)!.length < minCells)
+      const small = ids.filter((id) => id !== CENTRE && m.get(id)!.length < minCells && !(keepInner && medianDist(m.get(id)!) < INNER_R))
         .sort((a, b) => m.get(a)!.length - m.get(b)!.length || a - b);
       let merged = false;
       for (const s of small) {
@@ -262,13 +280,16 @@ export function buildDistricts(
     }
   };
 
-  const splitLarge = (): boolean => {
+  const splitLarge = (
+    want: (cells: number[]) => boolean = (cells) => cells.length > MAX_CELLS,
+    piece = SPLIT_CELLS,
+  ): boolean => {
     const m = cellsOf();
     let did = false;
     for (const id of sortedIds(m)) {
       const cells = m.get(id)!;
-      if (id === CENTRE || cells.length <= MAX_CELLS) continue;
-      const k = Math.ceil(cells.length / SPLIT_CELLS);
+      if (id === CENTRE || !want(cells)) continue;
+      const k = Math.ceil(cells.length / piece);
       // Farthest-point seeding from a seeded start cell.
       const seeds: number[] = [cells[rng.int(0, cells.length - 1)]];
       const dmin = new Float64Array(cells.length).fill(Infinity);
@@ -334,8 +355,13 @@ export function buildDistricts(
     if (!splitLarge()) break;
     mergeSmall(MIN_CELLS, false);
   }
-  // Too many districts: raise the merge threshold until the count is comfortably under 80.
-  for (let th = MIN_CELLS + 50; th <= 1400 && cellsOf().size > TARGET_MAX; th += 50) mergeSmall(th, true);
+  // Close-in wedges become ~2 km2 pieces so the tenement ring has several districts.
+  if (splitLarge((cells) => cells.length > INNER_MAX_CELLS && medianDist(cells) < INNER_R, INNER_PIECE)) {
+    mergeSmall(MIN_CELLS, false);
+  }
+  // Too many districts: raise the merge threshold until the count is comfortably under 80
+  // (close-in pieces are kept).
+  for (let th = MIN_CELLS + 50; th <= MERGE_CAP && cellsOf().size > TARGET_MAX; th += 50) mergeSmall(th, true, true);
 
   // Final ids: order by lowest cell id; centre district first.
   const m = cellsOf();
@@ -368,32 +394,40 @@ export function buildDistricts(
   const dCentre: number[] = [];
   const areas: number[] = [];
   const forced: boolean[] = [];
+  const innerCells: number[] = [];
+  const nearFrac: number[] = [];
+  const u2s: number[] = [];
   for (let i = 0; i < D; i++) {
     const cells = cellLists[i];
-    let sx = 0, sy = 0, slope = 0;
-    let rv = false, rl = false, rl3 = false, dk = false;
+    let slope = 0;
+    let nNear = 0, nRail = 0, dk = false;
     for (const c of cells) {
-      sx += cx(c); sy += cy(c); slope += slopeAt(t, cx(c), cy(c));
-      if (nearRiver[c]) rv = true;
-      if (nearRail[c]) rl = true;
-      if (nearRail300[c]) rl3 = true;
+      slope += slopeAt(t, cx(c), cy(c));
+      if (nearRiver[c] || nearRail[c]) nNear++;
+      if (nearRail[c]) nRail++;
       if (nearDock[c]) dk = true;
     }
-    const d = dist({ x: sx / cells.length, y: sy / cells.length }, centre);
+    const d = medianDist(cells);
+    const near = nNear >= NEAR_SHARE * cells.length;
+    nearFrac.push(nNear / cells.length);
+    let inner = 0;
+    for (const c of cells) if ((cx(c) - centre.x) ** 2 + (cy(c) - centre.y) ** 2 < 9e6) inner++;
+    innerCells.push(inner);
     slope /= cells.length;
     dCentre.push(d);
     areas.push(cells.length * CELL_AREA);
     const u1 = rng.next(), u2 = rng.next(), u3 = rng.next();
+    u2s.push(u2);
     let type: DistrictType;
     let lb = false; // business lean
     let fixed = false;
     if (i === 0) { type = 'centre'; lb = true; fixed = true; }
     else if (dk) { type = 'docks'; lb = true; fixed = true; }
     else if (d < 3000) {
-      if ((rv || rl) && u1 < 0.35) { type = 'industrial'; lb = true; fixed = true; }
+      if (near && u1 < 0.35) { type = 'industrial'; lb = true; fixed = true; }
       else { type = 'tenement'; lb = u2 < 0.3; }
     } else if (d < 6000) {
-      if (rl3 && u1 < 0.2) { type = u3 < 0.5 ? 'industrial' : 'business_park'; lb = true; fixed = true; }
+      if (nRail >= NEAR_SHARE * cells.length && u1 < 0.2) { type = u3 < 0.5 ? 'industrial' : 'business_park'; lb = true; fixed = true; }
       else {
         type = u2 < (slope > 0.06 ? 0.8 : 0.5) ? 'villa' : 'terrace';
         lb = type === 'terrace' && u3 < 0.1;
@@ -405,6 +439,34 @@ export function buildDistricts(
     types.push(type);
     lean.push(lb ? 'business' : 'housing');
     forced.push(fixed);
+  }
+
+  // Industrial must not swamp the close-in ring (<= 25% of the land within 3 km): revert the
+  // least river/rail-adjacent industrial districts there to tenement.
+  {
+    let innerTotal = 0, innerInd = 0;
+    for (let i = 1; i < D; i++) {
+      innerTotal += innerCells[i];
+      if (types[i] === 'industrial') innerInd += innerCells[i];
+    }
+    const cand = [...Array(D).keys()].filter((i) => types[i] === 'industrial' && innerCells[i] > 0 && dCentre[i] < 3000)
+      .sort((a, b) => nearFrac[a] - nearFrac[b] || a - b);
+    for (const i of cand) {
+      if (innerInd <= 0.25 * innerTotal) break;
+      types[i] = 'tenement'; forced[i] = false; lean[i] = u2s[i] < 0.3 ? 'business' : 'housing';
+      innerInd -= innerCells[i];
+    }
+    // Tenements should hold at least half of the close-in land: promote the terrace/villa
+    // districts reaching furthest into the inner disc (most inner cells first).
+    let innerTen = 0;
+    for (let i = 1; i < D; i++) if (types[i] === 'tenement') innerTen += innerCells[i];
+    const promo = [...Array(D).keys()].filter((i) => (types[i] === 'terrace' || types[i] === 'villa') && innerCells[i] > 0)
+      .sort((a, b) => innerCells[b] - innerCells[a] || a - b);
+    for (const i of promo) {
+      if (innerTen >= 0.5 * innerTotal) break;
+      types[i] = 'tenement'; lean[i] = u2s[i] < 0.3 ? 'business' : 'housing';
+      innerTen += innerCells[i];
+    }
   }
 
   // Keep business-lean area within 22-33% of the districts' area (deterministic nudges).

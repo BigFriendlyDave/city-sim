@@ -97,18 +97,39 @@ describe('districts', () => {
             expect(ok).toBe(true);
           }
           if (d.type === 'industrial') {
-            const ok = d.cells.some((c) => {
+            const n = d.cells.filter((c) => {
               const p = cellPt(c, W);
               return river.some((r) => polyDist(p, r.centreline) <= 600) ||
                 b.rail.edges.some((e) => polyDist(p, e.pts) <= 600);
-            });
-            expect(ok).toBe(true);
+            }).length;
+            expect(n / d.cells.length).toBeGreaterThanOrEqual(0.3);
           }
         }
       }, 120000);
+      it('has a close-in tenement ring', () => {
+        const nTen = b.districts.filter((d) => d.type === 'tenement').length;
+        expect(nTen).toBeGreaterThanOrEqual(5);
+        let inner = 0, ten = 0, ind = 0;
+        for (const d of b.districts) {
+          if (d.type === 'centre') continue;
+          for (const c of d.cells) {
+            const p = cellPt(c, W);
+            if (dist(p, b.centre) >= 3000) continue;
+            inner++;
+            if (d.type === 'tenement') ten++;
+            if (d.type === 'industrial') ind++;
+          }
+        }
+        expect(ten / inner).toBeGreaterThanOrEqual(0.45);
+        expect(ind / inner).toBeLessThanOrEqual(0.3);
+      });
       it('is deterministic', () => {
         const b2 = build(seed, 15000);
-        expect(b2.districts.map((d) => d.type + d.cells.length)).toEqual(b.districts.map((d) => d.type + d.cells.length));
+        expect(b2.districts).toEqual(b.districts);
+        for (let i = 0; i < 400; i++) {
+          const x = (i * 37.3) % 15000, y = (i * 91.7) % 15000;
+          expect(b2.districtAt(x, y)).toBe(b.districtAt(x, y));
+        }
       }, 120000);
     });
   }
