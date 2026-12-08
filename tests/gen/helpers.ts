@@ -7,6 +7,9 @@ import { buildMainRoads } from '../../src/gen/mainroads';
 import { buildRail } from '../../src/gen/rail';
 import { buildDistricts } from '../../src/gen/districts';
 import { buildLocalStreets } from '../../src/gen/streets';
+import { assembleStreets } from '../../src/gen/streetnet';
+import { nameDistricts, nameStations, nameStreets } from '../../src/gen/names';
+import type { Landmark } from '../../src/gen/names';
 import { dist, polylineLength } from '../../src/core/geom';
 import { hashNumbers } from '../../src/core/hash';
 import type { Vec2 } from '../../src/core/geom';
@@ -31,6 +34,21 @@ export function buildToStreets(seed: number, size: number) {
   const preEdges = b.g.edges.map((e) => ({ cls: e.cls, bridge: e.bridge, pts: e.pts.map((p) => ({ x: p.x, y: p.y })) }));
   buildLocalStreets(seed, b.t, b.districts, b.districtAt, b.w.isWater, b.rail.corridor, b.g);
   return { ...b, preEdges };
+}
+
+/** Pipeline up to named streets: assembles streets, names districts, stations and streets (edges relabelled). */
+export function buildToNames(seed: number, size: number) {
+  const b = buildToStreets(seed, size);
+  const streets = assembleStreets(b.g, b.centre, b.districtAt);
+  nameDistricts(seed, b.districts);
+  nameStations(b.rail.nodes, b.districts, b.districtAt);
+  const landmarks: Landmark[] = [];
+  for (const n of b.rail.nodes) if (n.station) landmarks.push({ kind: 'station', at: { x: n.x, y: n.y }, name: n.station.name });
+  for (const wb of b.w.bodies) {
+    if (wb.kind === 'canal' && wb.centreline.length) landmarks.push({ kind: 'canal', at: wb.centreline[Math.floor(wb.centreline.length / 2)], name: 'Canal' });
+  }
+  nameStreets(seed, streets, b.districts, b.t, landmarks, b.g);
+  return { ...b, streets, landmarks };
 }
 
 /** Order-sensitive digest of a road graph (node positions, edge ends, attributes and geometry). */
