@@ -67,13 +67,16 @@ export function hashCity(c: City): number {
     str(s.id); str(s.name); str(s.word); str(s.cls);
   }
   nums([c.plots.length]);
-  for (const p of c.plots) {
+  // Plots in id order (ids are unique), so the digest does not depend on array order.
+  const plots = c.plots.slice().sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  for (const p of plots) {
     str(p.id); str(p.streetId); str(p.type);
-    nums([p.side, p.s0, p.s1, p.districtId, p.dwellings, p.businessUnits, p.seed]);
+    nums([p.side, p.s0, p.s1, p.districtId, p.dwellings, p.businessUnits, p.seed, p.footprint.length]);
     for (const f of p.footprint) nums([f.x, f.y]);
     const a = p.address;
     str(a.street); str(a.name);
     nums([a.number ?? -1, a.numberTo ?? -1]);
+    nums([a.subUnits ? a.subUnits.length : -1]);
     if (a.subUnits) for (const u of a.subUnits) str(u);
   }
   for (const o of c.openSpaces) { str(o.id); str(o.kind); str(o.name); for (const p of o.polygon) nums([p.x, p.y]); }

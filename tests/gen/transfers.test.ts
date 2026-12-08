@@ -2,7 +2,8 @@ import { describe, it, expect } from 'vitest';
 import { runPipeline } from '../../src/gen/city';
 import type { Pipeline } from '../../src/gen/city';
 import { checkConsistent, checkPlanar } from './helpers';
-import { dist, pointAtChainage, polylineLength } from '../../src/core/geom';
+import { dist, pointAtChainage, pointInPolygon, polylineLength, segIntersect } from '../../src/core/geom';
+import { isRiverCrossing, STATION_PLOT_R } from '../../src/gen/transfers';
 import type { Vec2 } from '../../src/core/geom';
 
 function chainageOf(pts: Vec2[], p: Vec2): number {
@@ -80,10 +81,10 @@ function check(seed: number, size: number) {
       const total = polylineLength(cl);
       const xs: number[] = [];
       for (const e of g.edges) {
-        if (!e.bridge) continue;
+        // walkable bridges over the river itself: motorways are not walkable, tributaries/canal do not count
+        if (!e.bridge || e.cls === 'motorway') continue;
         const m = pointAtChainage(e.pts, polylineLength(e.pts) / 2).pt;
-        const s = chainageOf(cl, m);
-        if (p.w.isWater(m.x, m.y) && dist(pointAtChainage(cl, s).pt, m) <= 400) xs.push(s);
+        if (isRiverCrossing(river, m, p.w.isWater)) xs.push(chainageOf(cl, m));
       }
       xs.sort((a, b) => a - b);
       const pts = [0, ...xs, total];
@@ -104,6 +105,31 @@ function check(seed: number, size: number) {
         const m = pointAtChainage(e.pts, polylineLength(e.pts) / 2).pt;
         expect(p.w.isWater(m.x, m.y)).toBe(true);
       }
+    });
+
+    it('no footpath crosses a plot except gap sites (and a station\'s own building); plot ids stay unique', () => {
+      const doors = p.transfers.filter((t) => t.kind === 'station_entrance').map((t) => g.nodes[t.roadNode]);
+      const bad: string[] = [];
+      for (const e of g.edges) {
+        if (e.cls !== 'footpath') continue;
+        const xs = e.pts.map((v) => v.x), ys = e.pts.map((v) => v.y);
+        const bx0 = Math.min(...xs) - 1, bx1 = Math.max(...xs) + 1, by0 = Math.min(...ys) - 1, by1 = Math.max(...ys) + 1;
+        for (const pl of p.plots) {
+          if (pl.type === 'gap_site') continue;
+          const f = pl.footprint;
+          if (f.every((v) => v.x < bx0) || f.every((v) => v.x > bx1) || f.every((v) => v.y < by0) || f.every((v) => v.y > by1)) continue;
+          if (pl.type === 'station' && doors.some((d) => f.some((v) => dist(v, d) <= STATION_PLOT_R))) continue;
+          let hit = pointInPolygon(e.pts[0], f);
+          for (let i = 1; i < e.pts.length && !hit; i++) {
+            for (let k = 0; k < f.length && !hit; k++) if (segIntersect(e.pts[i - 1], e.pts[i], f[k], f[(k + 1) % f.length])) hit = true;
+          }
+          if (hit) bad.push(`${e.id}x${pl.id}`);
+        }
+      }
+      expect(bad.slice(0, 5)).toEqual([]);
+      expect(new Set(p.plots.map((q) => q.id)).size).toBe(p.plots.length);
+      for (const q of p.plots) if (q.type === 'gap_site') { expect(q.dwellings).toBe(0); expect(q.businessUnits).toBe(0); expect(q.address.number).toBeUndefined(); expect(q.address.subUnits).toBeUndefined(); }
+      console.log(`size ${size} seed ${seed}: ${p.converted} plots converted to gap sites for footpaths`);
     });
 
     it('walking (no motorways) connects every entrance, landing and footbridge to the centre', () => {

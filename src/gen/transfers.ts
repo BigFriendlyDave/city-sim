@@ -1,7 +1,7 @@
-import { dist, norm, perp, pointAtChainage, polylineLength, segIntersect } from '../core/geom';
+import { dist, norm, perp, pointAtChainage, pointInPolygon, polylineLength, segIntersect } from '../core/geom';
 import type { Vec2 } from '../core/geom';
-import { makeRng, deriveSeed } from '../core/rng';
-import type { RailNode, Transfer, WaterEdge, WaterNode } from '../model/types';
+import { SpatialGrid } from '../core/spatial';
+import type { Plot, RailNode, Transfer, WaterEdge, WaterNode } from '../model/types';
 import type { RoadGraph } from './roadgraph';
 import type { Water } from './water';
 import { waterBarrier } from './mainroads';
@@ -19,9 +19,14 @@ export const MAX_BRIDGE_GAP = 1500;
 /** Footpath width (m). */
 const PATH_W = 3;
 const SEARCH_RADII = [150, 300, 600, 1200, 2500, 5000, 10000];
-const TRY_NEAREST = 300;
+/** Valid candidate street nodes weighed per link (nearest first). */
+const CANDIDATES = 20;
+/** Stations ignore plots of their own station building within this distance of the door (m). */
+export const STATION_PLOT_R = 25;
 /** Footbridge approach: dry margin beyond the water edge (m) and how far to look for streets (m). */
 const BANK_MARGIN = 12;
+/** Footbridge approach: how far to look for streets (m). */
+const FOOT_RADII = [400, 1500, 3000];
 const SHIFT_STEP = 60;
 const SHIFT_TRIES = 12;
 
@@ -89,11 +94,89 @@ function streetNodesNear(roads: RoadGraph, comp: Uint8Array, p: Pt, radius: numb
   return out.sort((a, b) => dist(roads.nodes[a], p) - dist(roads.nodes[b], p) || a - b);
 }
 
+/** Plots indexed for footpath routing; gap_site plots are open ground and never block. */
+class PlotIndex {
+  private readonly grid: SpatialGrid<Plot>;
+  readonly used = new Set<string>();
+  converted = 0;
+  constructor(size: number, readonly plots: Plot[]) {
+    this.grid = new SpatialGrid<Plot>(size, 50);
+    for (const pl of plots) {
+      this.used.add(pl.id);
+      const xs = pl.footprint.map((v) => v.x), ys = pl.footprint.map((v) => v.y);
+      this.grid.insert(pl, { minX: Math.min(...xs), minY: Math.min(...ys), maxX: Math.max(...xs), maxY: Math.max(...ys) });
+    }
+  }
+
+  /** Plots whose footprint segment a-b cuts (or whose footprint contains a). `door` exempts its own station. */
+  crossed(a: Pt, b: Pt, door?: Pt): Plot[] {
+    const out: Plot[] = [];
+    const box = { minX: Math.min(a.x, b.x), minY: Math.min(a.y, b.y), maxX: Math.max(a.x, b.x), maxY: Math.max(a.y, b.y) };
+    for (const pl of this.grid.query(box)) {
+      if (pl.type === 'gap_site') continue;
+      if (door && pl.type === 'station' && pl.footprint.some((v) => dist(v, door) <= STATION_PLOT_R)) continue;
+      const f = pl.footprint;
+      let hit = pointInPolygon(a, f);
+      for (let i = 0; i < f.length && !hit; i++) if (segIntersect(a, b, f[i], f[(i + 1) % f.length])) hit = true;
+      if (hit) out.push(pl);
+    }
+    return out;
+  }
+
+  /** Turn plots into gap sites (as addressing does for unbuilt slots): number hidden, id in gap form, no units. */
+  convert(list: Iterable<Plot>): void {
+    for (const pl of list) {
+      if (pl.type === 'gap_site') continue;
+      const n = pl.address.number ?? (Math.floor(pl.s0 / 5) * 2 + (pl.side === 1 ? 1 : 2));
+      let id = `${pl.streetId}|gap${n}|${pl.side}`;
+      for (let k = 2; this.used.has(id); k++) id = `${pl.streetId}|gap${n}|${pl.side}#${k}`;
+      this.used.add(id);
+      pl.id = id;
+      pl.type = 'gap_site';
+      pl.dwellings = 0;
+      pl.businessUnits = 0;
+      pl.address.number = undefined;
+      pl.address.numberTo = undefined;
+      pl.address.name = undefined;
+      pl.address.subUnits = undefined;
+      this.converted++;
+    }
+  }
+}
+
 /**
- * Footpath from p to the nearest street node reachable over dry land without touching a motorway or
- * bridge. Returns the node at p, or -1 when no street node qualifies.
+ * The street node to link p to: among the nearest valid street nodes (reachable over dry land, no
+ * motorway or bridge crossing) the first whose straight link crosses no plot, else the one crossing
+ * the fewest plots. Returns null when no street node qualifies.
  */
-function linkToStreet(roads: RoadGraph, comp: Uint8Array, p0: Pt, water: Water, into: { len: number }): number {
+function chooseNode(
+  roads: RoadGraph, comp: Uint8Array, p: Pt, water: Water, plots: PlotIndex, radii: number[], door?: Pt,
+): { id: number; crossed: Plot[] } | null {
+  const wet = waterBarrier(water.isWater);
+  const seen = new Set<number>();
+  let best: { id: number; crossed: Plot[] } | null = null;
+  let tried = 0;
+  for (const r of radii) {
+    for (const id of streetNodesNear(roads, comp, p, r)) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const q = roads.nodes[id];
+      if (dist(p, q) < 2 || crossesProtected(roads, p, q) || wet(p, q)) continue;
+      const crossed = plots.crossed(p, q, door);
+      if (!best || crossed.length < best.crossed.length) best = { id, crossed };
+      if (!crossed.length) return best;
+      if (++tried >= CANDIDATES) return best;
+    }
+    if (best) return best;
+  }
+  return best;
+}
+
+/**
+ * Footpath from p to a nearby street node (see chooseNode), converting any plots it must cross to
+ * gap sites. Returns the node at p, or -1 when no street node qualifies.
+ */
+function linkToStreet(roads: RoadGraph, comp: Uint8Array, p0: Pt, water: Water, plots: PlotIndex): number {
   // A door under a motorway bridge piece must not snap onto it: nudge it clear.
   let p = p0;
   for (let r = 4; r <= 12 && nearMotorway(roads, p, 2.5, true); r += 4) {
@@ -102,21 +185,15 @@ function linkToStreet(roads: RoadGraph, comp: Uint8Array, p0: Pt, water: Water, 
       if (!nearMotorway(roads, q, 2.5, true) && !water.isWater(q.x, q.y)) { p = q; break; }
     }
   }
-  const wet = waterBarrier(water.isWater);
-  for (const r of SEARCH_RADII) {
-    const cands = streetNodesNear(roads, comp, p, r).slice(0, TRY_NEAREST);
-    for (const id of cands) {
-      const q = roads.nodes[id];
-      if (dist(p, q) < 2) continue;
-      if (crossesProtected(roads, p, q) || wet(p, q) || nearMotorway(roads, p, 2)) continue;
-      const ids = roads.addPolyline([p, { x: q.x, y: q.y }], 'footpath', PATH_W, { snap: 1.2, passUnder: UNDER_MOTORWAY });
-      if (!ids.length) continue;
-      into.len = polylineLength(roads.edges[ids[0]].pts);
-      const first = roads.edges[ids[0]];
-      return dist(roads.nodes[first.a], p) <= dist(roads.nodes[first.b], p) ? first.a : first.b;
-    }
-  }
-  return -1;
+  if (nearMotorway(roads, p, 2)) return -1;
+  const c = chooseNode(roads, comp, p, water, plots, SEARCH_RADII, p0);
+  if (!c) return -1;
+  const q = roads.nodes[c.id];
+  const ids = roads.addPolyline([p, { x: q.x, y: q.y }], 'footpath', PATH_W, { snap: 1.2, passUnder: UNDER_MOTORWAY });
+  if (!ids.length) return -1;
+  plots.convert(c.crossed);
+  const first = roads.edges[ids[0]];
+  return dist(roads.nodes[first.a], p) <= dist(roads.nodes[first.b], p) ? first.a : first.b;
 }
 
 /** Nearest point on the river bank (dry) to a landing, searching outwards from the water node. */
@@ -153,17 +230,25 @@ function chainageOf(pts: Vec2[], p: Pt): number {
   return best;
 }
 
+/** A bridge midpoint that is wet and within the river's own channel (not a tributary or the canal). */
+export function isRiverCrossing(river: { centreline: Vec2[]; width: number[] }, m: Pt, isWater?: (x: number, y: number) => boolean): boolean {
+  const cl = river.centreline;
+  const s = chainageOf(cl, m);
+  const c = pointAtChainage(cl, s).pt;
+  const i = Math.min(river.width.length - 1, Math.round((s / polylineLength(cl)) * (river.width.length - 1)));
+  return dist(m, c) <= river.width[i] / 2 + 15 && (!isWater || isWater(m.x, m.y));
+}
+
 /**
  * Add transfers. Footpath edges are added to `roads` (never joined to a motorway, never over
  * water except as footbridge pieces flagged bridge = true). Order: footbridges first (so walking
  * reaches both banks), then station entrances, then landings.
  */
 export function buildTransfers(
-  seed: number, roads: RoadGraph, rail: { nodes: RailNode[] }, waterGraph: { nodes: WaterNode[]; edges: WaterEdge[] }, water: Water,
-  centrePt: Vec2 = { x: roads.size / 2, y: roads.size / 2 },
+  _seed: number, roads: RoadGraph, rail: { nodes: RailNode[] }, waterGraph: { nodes: WaterNode[]; edges: WaterEdge[] }, water: Water,
+  centrePt: Vec2, plots: Plot[], out?: { converted: number },
 ): Transfer[] {
-  const rng = makeRng(deriveSeed(seed, 'transfers'));
-  void rng;
+  const pi = new PlotIndex(roads.size, plots);
   const transfers: Transfer[] = [];
   const centre = roads.nearestNode(centrePt, roads.size);
   const wet = waterBarrier(water.isWater);
@@ -177,12 +262,9 @@ export function buildTransfers(
     const noteCrossings = (): void => {
       crossings.length = 0;
       for (const e of roads.edges) {
-        if (!e.bridge || roads.isRemoved(e.id)) continue;
+        if (!e.bridge || e.cls === 'motorway' || roads.isRemoved(e.id)) continue;
         const m = pointAtChainage(e.pts, polylineLength(e.pts) / 2).pt;
-        const s = chainageOf(cl, m);
-        const c = pointAtChainage(cl, s).pt;
-        // a bridge over the river: its middle is wet and within the river's reach
-        if (water.isWater(m.x, m.y) && dist(m, c) <= 400) crossings.push(s);
+        if (isRiverCrossing(river, m, water.isWater)) crossings.push(chainageOf(cl, m));
       }
       crossings.sort((a, b) => a - b);
     };
@@ -215,25 +297,17 @@ export function buildTransfers(
           off += BANK_MARGIN;
           ends.push({ x: pt.x + n.x * sg * off, y: pt.y + n.y * sg * off });
         }
-        const nodesFor = (e: Pt): number | -1 => {
-          for (const r of [400, 1500, 3000]) {
-            for (const id of streetNodesNear(roads, comp, e, r).slice(0, TRY_NEAREST)) {
-              const q = roads.nodes[id];
-              if (dist(q, e) < 8) continue;
-              if (crossesProtected(roads, e, q) || wet(e, q) || nearMotorway(roads, e, 2)) continue;
-              return id;
-            }
-          }
-          return -1;
-        };
-        const a = nodesFor(ends[0]), b = nodesFor(ends[1]);
-        if (a < 0 || b < 0) continue;
+        const ca = chooseNode(roads, comp, ends[0], water, pi, FOOT_RADII);
+        const cb = chooseNode(roads, comp, ends[1], water, pi, FOOT_RADII);
+        if (!ca || !cb || nearMotorway(roads, ends[0], 2) || nearMotorway(roads, ends[1], 2)) continue;
+        const a = ca.id, b = cb.id;
         const qa = roads.nodes[a], qb = roads.nodes[b];
         if (crossesProtected(roads, ends[0], ends[1]) || nearMotorway(roads, ends[0], 2) || nearMotorway(roads, ends[1], 2)) continue;
         const path = [{ x: qa.x, y: qa.y }, ends[0], ends[1], { x: qb.x, y: qb.y }];
         const n0 = roads.edges.length;
         const ids = roads.addPolyline(path, 'footpath', PATH_W, { snap: 1.2, passUnder: UNDER_MOTORWAY });
         if (!ids.length) continue;
+        pi.convert([...ca.crossed, ...cb.crossed, ...pi.crossed(ends[0], ends[1])]);
         roads.markCrossings(wet, (e) => e.id >= n0 && e.cls === 'footpath');
         const first = roads.edges[ids[0]];
         added++;
@@ -250,8 +324,7 @@ export function buildTransfers(
   const comp = centre >= 0 ? centreOfComponent(roads, centre) : new Uint8Array(roads.nodes.length);
   for (const n of rail.nodes) {
     if (!n.station) continue;
-    const len = { len: 0 };
-    const door = linkToStreet(roads, comp, { x: n.x, y: n.y }, water, len);
+    const door = linkToStreet(roads, comp, { x: n.x, y: n.y }, water, pi);
     if (door >= 0) transfers.push({ id: `station-${n.id}`, kind: 'station_entrance', roadNode: door, railNode: n.id });
   }
 
@@ -260,9 +333,9 @@ export function buildTransfers(
     if (w.kind !== 'landing') continue;
     const bank = bankPoint(water, { x: w.x, y: w.y });
     if (!bank) continue;
-    const len = { len: 0 };
-    const head = linkToStreet(roads, comp, bank, water, len);
+    const head = linkToStreet(roads, comp, bank, water, pi);
     if (head >= 0) transfers.push({ id: `landing-${w.id}`, kind: 'landing', roadNode: head, waterNode: w.id });
   }
+  if (out) out.converted = pi.converted;
   return transfers;
 }

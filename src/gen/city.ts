@@ -25,7 +25,7 @@ export const DEFAULT_SIZE = 15000;
 
 /** Pipeline stages in execution order (the one source of truth for the ordering). */
 export const STAGES = [
-  'terrain', 'water', 'centre', 'roads', 'rail', 'districts', 'local', 'streets', 'names', 'plots', 'addressing', 'units', 'transfers',
+  'terrain', 'water', 'centre', 'roads', 'rail', 'districts', 'local', 'streets', 'names', 'plots', 'addressing', 'transfers', 'units',
 ] as const;
 export type StageName = (typeof STAGES)[number];
 
@@ -58,6 +58,8 @@ export interface Pipeline {
   openSpaces: OpenSpace[];
   shopping: ShoppingArea[];
   transfers: Transfer[];
+  /** Plots turned into gap sites to make room for footpaths. */
+  converted: number;
 }
 
 export interface RunOptions extends GenOptions {
@@ -77,7 +79,7 @@ const now = (): number => (typeof performance !== 'undefined' ? performance.now(
  */
 export function runPipeline(seed: number, opts: RunOptions = {}): Partial<Pipeline> {
   const size = opts.size ?? DEFAULT_SIZE;
-  const last = STAGES.indexOf(opts.until ?? 'transfers');
+  const last = opts.until ? STAGES.indexOf(opts.until) : STAGES.length - 1;
   const p: Partial<Pipeline> = { seed, size };
   const k = size / DEFAULT_SIZE;
   const run: Record<StageName, () => void> = {
@@ -129,7 +131,12 @@ export function runPipeline(seed: number, opts: RunOptions = {}): Partial<Pipeli
       assignUnits(seed, p.plots!, TARGET_RESIDENTS, k * k);
       for (const pl of p.plots!) { const u = subUnits(pl); if (u.length) pl.address.subUnits = u; }
     },
-    transfers: () => { p.transfers = buildTransfers(seed, p.g!, p.rail!, p.w!.graph, p.w!, p.centre!); },
+    // Before units: footpaths that must cross plots turn them into gap sites, so totals see that.
+    transfers: () => {
+      const stats = { converted: 0 };
+      p.transfers = buildTransfers(seed, p.g!, p.rail!, p.w!.graph, p.w!, p.centre!, p.plots!, stats);
+      p.converted = stats.converted;
+    },
   };
   let tStage = now();
   for (let i = 0; i <= last; i++) {

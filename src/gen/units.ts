@@ -17,6 +17,16 @@ const FLATS_MIN = 6, FLATS_MAX = 24;
 const TOWER_MIN = 60, TOWER_MAX = 120;
 const FLOORS_MIN = 3, FLOORS_MAX = 5;
 
+/**
+ * Baseline distributions (not calibration levers). The brief fixes tenements at 2-3 doors and
+ * shop_with_flats at 2-6 flats but not how often each value occurs. Uniform draws leave seeds 2 and
+ * 3 about 2% above the 800k-resident cap even with every lever at its minimum, so smaller blocks
+ * are made the common case: tenements have 2 doors with this probability (else 3), and
+ * shop_with_flats flat counts 2..6 follow the cumulative weights below (35/30/20/10/5%).
+ */
+export const TENEMENT_TWO_DOORS_P = 0.7;
+export const SHOP_FLATS_CUMULATIVE: readonly number[] = [0.35, 0.65, 0.85, 0.95, 1];
+
 const clamp = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v);
 
 interface Levers { floorBias: number; flats: number; tower: number }
@@ -29,7 +39,7 @@ function draws(p: Plot, base: number): { fl: number; fs: number; tw: number; bu:
 
 function tenementDwellings(u: number, doorsU: number, bias: number): number {
   const floors = clamp(FLOORS_MIN + Math.floor(u * 3) + bias, FLOORS_MIN, FLOORS_MAX);
-  const doors = doorsU < 0.7 ? 2 : 3;
+  const doors = doorsU < TENEMENT_TWO_DOORS_P ? 2 : 3;
   return floors * doors;
 }
 
@@ -39,7 +49,7 @@ function dwellingsFor(p: Plot, d: { fl: number; fs: number; tw: number }, L: Lev
     case 'tenement': return tenementDwellings(d.fl, d.fs, L.floorBias);
     case 'flats': return clamp(L.flats + Math.round((d.fs - 0.5) * L.flats * 0.5), FLATS_MIN, FLATS_MAX);
     case 'tower': return clamp(L.tower + Math.round((d.tw - 0.5) * 20), TOWER_MIN, TOWER_MAX);
-    case 'shop_with_flats': return d.fs < 0.35 ? 2 : d.fs < 0.65 ? 3 : d.fs < 0.85 ? 4 : d.fs < 0.95 ? 5 : 6;
+    case 'shop_with_flats': { let k = 0; while (k < SHOP_FLATS_CUMULATIVE.length - 1 && d.fs >= SHOP_FLATS_CUMULATIVE[k]) k++; return 2 + k; }
     default: return 0;
   }
 }
@@ -56,10 +66,11 @@ function businessFor(p: Plot, u: number): number {
 
 /**
  * Set dwellings and businessUnits on every plot. Calibrates (at most 10 passes, levers visited
- * in a seeded order) until residents are within 5% of `targetResidents` x `sizeFactor`.
+ * in a seeded order) until residents are within 5% of `targetResidents` x `sizeFactor`, then
+ * keeps the best state seen. `maxPasses` 0 gives the uncalibrated start (for tests).
  * Plots of non-residential, gap and car-park types hold no dwellings.
  */
-export function assignUnits(seed: number, plots: Plot[], targetResidents = TARGET_RESIDENTS, sizeFactor = 1): void {
+export function assignUnits(seed: number, plots: Plot[], targetResidents = TARGET_RESIDENTS, sizeFactor = 1, maxPasses = MAX_PASSES): void {
   const base = deriveSeed(seed, 'units');
   const rng = makeRng(base);
   const dr = plots.map((p) => draws(p, base));
@@ -75,7 +86,9 @@ export function assignUnits(seed: number, plots: Plot[], targetResidents = TARGE
   const order = [0, 1, 2];
   for (let i = 2; i > 0; i--) { const j = rng.int(0, i); const t = order[i]; order[i] = order[j]; order[j] = t; }
   let cur = total();
-  for (let pass = 0; pass < MAX_PASSES && Math.abs(cur - target) > TOLERANCE * target; pass++) {
+  // A pass can overshoot (levers clamp, rounding), so the closest state seen is kept and restored.
+  let best = { L: { ...L }, err: Math.abs(cur - target) };
+  for (let pass = 0; pass < maxPasses && Math.abs(cur - target) > TOLERANCE * target; pass++) {
     const lever = order[pass % 3];
     const delta = target - cur;
     if (lever === 0 && count.tenement) {
@@ -87,7 +100,9 @@ export function assignUnits(seed: number, plots: Plot[], targetResidents = TARGE
       L.tower = clamp(L.tower + Math.round(delta / count.tower), TOWER_MIN, TOWER_MAX);
     }
     cur = total();
+    if (Math.abs(cur - target) < best.err) best = { L: { ...L }, err: Math.abs(cur - target) };
   }
+  Object.assign(L, best.L);
   for (let i = 0; i < plots.length; i++) {
     const p = plots[i];
     p.dwellings = dwellingsFor(p, dr[i], L);

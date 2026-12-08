@@ -65,6 +65,20 @@ describe('units (size 6000, seed 1)', () => {
 
 describe('calibration at full size', () => {
   for (const seed of [1, 2, 3]) {
+    it(`seed ${seed}: calibration moves residents closer to 725k than the uncalibrated start`, () => {
+      const q = run(seed, 15000);
+      const resid = (): number => q.plots.reduce((a, x) => a + x.dwellings, 0) * 2.1;
+      const plots = q.plots.map((x) => ({ ...x, address: { ...x.address } }));
+      assignUnits(seed, plots, 725_000, 1, 0);
+      const before = plots.reduce((a, x) => a + x.dwellings, 0) * 2.1;
+      const after = resid();
+      console.log(`seed ${seed}: residents before calibration ${Math.round(before)}, after ${Math.round(after)}`);
+      expect(Math.abs(after - 725_000)).toBeLessThan(Math.abs(before - 725_000));
+      expect(after).toBeGreaterThanOrEqual(650_000);
+      expect(after).toBeLessThanOrEqual(800_000);
+    });
+  }
+  for (const seed of [1, 2, 3]) {
     it(`seed ${seed}: residents within 650k-800k, levers stay in range`, () => {
       const q = run(seed, 15000);
       const dw = q.plots.reduce((a, x) => a + x.dwellings, 0);
