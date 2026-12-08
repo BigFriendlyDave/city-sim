@@ -59,7 +59,9 @@ not just lines drawn on a map.
   rules below.
 - Every plot carries a building type and a count of dwellings or business
   units. Project 2 fills those in, but its population totals come from
-  here. The target is roughly 500,000 to 650,000 residents.
+  here. The target is roughly 650,000 to 800,000 residents (raised from
+  500,000–650,000 during the build: the 225 km² city holds more homes than
+  first estimated, and Glasgow's density over this area gives about 800,000).
 - A top-down map in the browser that pans and zooms smoothly from the whole
   city down to individual plots. Clicking a plot shows its address,
   building type, district and unit count.

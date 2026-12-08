@@ -41,7 +41,7 @@ Chromium for end-to-end tests. Do not run `playwright install`.
 - Plot IDs are stable strings derived from the address, never from array
   indices: `"<streetId>|<number or name>|<side>"`. Street IDs are slugs of
   the street name plus a disambiguating suffix only if needed.
-- Target residents: 500,000–650,000 at 2.1 people per dwelling (full size).
+- Target residents: 650,000–800,000 at 2.1 people per dwelling (full size); calibration target 725,000.
 - Full-size generation should finish in ≤ 12 s in Node on the dev box (spec:
   about 10 s on a laptop).
 - The map must hold 60 fps pan/zoom with 150k–250k plots.
