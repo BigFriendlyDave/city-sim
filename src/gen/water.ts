@@ -177,15 +177,22 @@ export function generateWater(seed: number, t: Terrain): Water {
   // ---- Docks: rectangular basins cut north from the north bank, west of 0.35 size.
   const rngD = makeRng(deriveSeed(seed, 'water.docks'));
   const nDock = rngD.int(2, 4);
+  const dk = Math.max(k, 0.4);
+  const dockGap = Math.min(700 * k, (0.27 * size) / (nDock + 1));
   const dockXs: number[] = [];
   for (let tries = 0; dockXs.length < nDock && tries < 200; tries++) {
     const x = rngD.range(0.05, 0.32) * size;
-    if (dockXs.every((o) => Math.abs(o - x) >= 700)) dockXs.push(x);
+    if (dockXs.every((o) => Math.abs(o - x) >= dockGap)) dockXs.push(x);
+  }
+  if (dockXs.length < nDock) {
+    // fallback: evenly spaced positions across the allowed range
+    dockXs.length = 0;
+    for (let i = 0; i < nDock; i++) dockXs.push((0.05 + (0.27 * (i + 0.5)) / nDock) * size);
   }
   dockXs.sort((a, b) => a - b);
   dockXs.forEach((x, i) => {
-    const len = rngD.range(300, 600);
-    const wid = rngD.range(80, 140);
+    const len = rngD.range(300, 600) * dk;
+    const wid = rngD.range(80, 140) * dk;
     const yStart = riverY(x) - widthAt(x) / 2 + 40; // inside the river so the basin touches it
     const cl = [{ x, y: yStart }, { x, y: yStart - len }];
     bodies.push({ id: `dock-${i}`, kind: 'dock', centreline: cl, width: [wid, wid], polygon: buffer(cl, [wid, wid]) });

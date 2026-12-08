@@ -138,15 +138,29 @@ function check(seed: number, t: Terrain, size: number): void {
   const mid = river.centreline[Math.floor(river.centreline.length / 2)];
   expect(w.isWater(mid.x, mid.y)).toBe(true);
   expect(w.isWater(-5, 10)).toBe(false);
-  let dry = 0, n = 0;
+  const inNamed = (x: number, y: number): boolean =>
+    w.bodies.some((b) => b.kind !== 'river' && pointInPolygon({ x, y }, b.polygon));
+  const midX = river.centreline[Math.floor(river.centreline.length / 2)];
+  expect(w.isWater(midX.x, midX.y - 1000)).toBe(false);
   for (let f = 0.45; f <= 0.951; f += 0.05) {
     const x = f * size;
     const rc = river.centreline.reduce((b, p) => (Math.abs(p.x - x) < Math.abs(b.x - x) ? p : b));
-    n++;
-    if (!w.isWater(x, rc.y - 1000)) dry++;
     expect(w.isWater(rc.x, rc.y)).toBe(true);
+    if (w.isWater(rc.x, rc.y - 1000)) expect(inNamed(rc.x, rc.y - 1000)).toBe(true);
   }
-  expect(dry).toBeGreaterThanOrEqual(n - 2);
+  // canal stays within h +- 8 m of its level between locks
+  {
+    const lockSet = new Set(locks);
+    const cl = canal.centreline;
+    let lvl = heightAt(t, cl[0].x, cl[0].y);
+    const nodeAt = (p: Vec2): number => nodes.findIndex((nd) => lockSet.has(nd.id) && Math.abs(nd.x - p.x) < 1e-6 && Math.abs(nd.y - p.y) < 1e-6);
+    for (const p of cl) {
+      const li = nodeAt(p);
+      const hh = heightAt(t, p.x, p.y);
+      if (li >= 0) lvl = hh;
+      expect(Math.abs(hh - lvl)).toBeLessThanOrEqual(8);
+    }
+  }
   expect(canal.centreline.slice(1, -1).every((p) => w.isWater(p.x, p.y))).toBe(true);
   for (const d of docks) {
     const c = d.centreline;
@@ -154,6 +168,24 @@ function check(seed: number, t: Terrain, size: number): void {
   }
   expect(dist(canal.centreline[0], canal.centreline[1])).toBeGreaterThan(0);
 }
+
+describe('water at small sizes', () => {
+  for (const size of [3000, 4000]) {
+    it(`gives 2-4 valid docks at size ${size} for seeds 1-8`, () => {
+      for (let seed = 1; seed <= 8; seed++) {
+        const w = generateWater(seed, generateTerrain(seed, size));
+        const river = w.bodies.find((b) => b.kind === 'river')!;
+        const docks = w.bodies.filter((b) => b.kind === 'dock');
+        expect(docks.length).toBeGreaterThanOrEqual(2);
+        expect(docks.length).toBeLessThanOrEqual(4);
+        for (const d of docks) {
+          expect(d.polygon.every((p) => p.x < 0.35 * size)).toBe(true);
+          expect(touches(d.polygon, river.polygon)).toBe(true);
+        }
+      }
+    }, 30000);
+  }
+});
 
 describe('water', () => {
   const t = generateTerrain(1, SIZE);
