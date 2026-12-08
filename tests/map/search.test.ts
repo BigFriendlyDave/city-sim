@@ -1,0 +1,122 @@
+import { beforeAll, describe, expect, it } from 'vitest';
+import { generateCity } from '../../src/gen/city';
+import { formatAddress } from '../../src/gen/addressing';
+import { subUnits } from '../../src/gen/units';
+import { SearchIndex } from '../../src/map/search';
+import { districtCentroid } from '../../src/map/labels';
+import type { City, Plot } from '../../src/model/types';
+
+let city: City;
+let idx: SearchIndex;
+beforeAll(() => {
+  city = generateCity(1, { size: 4000 });
+  idx = new SearchIndex(city);
+}, 60000);
+
+const plain = (p: Plot) => p.address.number !== undefined && p.address.numberTo === undefined && !p.address.name;
+const abbrev = (s: string) => s
+  .replace(/ Street$/, ' st').replace(/ Road$/, ' rd').replace(/ Avenue$/, ' ave').replace(/ Drive$/, ' dr')
+  .replace(/ Crescent$/, ' cres').replace(/ Gardens$/, ' gdns').replace(/ Place$/, ' pl').replace(/ Square$/, ' sq')
+  .replace(/ Terrace$/, ' terr').replace(/ Court$/, ' ct');
+
+/** A plot whose address is unique in the city. */
+function uniquePlot(pred: (p: Plot) => boolean): Plot {
+  const count = new Map<string, number>();
+  for (const p of city.plots) { const k = formatAddress(p); count.set(k, (count.get(k) ?? 0) + 1); }
+  const p = city.plots.find((q) => pred(q) && count.get(formatAddress(q)) === 1);
+  if (!p) throw new Error('no plot');
+  return p;
+}
+
+describe('SearchIndex', () => {
+  it('finds a lowercased, abbreviated numbered address first', () => {
+    const p = uniquePlot((q) => plain(q) && /(Street|Road|Avenue|Drive)$/.test(q.address.street));
+    const q = abbrev(formatAddress(p)).toLowerCase();
+    expect(q).not.toBe(formatAddress(p).toLowerCase());
+    const r = idx.search(q);
+    expect(r[0].label).toBe(formatAddress(p));
+    expect(r[0].plotId).toBe(p.id);
+  });
+
+  it('matches a street name with and without punctuation, and prefixes', () => {
+    const s = city.streets.find((x) => x.cls === 'local')!;
+    const r = idx.search(s.name.toUpperCase() + '.');
+    expect(r.some((x) => x.streetId === s.id)).toBe(true);
+    expect(idx.search(s.name.slice(0, 4)).length).toBeGreaterThan(0);
+  });
+
+  it('resolves tenement units written with or without a comma', () => {
+    const p = uniquePlot((q) => q.type === 'tenement' && plain(q) && subUnits(q).length > 0);
+    const unit = subUnits(p)[1] ?? subUnits(p)[0];
+    const base = `${p.address.number} ${p.address.street}`.toLowerCase();
+    for (const q of [`${unit}, ${base}`, `${unit} ${base}`]) {
+      const r = idx.search(q);
+      expect(r[0].plotId).toBe(p.id);
+      expect(r[0].label).toBe(formatAddress(p, unit));
+    }
+  });
+
+  it('resolves "Flat k, n Street" for flats and towers', () => {
+    const p = uniquePlot((q) => (q.type === 'flats' || q.type === 'tower') && q.address.number !== undefined && q.address.numberTo === undefined && subUnits(q).length >= 3);
+    const r = idx.search(`flat 3, ${p.address.number} ${p.address.street.toLowerCase()}`);
+    expect(r[0].plotId).toBe(p.id);
+    expect(r[0].label).toBe(formatAddress(p, 'Flat 3'));
+  });
+
+  it('finds name-only buildings', () => {
+    const p = city.plots.find((q) => q.address.name && q.address.number === undefined)!;
+    expect(p).toBeTruthy();
+    const r = idx.search(p.address.name!.toLowerCase());
+    expect(r.some((x) => x.plotId === p.id)).toBe(true);
+  });
+
+  it('returns the district centroid for a district name', () => {
+    const d = city.districts[0];
+    const r = idx.search(d.name.toLowerCase());
+    expect(r[0].label).toBe(d.name);
+    expect(r[0].at).toEqual(districtCentroid(d));
+  });
+
+  it('returns [] for degenerate queries without throwing', () => {
+    for (const q of [',,,', '', '   ', 'zzzz qqq', '/', 'flat', '---', '–']) {
+      expect(() => idx.search(q)).not.toThrow();
+      expect(idx.search(q)).toEqual([]);
+    }
+  });
+
+  it('resolves merged-range addresses ("12–14 X St", "12-14 x st") with and without a flat', () => {
+    const p = uniquePlot((q) => q.address.number !== undefined && q.address.numberTo !== undefined && !q.address.name && subUnits(q).length > 0);
+    const { number: n, numberTo: m, street } = p.address;
+    const unit = subUnits(p)[subUnits(p).length - 1];
+    for (const q of [`${n}–${m} ${street}`, `${n}-${m} ${abbrev(street).toLowerCase()}`, `${n} - ${m} ${street.toLowerCase()}`]) {
+      const r = idx.search(q);
+      expect(r[0]?.plotId, q).toBe(p.id);
+    }
+    for (const q of [`${unit}, ${n}–${m} ${street}`, `${unit} ${n}-${m} ${abbrev(street).toLowerCase()}`, formatAddress(p, unit)]) {
+      const r = idx.search(q);
+      expect(r[0]?.plotId, q).toBe(p.id);
+      expect(r[0]?.label, q).toBe(formatAddress(p, unit));
+    }
+  });
+
+  it('finds the plot for any address the panel shows (sampled round trip, flats included)', () => {
+    const bad: string[] = [];
+    let n = 0;
+    city.plots.forEach((p, i) => {
+      if (i % 5 !== 0 || p.type === 'gap_site' || p.type === 'car_park') return;
+      const us = subUnits(p);
+      for (const u of us.length ? [us[0], us[us.length - 1], undefined] : [undefined]) {
+        const a = formatAddress(p, u);
+        const r = idx.search(a);
+        n++;
+        if (!(r[0]?.plotId === p.id && r[0]?.label === a)) bad.push(`${a} -> ${r[0]?.label ?? 'none'}`);
+      }
+    });
+    expect(n).toBeGreaterThan(1000);
+    expect(bad.slice(0, 10)).toEqual([]);
+  });
+
+  it('respects the limit', () => {
+    expect(idx.search('1', 3).length).toBeLessThanOrEqual(3);
+  });
+});

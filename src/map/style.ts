@@ -1,0 +1,54 @@
+export const COLORS = {
+  water: '#a9cbe6',
+  park: '#c8e0b4',
+  land: '#f2efe6',
+  outside: '#e4e0d3',
+  housing: '#e6d3b8',
+  business: '#cfd5df',
+  shopping: '#f0c9a6',
+  neutral: '#d9d6cc',
+  tintHousing: [232, 196, 140],
+  tintBusiness: [140, 165, 210],
+  rail: '#555',
+  mainFill: '#fff',
+  mainCasing: '#c9b48a',
+  motorway: '#e8a66b',
+  motorwayCasing: '#b9783a',
+  localFill: '#fff',
+  localCasing: '#d8d0bd',
+  footpath: '#a89f8a',
+  bridgeCasing: '#6f6350',
+} as const;
+
+/** Minimum centreline stroke (px) so thin water stays visible when zoomed out. */
+export const WATER_MIN_PX: Record<string, number> = { river: 2.5, tributary: 1.6, canal: 1.8, dock: 0 };
+
+export type RoadClassName = 'motorway' | 'main' | 'local' | 'lane' | 'footpath';
+
+export interface RoadStyle {
+  fill: string;
+  casing: string;
+  /** minimum stroke width in tile pixels */
+  minPx: number;
+  /** casing extra on each side, in pixels */
+  casePx: number;
+  /** first tile z at which this class is drawn */
+  minZ: number;
+}
+
+export const ROAD_STYLE: Record<RoadClassName, RoadStyle> = {
+  footpath: { fill: COLORS.footpath, casing: COLORS.footpath, minPx: 0.8, casePx: 0, minZ: 7 },
+  lane: { fill: COLORS.localFill, casing: COLORS.localCasing, minPx: 0.8, casePx: 0.5, minZ: 4 },
+  local: { fill: COLORS.localFill, casing: COLORS.localCasing, minPx: 1, casePx: 0.6, minZ: 3 },
+  main: { fill: COLORS.mainFill, casing: COLORS.mainCasing, minPx: 2, casePx: 0.9, minZ: 0 },
+  motorway: { fill: COLORS.motorway, casing: COLORS.motorwayCasing, minPx: 3, casePx: 1, minZ: 0 },
+};
+/** Draw order, bottom to top. */
+export const ROAD_ORDER: RoadClassName[] = ['footpath', 'lane', 'local', 'main', 'motorway'];
+
+/** Plot footprints are drawn from this z. */
+export const FOOTPRINT_MIN_Z = 5;
+/** Last z at which district tints show (they fade out as footprints appear at FOOTPRINT_MIN_Z). */
+export const TINT_FADE_Z = 5;
+export const NEUTRAL_TYPES = new Set(['gap_site', 'car_park']);
+export const SHOP_TYPES = new Set(['shop', 'shop_with_flats', 'shopping_centre']);

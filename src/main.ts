@@ -1,0 +1,261 @@
+import { seedFromInput } from './core/rng';
+import { Camera } from './map/camera';
+import { COLORS } from './map/style';
+import { TileCache } from './map/tiles';
+import { CityClient, type WorkerLike } from './worker/client';
+import type { City, Plot } from './model/types';
+import { formatAddress } from './gen/addressing';
+import { drawLabels } from './map/labels';
+import { makePicker } from './map/picking';
+import { SearchIndex, type SearchResult } from './map/search';
+import { createUI } from './map/ui';
+
+declare global {
+  interface Window { __cityReady?: boolean; __city?: City; __cam?: Camera; __tiles?: TileCache; __debug?: { sampleAddress(): string } }
+}
+
+const params = new URLSearchParams(location.search);
+const seedText = params.get('seed') ?? '1';
+const sizeParam = Number(params.get('size'));
+const size = sizeParam > 0 && isFinite(sizeParam) ? sizeParam : 15000;
+
+const canvas = document.getElementById('map') as HTMLCanvasElement;
+const ctx = canvas.getContext('2d')!;
+const progressEl = document.getElementById('progress')!;
+const stageEl = document.getElementById('stage')!;
+const fillEl = document.getElementById('fill')!;
+
+const cam = new Camera(size);
+let dpr = Math.max(1, window.devicePixelRatio || 1);
+function resize() {
+  dpr = Math.max(1, window.devicePixelRatio || 1);
+  const w = window.innerWidth, h = window.innerHeight;
+  canvas.width = Math.round(w * dpr);
+  canvas.height = Math.round(h * dpr);
+  cam.resize(w, h);
+  dirty = true;
+}
+let dirty = true;
+let fitted = false;
+window.addEventListener('resize', resize);
+resize();
+cam.fit();
+window.__cam = cam;
+
+let cache: TileCache | null = null;
+let city: City | null = null;
+let pick: ((p: { x: number; y: number }) => Plot | null) | null = null;
+let index: SearchIndex | null = null;
+let selected: Plot | null = null;
+let drawnOnce = false;
+let sig: number[] = [];
+
+function draw() {
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = COLORS.outside;
+  ctx.fillRect(0, 0, cam.w, cam.h);
+  if (!cache) return;
+  const z = cam.zoomLevel(dpr);
+  const n = 1 << z;
+  const span = size / n;
+  const a = cam.toWorld(0, 0), b = cam.toWorld(cam.w, cam.h);
+  const tx0 = Math.max(0, Math.floor(a.x / span)), tx1 = Math.min(n - 1, Math.floor(b.x / span));
+  const ty0 = Math.max(0, Math.floor(a.y / span)), ty1 = Math.min(n - 1, Math.floor(b.y / span));
+  ctx.imageSmoothingEnabled = true;
+  for (let ty = ty0; ty <= ty1; ty++) {
+    for (let tx = tx0; tx <= tx1; tx++) {
+      const dx0 = Math.floor((tx * span - cam.cx) / cam.mpp + cam.w / 2);
+      const dy0 = Math.floor((ty * span - cam.cy) / cam.mpp + cam.h / 2);
+      const dx1 = Math.ceil(((tx + 1) * span - cam.cx) / cam.mpp + cam.w / 2);
+      const dy1 = Math.ceil(((ty + 1) * span - cam.cy) / cam.mpp + cam.h / 2);
+      const img = cache.get(z, tx, ty);
+      if (img) { ctx.drawImage(img, dx0, dy0, dx1 - dx0, dy1 - dy0); continue; }
+      // Fall back to the nearest cached ancestor, scaled; else to cached children (zooming out).
+      const T = cache.tileSize;
+      let found = false;
+      for (let d = 1; d <= z && !found; d++) {
+        const p = cache.peek(z - d, tx >> d, ty >> d);
+        if (!p) continue;
+        const f = 1 << d;
+        const sw = T / f;
+        ctx.drawImage(p, (tx & (f - 1)) * sw, (ty & (f - 1)) * sw, sw, sw, dx0, dy0, dx1 - dx0, dy1 - dy0);
+        found = true;
+      }
+      if (!found && z < 9) {
+        const mx = (dx0 + dx1) / 2, my = (dy0 + dy1) / 2;
+        for (let cy = 0; cy < 2; cy++) {
+          for (let cx = 0; cx < 2; cx++) {
+            const c = cache.peek(z + 1, tx * 2 + cx, ty * 2 + cy);
+            if (!c) continue;
+            const ax = cx ? mx : dx0, ay = cy ? my : dy0;
+            ctx.drawImage(c, 0, 0, T, T, ax, ay, (cx ? dx1 : mx) - ax, (cy ? dy1 : my) - ay);
+          }
+        }
+      }
+    }
+  }
+  if (selected) {
+    ctx.beginPath();
+    selected.footprint.forEach((v, i) => { const q = cam.toScreen(v.x, v.y); if (i) ctx.lineTo(q.x, q.y); else ctx.moveTo(q.x, q.y); });
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(91,143,192,0.35)';
+    ctx.strokeStyle = '#d2461e';
+    ctx.lineWidth = 2;
+    ctx.fill();
+    ctx.stroke();
+  }
+  if (city) drawLabels(ctx, city, cam);
+}
+
+function frame() {
+  requestAnimationFrame(frame);
+  if (cam.cx !== sig[0] || cam.cy !== sig[1] || cam.mpp !== sig[2] || cam.w !== sig[3] || cam.h !== sig[4]) {
+    sig = [cam.cx, cam.cy, cam.mpp, cam.w, cam.h];
+    dirty = true;
+    cache?.clearPending(); // the draw below re-requests what is visible now
+  }
+  if (dirty) {
+    dirty = false;
+    draw();
+    if (cache && !drawnOnce) { drawnOnce = true; window.__cityReady = true; }
+  }
+  if (cache && cache.renderPending(6) > 0) dirty = true;
+  else if (cache?.hasPending()) dirty = true;
+}
+requestAnimationFrame(frame);
+
+// ---- input ----
+const pointers = new Map<number, { x: number; y: number }>();
+let pinch = 0;
+let down: { x: number; y: number; moved: number; multi: boolean } | null = null;
+canvas.addEventListener('pointerdown', (e) => {
+  if (pointers.size === 0) down = { x: e.clientX, y: e.clientY, moved: 0, multi: false };
+  else if (down) down.multi = true;
+  canvas.setPointerCapture(e.pointerId);
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  canvas.classList.add('drag');
+  if (pointers.size === 2) { const [p, q] = [...pointers.values()]; pinch = Math.hypot(p.x - q.x, p.y - q.y); }
+});
+canvas.addEventListener('pointermove', (e) => {
+  const p = pointers.get(e.pointerId);
+  if (!p) return;
+  const nx = e.clientX, ny = e.clientY;
+  if (down) down.moved = Math.max(down.moved, Math.hypot(nx - down.x, ny - down.y));
+  if (pointers.size === 1) {
+    cam.panBy(nx - p.x, ny - p.y);
+  } else if (pointers.size === 2) {
+    const before = [...pointers.values()];
+    const cx0 = (before[0].x + before[1].x) / 2, cy0 = (before[0].y + before[1].y) / 2;
+    p.x = nx; p.y = ny;
+    const [u, v] = [...pointers.values()];
+    const d = Math.hypot(u.x - v.x, u.y - v.y);
+    const cx1 = (u.x + v.x) / 2, cy1 = (u.y + v.y) / 2;
+    if (pinch > 0 && d > 0) cam.zoomAt(d / pinch, cx1, cy1);
+    cam.panBy(cx1 - cx0, cy1 - cy0);
+    pinch = d;
+    dirty = true;
+    return;
+  }
+  p.x = nx; p.y = ny;
+  dirty = true;
+});
+function select(p: Plot | null) {
+  selected = p;
+  ui.showPlot(p, city);
+  dirty = true;
+}
+const endPointer = (e: PointerEvent) => {
+  if (e.type === 'pointerup' && down && !down.multi && down.moved < 4 && pointers.size === 1 && pick) {
+    select(pick(cam.toWorld(e.clientX, e.clientY)));
+  }
+  if (pointers.size <= 1) down = null;
+  pointers.delete(e.pointerId);
+  pinch = 0;
+  if (pointers.size === 0) canvas.classList.remove('drag');
+};
+canvas.addEventListener('pointerup', endPointer);
+canvas.addEventListener('pointercancel', endPointer);
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+  cam.zoomAt(Math.exp(-dy * 0.0015), e.clientX, e.clientY);
+  dirty = true;
+}, { passive: false });
+
+// ---- generation ----
+const client = new CityClient(() => new Worker(new URL('./worker/genWorker.ts', import.meta.url), { type: 'module' }) as unknown as WorkerLike);
+
+function flyToResult(r: SearchResult) {
+  if (!city) return;
+  if (r.plotId !== undefined) {
+    const p = city.plots.find((q) => q.id === r.plotId) ?? null;
+    cam.flyTo(r.at, 0.3);
+    select(p);
+    return;
+  }
+  const line = r.streetId !== undefined ? city.streets.find((s) => s.id === r.streetId)?.line
+    : city.districts.find((d) => d.id === r.districtId)?.polygon;
+  if (!line || line.length === 0) { cam.flyTo(r.at, cam.mpp); dirty = true; return; }
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const v of line) { x0 = Math.min(x0, v.x); y0 = Math.min(y0, v.y); x1 = Math.max(x1, v.x); y1 = Math.max(y1, v.y); }
+  const mpp = Math.max((x1 - x0) / (cam.w * 0.7), (y1 - y0) / (cam.h * 0.7), 0.3);
+  cam.flyTo({ x: (x0 + x1) / 2, y: (y0 + y1) / 2 }, mpp);
+  dirty = true;
+}
+
+const ui = createUI(document.getElementById('app')!, {
+  newCity: (input) => start(input, true),
+  search: (q) => index?.search(q) ?? [],
+  choose: flyToResult,
+});
+
+function start(input: string, refit: boolean) {
+  const text = input.trim() === '' ? '1' : input.trim();
+  const u = new URL(location.href);
+  u.searchParams.set('seed', text);
+  history.replaceState(null, '', u);
+  ui.setSeed(text);
+  ui.setStats(null);
+  select(null);
+  progressEl.style.display = '';
+  stageEl.textContent = 'Generating city…';
+  fillEl.style.width = '0';
+  window.__cityReady = false;
+  drawnOnce = false;
+  cache = null; city = null; pick = null; index = null; selected = null;
+  dirty = true;
+  client.generate(seedFromInput(text), size, (stage, frac) => {
+    stageEl.textContent = `Generating city: ${stage}`;
+    fillEl.style.width = `${Math.round(frac * 100)}%`;
+  }).then((c) => {
+    progressEl.style.display = 'none';
+    city = c;
+    window.__city = c;
+    cache = new TileCache(c);
+    window.__tiles = cache;
+    pick = makePicker(c);
+    index = new SearchIndex(c);
+    const warm = index;
+    setTimeout(() => warm.search('a', 1), 300); // build the index off the first keystroke
+    ui.setStats(c);
+    if (refit || !fitted) { fitted = true; cam.fit(); }
+    dirty = true;
+  }, (err) => {
+    if (err instanceof Error && err.message === 'superseded') return;
+    stageEl.textContent = `Generation failed: ${err?.message ?? err}`;
+  });
+}
+
+window.__debug = {
+  sampleAddress() {
+    if (!city) return '';
+    const mid = Math.floor(city.plots.length / 2);
+    for (let k = 0; k < city.plots.length; k++) {
+      const p = city.plots[(mid + k) % city.plots.length];
+      if (p.address.number !== undefined && p.address.numberTo === undefined && !p.address.name) return formatAddress(p);
+    }
+    return '';
+  },
+};
+
+start(seedText, false);

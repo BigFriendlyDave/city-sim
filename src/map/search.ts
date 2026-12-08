@@ -1,0 +1,134 @@
+import type { Vec2 } from '../core/geom';
+import { formatAddress } from '../gen/addressing';
+import { normaliseStreetName } from '../gen/names';
+import { subUnits } from '../gen/units';
+import type { City, Plot } from '../model/types';
+import { districtCentroid } from './labels';
+
+export interface SearchResult { label: string; at: Vec2; plotId?: string; streetId?: string; districtId?: number }
+
+interface Entry { key: string; label: string; at: Vec2; plot?: Plot; streetId?: string; districtId?: number }
+
+const SCAN_CAP = 5000;
+const cmpEntry = (a: Entry, b: Entry): number => (a.key < b.key ? -1 : a.key > b.key ? 1 : a.label < b.label ? -1 : a.label > b.label ? 1 : 0);
+
+const plotCentre = (p: Plot): Vec2 => {
+  let x = 0, y = 0;
+  for (const v of p.footprint) { x += v.x; y += v.y; }
+  return { x: x / p.footprint.length, y: y / p.footprint.length };
+};
+
+/** Normalises like street names, but keeps nothing except letters, digits and spaces. */
+const norm = normaliseStreetName;
+
+interface Parsed { unit?: string; text: string }
+
+/** "12-14 mill brae" (hyphen or en dash) searches by its first number. */
+function rest(t: string): string {
+  const m = /^(\d+)\s*[-–]\s*\d+\s+(.+)$/.exec(t);
+  return m ? norm(`${m[1]} ${m[2]}`) : norm(t);
+}
+
+/** Splits an optional leading flat ("2/1," or "flat 3,") from the rest of the query. */
+function parse(q: string): Parsed {
+  const t = q.toLowerCase().trim();
+  let m = /^(\d+)\s*\/\s*(\d+)[\s,]+(.+)$/.exec(t);
+  if (m) return { unit: `${m[1]}/${m[2]}`, text: rest(m[3].trim()) };
+  m = /^flat\s*(\d+)[\s,]+(.+)$/.exec(t);
+  if (m) return { unit: `Flat ${m[1]}`, text: rest(m[2].trim()) };
+  return { text: rest(t) };
+}
+
+export class SearchIndex {
+  private entries: Entry[] | null = null;
+
+  constructor(private readonly city: City) {}
+
+  private build(): Entry[] {
+    const city = this.city;
+    const out: Entry[] = [];
+    for (const d of city.districts) {
+      const k = norm(d.name);
+      if (k) out.push({ key: k, label: d.name, at: districtCentroid(d), districtId: d.id });
+    }
+    for (const s of city.streets) {
+      const k = norm(s.name);
+      if (!k || s.line.length === 0) continue;
+      const mid = s.line[Math.floor(s.line.length / 2)];
+      out.push({ key: k, label: s.name, at: { x: mid.x, y: mid.y }, streetId: s.id });
+    }
+    for (const p of city.plots) {
+      const a = p.address;
+      const street = norm(a.street);
+      const label = formatAddress(p);
+      const at = plotCentre(p);
+      if (a.name) out.push({ key: norm(a.name), label, at, plot: p });
+      if (a.number === undefined) {
+        if (a.name) out.push({ key: norm(`${a.name} ${a.street}`), label, at, plot: p });
+        continue;
+      }
+      out.push({ key: `${a.number} ${street}`, label, at, plot: p });
+      if (a.name) out.push({ key: norm(`${a.name} ${a.number} ${a.street}`), label, at, plot: p });
+      if (a.numberTo !== undefined) out.push({ key: `${a.numberTo} ${street}`, label, at, plot: p });
+    }
+    out.sort(cmpEntry);
+    return out;
+  }
+
+  /** Index of the first entry with key >= k. */
+  private lower(k: string): number {
+    const e = this.entries!;
+    let lo = 0, hi = e.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (e[mid].key < k) lo = mid + 1; else hi = mid;
+    }
+    return lo;
+  }
+
+  search(q: string, limit = 8): SearchResult[] {
+    if (typeof q !== 'string' || limit <= 0) return [];
+    const { unit, text } = parse(q);
+    if (text.length === 0) return [];
+    if (!this.entries) this.entries = this.build();
+    const e = this.entries;
+    const out: SearchResult[] = [];
+    const seen = new Set<string>();
+    const emit = (en: Entry): void => {
+      if (unit) {
+        if (!en.plot || !subUnits(en.plot).includes(unit)) return;
+        const label = formatAddress(en.plot, unit);
+        if (seen.has(label)) return;
+        seen.add(label);
+        out.push({ label, at: en.at, plotId: en.plot.id });
+        return;
+      }
+      const id = en.plot ? `p${en.plot.id}` : en.streetId !== undefined ? `s${en.streetId}` : `d${en.districtId}`;
+      if (seen.has(id + en.key)) return;
+      seen.add(id + en.key);
+      const r: SearchResult = { label: en.label, at: en.at };
+      if (en.plot) r.plotId = en.plot.id;
+      if (en.streetId !== undefined) r.streetId = en.streetId;
+      if (en.districtId !== undefined) r.districtId = en.districtId;
+      out.push(r);
+    };
+    // exact matches first, then prefix matches in key order
+    let i = this.lower(text);
+    for (; i < e.length && e[i].key === text && out.length < limit; i++) emit(e[i]);
+    let scanned = 0;
+    for (; i < e.length && out.length < limit && scanned < SCAN_CAP && e[i].key.startsWith(text); i++, scanned++) emit(e[i]);
+    // a unit query that matches no flat falls back to the building itself
+    if (unit && out.length === 0) {
+      const base = text;
+      for (let j = this.lower(base), n = 0; j < e.length && out.length < limit && n < SCAN_CAP && e[j].key.startsWith(base); j++, n++) {
+        const en = e[j];
+        if (!en.plot) continue;
+        const label = formatAddress(en.plot);
+        if (seen.has(label)) continue;
+        seen.add(label);
+        out.push({ label, at: en.at, plotId: en.plot.id });
+      }
+    }
+    return out;
+  }
+}
