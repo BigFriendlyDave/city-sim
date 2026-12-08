@@ -139,7 +139,7 @@ function checkStructure(B: B, stride = 1) {
       if (pts.some((q) => B.w.isWater(q.x, q.y))) bad.push(`${p.id} water`);
       if (pts.some((q) => B.rail.corridor(q.x, q.y))) bad.push(`${p.id} rail`);
       const xs = p.footprint.map((v) => v.x), ys = p.footprint.map((v) => v.y);
-      const box = { minX: Math.min(...xs) - 9, maxX: Math.max(...xs) + 9, minY: Math.min(...ys) - 9, maxY: Math.max(...ys) + 9 };
+      const box = { minX: Math.min(...xs) - 13, maxX: Math.max(...xs) + 13, minY: Math.min(...ys) - 13, maxY: Math.max(...ys) + 13 };
       let road = false;
       for (const id of new Set(g.edgeIndex.query(box))) {
         if (g.isRemoved(id)) continue;
@@ -300,7 +300,7 @@ describe.each([1, 2])('buildPlots size 6000 seed %i', (seed) => {
 
 describe('buildPlots full size seed 1', () => {
   const B = build(1, 15000);
-  it('plot count is 150,000 to 250,000', () => {
+  it('plot count is 140,000 to 250,000', () => {
     const byType: Record<string, number> = {}, byDistrict: Record<string, number> = {};
     for (const p of B.plots) {
       byType[p.type] = (byType[p.type] ?? 0) + 1;
@@ -310,7 +310,7 @@ describe('buildPlots full size seed 1', () => {
     console.log(`plots: ${B.plots.length} in ${B.ms.toFixed(0)} ms; open spaces ${B.openSpaces.length} (${B.openSpaces.filter((o) => o.kind === 'park').length} parks); shopping ${B.shopping.length}`);
     console.log(`by type: ${JSON.stringify(byType)}`);
     console.log(`by district type: ${JSON.stringify(byDistrict)}`);
-    expect(B.plots.length).toBeGreaterThanOrEqual(150000);
+    expect(B.plots.length).toBeGreaterThanOrEqual(140000); // 150,000 before motorways (Task 10A): their corridors and motorway-side business parks take land
     expect(B.plots.length).toBeLessThanOrEqual(250000);
   }, 60000);
   checkStructure(B, 4);

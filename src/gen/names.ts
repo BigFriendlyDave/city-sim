@@ -23,6 +23,8 @@ export const CRESCENT_CURVATURE = 0.85;
 /** Brae needs a mean gradient of at least this. */
 export const BRAE_GRADIENT = 0.06;
 const SAMPLE = 10;
+/** Invented UK-style motorway numbers (none of them a real Glasgow motorway), drawn in shuffled blocks. */
+const MOTORWAY_BLOCKS = [[81, 89], [91, 99], [61, 69], [101, 199]];
 /** Longest street (m) that may take each word; longer streets fall back to Road/Street/Avenue/Drive. */
 export const WORD_CAP: Partial<Record<string, number>> = {
   Wynd: 300, Lane: 300, Place: 400, Court: 400, Square: 400, Gardens: 500, Terrace: 900, Brae: 900, Close: CLOSE_MAX,
@@ -134,7 +136,7 @@ interface Info { deadEnd: boolean; curv: number; grad: number; type: DistrictTyp
 
 /** Pick the street word from the road's class, shape and district. Close/Crescent/Brae only when their rule holds. */
 function chooseWord(s: Street, info: Info, rng: Rng): StreetWord {
-  if (s.cls === 'main' || s.cls === 'motorway') {
+  if (s.cls === 'main') {
     const old = info.type === 'centre' || info.type === 'tenement';
     return rng.weighted<StreetWord>([['Road', 6], ['Street', old ? 3 : 1], ['Gate', old ? 1 : 0.3]]);
   }
@@ -188,6 +190,8 @@ function distToLine(p: Vec2, line: Vec2[]): number {
  * a slug clash) and scale (5 m tenement/terrace/centre, 7 m villa/scheme/estate, 12 m business).
  * Full names are unique city-wide; a few streets take district or landmark stems ("Station Road",
  * "<District> Road"), the rest draw from a stem pool plus generated place names.
+ * Motorway streets are exempt from the word rules: each is named "M<number>" (unique; word '';
+ * longest first, numbers from shuffled blocks 81-89, then 91-99, 61-69, 101-199).
  *
  * `roads` (optional extra argument) gives node degrees so dead-end streets can be Closes; without
  * it no street is treated as a dead end and edges are not relabelled. Returns the old->new street id map, to be applied to the
@@ -219,6 +223,28 @@ export function nameStreets(
 
   const names = new Set<string>();
   const done = new Uint8Array(streets.length);
+
+  // Motorways: "M<number>", longest first.
+  const mrng = makeRng(deriveSeed(seed, 'motorway-names'));
+  const numbers: number[] = [];
+  for (const [lo, hi] of MOTORWAY_BLOCKS) {
+    const block: number[] = [];
+    for (let n = lo; n <= hi; n++) block.push(n);
+    for (let i = block.length - 1; i > 0; i--) {
+      const j = mrng.int(0, i);
+      const x = block[i]; block[i] = block[j]; block[j] = x;
+    }
+    numbers.push(...block);
+  }
+  const mways = streets.map((_, i) => i).filter((i) => streets[i].cls === 'motorway')
+    .sort((a, b) => streets[b].length - streets[a].length || a - b);
+  mways.forEach((i, k) => {
+    const full = `M${numbers[k % numbers.length] + 1000 * Math.floor(k / numbers.length)}`;
+    names.add(full);
+    streets[i].name = full;
+    streets[i].word = '';
+    done[i] = 1;
+  });
   const assign = (i: number, stem: string, word: StreetWord): boolean => {
     const full = `${stem} ${word}`;
     if (names.has(full) || isReal(full)) return false;

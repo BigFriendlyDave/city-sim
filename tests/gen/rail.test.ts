@@ -5,6 +5,7 @@ import type { Water } from '../../src/gen/water';
 import { RoadGraph } from '../../src/gen/roadgraph';
 import { placeCentre, buildCentreGrid, riverYAt } from '../../src/gen/centre';
 import { buildMainRoads } from '../../src/gen/mainroads';
+import { buildMotorways } from '../../src/gen/motorways';
 import { buildRail } from '../../src/gen/rail';
 import { dist, polylineLength, pointAtChainage, segIntersect } from '../../src/core/geom';
 import type { Vec2 } from '../../src/core/geom';
@@ -22,6 +23,7 @@ function build(seed: number, size: number): Built {
   const g = new RoadGraph(size);
   buildCentreGrid(seed, t, centre, gridAngle, g, w.isWater);
   buildMainRoads(seed, t, w, centre, g, gridPolygon);
+  buildMotorways(seed, t, w, centre, gridPolygon, g);
   const rail = buildRail(seed, t, w, centre, gridPolygon, g);
   return { size, w, g, gridPolygon, rail };
 }
@@ -128,9 +130,10 @@ function check(b: Built, full: boolean): void {
   if (full) expect(crossings).toBeGreaterThan(0);
 
   // converse: a road bridge not over water exists only where it meets a rail edge, and is short
+  // (motorways also bridge roads; their grade separation is checked in motorways.test.ts)
   let railBridges = 0;
   for (const re of g.edges) {
-    if (!re.bridge) continue;
+    if (!re.bridge || re.cls === 'motorway') continue;
     const L = polylineLength(re.pts);
     let wet = false;
     for (let s = 0; s <= L; s += 2) { const p = pointAtChainage(re.pts, s).pt; if (w.isWater(p.x, p.y)) wet = true; }

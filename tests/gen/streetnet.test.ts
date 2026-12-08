@@ -105,8 +105,23 @@ describe.each([1, 2])('assembleStreets seed %i', (seed) => {
     expect(checked).toBeGreaterThan(50);
   });
 
-  it('main/motorway streets are cut into sections of at most 4 km (and mostly over 1.5 km)', () => {
-    const mains = streets.filter((s) => s.cls === 'main' || s.cls === 'motorway');
+  it('main streets are cut into sections of at most 4 km (and mostly over 1.5 km); motorway chains stay whole', () => {
+    const motorways = streets.filter((s) => s.cls === 'motorway');
+    expect(motorways.length).toBeGreaterThan(0);
+    for (const s of motorways) {
+      // whole chain: no straight motorway continuation at either end
+      for (const id of [s.edgeIds[0], s.edgeIds[s.edgeIds.length - 1]]) {
+        for (const n of [g.edges[id].a, g.edges[id].b]) {
+          const mine = g.edgesAt(n).map((i) => g.edges[i]).filter((e) => e.streetId === s.id);
+          const others = g.edgesAt(n).map((i) => g.edges[i]).filter((e) => e.streetId !== s.id && e.cls === 'motorway');
+          for (const m of mine) for (const o of others) {
+            const dm = leave(m.pts, m.a === n), dOther = leave(o.pts, o.a === n);
+            expect(dm.x * dOther.x + dm.y * dOther.y).toBeGreaterThanOrEqual(-COS30 - 1e-9);
+          }
+        }
+      }
+    }
+    const mains = streets.filter((s) => s.cls === 'main');
     expect(mains.length).toBeGreaterThan(0);
     for (const s of mains) {
       const maxEdge = Math.max(...s.edgeIds.map((id) => polylineLength(g.edges[id].pts)));
@@ -120,7 +135,7 @@ describe.each([1, 2])('assembleStreets seed %i', (seed) => {
   it('short main streets (< 1.5 km) are whole chains: no straight same-class continuation at their ends', () => {
     let shorts = 0;
     for (const s of streets) {
-      if ((s.cls !== 'main' && s.cls !== 'motorway') || s.length >= 1500) continue;
+      if (s.cls !== 'main' || s.length >= 1500) continue;
       shorts++;
       const ends: [number, number][] = [
         [s.edgeIds[0], 0], [s.edgeIds[s.edgeIds.length - 1], 1],

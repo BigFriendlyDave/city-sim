@@ -4,6 +4,7 @@ import { generateWater } from '../../src/gen/water';
 import { RoadGraph } from '../../src/gen/roadgraph';
 import { placeCentre, buildCentreGrid } from '../../src/gen/centre';
 import { buildMainRoads } from '../../src/gen/mainroads';
+import { buildMotorways } from '../../src/gen/motorways';
 import { buildRail } from '../../src/gen/rail';
 import { buildDistricts } from '../../src/gen/districts';
 import { buildLocalStreets } from '../../src/gen/streets';
@@ -14,7 +15,7 @@ import { dist, polylineLength } from '../../src/core/geom';
 import { hashNumbers } from '../../src/core/hash';
 import type { Vec2 } from '../../src/core/geom';
 
-/** Pipeline up to districts (terrain, water, centre, grid, main roads, rail, districts). */
+/** Pipeline up to districts (terrain, water, centre, grid, main roads, motorways, rail, districts). */
 export function buildToDistricts(seed: number, size: number) {
   const t = generateTerrain(seed, size);
   const w = generateWater(seed, t);
@@ -22,9 +23,12 @@ export function buildToDistricts(seed: number, size: number) {
   const g = new RoadGraph(size);
   buildCentreGrid(seed, t, centre, gridAngle, g, w.isWater);
   const main = buildMainRoads(seed, t, w, centre, g, gridPolygon);
+  const motor = buildMotorways(seed, t, w, centre, gridPolygon, g);
   const rail = buildRail(seed, t, w, centre, gridPolygon, g);
+  /** Motorway routes (inner first) as edge ids valid until local streets compact the graph. */
+  const motorRoutes = motor.routes.map((ids) => g.lineage(ids));
   const d = buildDistricts(seed, t, w, g, rail, centre, gridPolygon);
-  return { seed, size, t, w, g, main, rail, centre, gridAngle, gridPolygon, districts: d.districts, districtAt: d.districtAt };
+  return { seed, size, t, w, g, main, motor, motorRoutes, rail, centre, gridAngle, gridPolygon, districts: d.districts, districtAt: d.districtAt };
 }
 
 /** Pipeline up to local streets (adds local/lane edges to g in place). */
@@ -81,7 +85,15 @@ export function checkConsistent(g: RoadGraph): void {
   expect(bad).toEqual([]);
 }
 
-/** Proper crossings between edges (both segments cut by more than 1 cm on each side). */
+/**
+ * A crossing that is legal without a shared node: a motorway bridge piece over a non-motorway
+ * edge (grade separation, see RoadGraph addPolyline gradeSeparated).
+ */
+export function gradeSeparated(A: { cls: string; bridge: boolean }, B: { cls: string; bridge: boolean }): boolean {
+  return (A.cls === 'motorway' && A.bridge && B.cls !== 'motorway') || (B.cls === 'motorway' && B.bridge && A.cls !== 'motorway');
+}
+
+/** Proper crossings between edges (both segments cut by more than 1 cm on each side), grade-separated ones excepted. */
 export function improperCrossings(g: RoadGraph): string[] {
   const side = (p: Vec2, q: Vec2, r: Vec2): number => ((q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x)) / dist(p, q);
   const out: string[] = [];
@@ -93,6 +105,7 @@ export function improperCrossings(g: RoadGraph): string[] {
       for (const j of new Set(g.edgeIndex.query(box))) {
         if (j <= A.id) continue;
         const B = g.edges[j];
+        if (gradeSeparated(A, B)) continue;
         for (let b = 1; b < B.pts.length; b++) {
           const u = B.pts[b - 1], v = B.pts[b];
           if (dist(u, v) === 0) continue;

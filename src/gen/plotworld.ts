@@ -13,6 +13,8 @@ import {
 import type { PlotCtx, SInfo } from './plotspec';
 import type { BuildingType, District, OpenSpace, Plot, ShoppingArea } from '../model/types';
 
+/** Widest road half-width (motorway 12 m) plus the 0.3 m roadHit tolerance and slack: road segment query margin (m). */
+const ROAD_HALF_MAX = 13;
 const CLEAN = 40;
 
 /**
@@ -156,7 +158,7 @@ export class PlotWorld {
   /** The quad meets some road corridor (centreline +- width/2). */
   roadHit(q: Vec2[], box: Box): boolean {
     let hit = false;
-    this.segsIn(box.minX - 9, box.minY - 9, box.maxX + 9, box.maxY + 9, (k) => {
+    this.segsIn(box.minX - ROAD_HALF_MAX, box.minY - ROAD_HALF_MAX, box.maxX + ROAD_HALF_MAX, box.maxY + ROAD_HALF_MAX, (k) => {
       const lim = this.ctx.roads.edges[this.sEdge[k]].width / 2 + 0.3;
       const ax = this.sx0[k], ay = this.sy0[k], bx = this.sx1[k], by = this.sy1[k];
       if ((ax > bx ? ax : bx) < box.minX - lim || (ax < bx ? ax : bx) > box.maxX + lim) return false;

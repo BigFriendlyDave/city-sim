@@ -63,7 +63,8 @@ const oriented = (e: GEdge, fwd: boolean): Vec2[] => (fwd ? e.pts : e.pts.slice(
  * Edges are first cut (via RoadGraph.splitAtVertex, appending edges) at interior bends over 50
  * degrees. Then at every node, pairs of edges of equal class that turn less than 30 degrees are
  * linked, straightest first (each edge end links at most once), and linked edges form a chain.
- * Main and motorway chains over 4 km are cut at edge boundaries into near-equal sections.
+ * Main chains over 4 km are cut at edge boundaries into near-equal sections; a motorway chain
+ * stays whole (one street, one motorway number).
  *
  * Sets edge.streetId to a temporary id ("#<n>"); nameStreets returns the old->new id map, which
  * relabelEdges applies. Street fields: name/word empty, scale 5, skip13 false, districtId from the
@@ -127,7 +128,7 @@ export function assembleStreets(roads: RoadGraph, centre: Vec2, districtAt: (x: 
     const cls = roads.edges[e0].cls;
     const lens = chain.map((c) => polylineLength(roads.edges[c.eid].pts));
     let parts: [number, number][] = [[0, chain.length]];
-    if (cls === 'main' || cls === 'motorway') {
+    if (cls === 'main') {
       const total = lens.reduce((a, b) => a + b, 0);
       const n = Math.min(chain.length, Math.ceil(total / MAIN_MAX));
       if (n > 1) {

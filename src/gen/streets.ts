@@ -34,6 +34,13 @@ const RAIL_BRIDGE_MAX = 80;
 const RAIL_ABUT = 4;
 /** Link roads joining stray components: search radii (m), tried in turn. */
 const LINK_MAX = [600, 1200];
+/**
+ * Motorway corridor half-width (m) in the barrier raster: 12 m carriageway plus a margin, more
+ * than the 15 m endpoint snap, so no street end can snap onto a motorway node or edge.
+ */
+const MOTORWAY_R = 18;
+/** A link passing under a motorway crosses it within ~35 deg of square (sine of the crossing angle). */
+const MOTORWAY_UNDER_SIN = 0.8;
 
 type Mask = (x: number, y: number) => boolean;
 
@@ -42,12 +49,13 @@ interface Ctx {
   t: Terrain;
   size: number;
   districtAt(x: number, y: number): number;
-  /** Water or rail corridor, dilated by 20 m (and everything off the map). */
+  /** Water, rail or motorway corridor, dilated by 20 m (and everything off the map). */
   blocked(x: number, y: number): boolean;
-  /** Water or rail corridor, undilated. */
+  /** Water, rail or motorway corridor, undilated. */
   barrier(x: number, y: number): boolean;
   water(x: number, y: number): boolean;
   rail(x: number, y: number): boolean;
+  motorway(x: number, y: number): boolean;
 }
 
 /** Lattice parameters for grid-like district types. */
@@ -80,15 +88,39 @@ function segSegDist(a: Vec2, b: Vec2, c: Vec2, d: Vec2): number {
   return Math.min(segPointDist(a, c, d), segPointDist(b, c, d), segPointDist(c, a, b), segPointDist(d, a, b));
 }
 
-/** Barrier rasters: raw (water or rail) and dilated by BDILATE cells (square), both at BCELL. */
-function barrierRasters(size: number, isWater: Mask, corridor: Mask): { raw: Uint8Array; dil: Uint8Array; n: number } {
+/** Motorway corridor raster at BCELL: cells within MOTORWAY_R (+ half a cell diagonal) of a motorway edge. */
+function motorwayRaster(g: RoadGraph, size: number): { mask: Uint8Array; n: number } {
+  const n = Math.ceil(size / BCELL);
+  const mask = new Uint8Array(n * n);
+  const rr = MOTORWAY_R + BCELL * 0.71, r2 = rr * rr;
+  for (const e of g.edges) {
+    if (e.cls !== 'motorway' || g.isRemoved(e.id)) continue;
+    for (let k = 1; k < e.pts.length; k++) {
+      const a = e.pts[k - 1], b = e.pts[k];
+      const i0 = Math.max(0, Math.floor((Math.min(a.x, b.x) - rr) / BCELL)), i1 = Math.min(n - 1, Math.floor((Math.max(a.x, b.x) + rr) / BCELL));
+      const j0 = Math.max(0, Math.floor((Math.min(a.y, b.y) - rr) / BCELL)), j1 = Math.min(n - 1, Math.floor((Math.max(a.y, b.y) + rr) / BCELL));
+      for (let j = j0; j <= j1; j++) {
+        for (let i = i0; i <= i1; i++) {
+          if (mask[j * n + i]) continue;
+          const p = { x: (i + 0.5) * BCELL, y: (j + 0.5) * BCELL };
+          const d = segPointDist(p, a, b);
+          if (d * d <= r2) mask[j * n + i] = 1;
+        }
+      }
+    }
+  }
+  return { mask, n };
+}
+
+/** Barrier rasters: raw (water, rail or motorway) and dilated by BDILATE cells (square), both at BCELL. */
+function barrierRasters(size: number, isWater: Mask, corridor: Mask, motor: Uint8Array): { raw: Uint8Array; dil: Uint8Array; n: number } {
   const n = Math.ceil(size / BCELL);
   const raw = new Uint8Array(n * n);
   for (let j = 0; j < n; j++) {
     const y = (j + 0.5) * BCELL;
     for (let i = 0; i < n; i++) {
       const x = (i + 0.5) * BCELL;
-      if (isWater(x, y) || corridor(x, y)) raw[j * n + i] = 1;
+      if (motor[j * n + i] || isWater(x, y) || corridor(x, y)) raw[j * n + i] = 1;
     }
   }
   const R = BDILATE;
@@ -630,7 +662,7 @@ function layEstate(ctx: Ctx, d: District, rng: Rng, mask: Mask): void {
     return out;
   };
   // Main-road access first (nearest the deepest point first), then local streets of neighbours.
-  const accMain = findAccess(['main', 'motorway']), accLocal = findAccess(['local']);
+  const accMain = findAccess(['main']), accLocal = findAccess(['local']);
   const acc = accMain.concat(accLocal);
   // Access points in order of preference: nearest the district's deepest point first. A spine
   // that cannot grow 90 m is replaced by the next candidate; a second spine starts from the
@@ -813,22 +845,43 @@ function joinComponents(ctx: Ctx): void {
     }
   };
   /** Corridor runs [s0, s1] along a-b, sampled every 2 m. */
-  const railRuns = (a: Vec2, b: Vec2): [number, number][] => {
+  const railRuns = (a: Vec2, b: Vec2, inside: Mask = ctx.rail): [number, number][] => {
     const L = dist(a, b), n = Math.max(1, Math.ceil(L / 2));
     const runs: [number, number][] = [];
     for (let i = 0; i <= n; i++) {
       const sI = (L * i) / n;
-      if (!ctx.rail(a.x + ((b.x - a.x) * i) / n, a.y + ((b.y - a.y) * i) / n)) continue;
+      if (!inside(a.x + ((b.x - a.x) * i) / n, a.y + ((b.y - a.y) * i) / n)) continue;
       const last = runs[runs.length - 1];
       if (last && sI - last[1] <= (L / n) * 1.01) last[1] = sI; else runs.push([sI, sI]);
     }
     return runs;
   };
-  const tryLink = (nodes: number[], reach: number, overRail = false): boolean => {
+  /** Motorway edges whose centreline segment a-b crosses (by geometry), and the sine of the smallest crossing angle. */
+  const motorwayCrossings = (a: Vec2, b: Vec2): { n: number; sin: number } => {
+    let n = 0, sin = 1;
+    const l = dist(a, b);
+    for (const eid of g.edgesIn(box2(a, b, 1))) {
+      const e = g.edges[eid];
+      if (e.cls !== 'motorway') continue;
+      for (let k = 1; k < e.pts.length; k++) {
+        if (!segIntersect(a, b, e.pts[k - 1], e.pts[k])) continue;
+        const c = e.pts[k - 1], d = e.pts[k], lc = dist(c, d);
+        n++;
+        if (lc > 0) sin = Math.min(sin, Math.abs((b.x - a.x) * (d.y - c.y) - (b.y - a.y) * (d.x - c.x)) / (l * lc));
+      }
+    }
+    return { n, sin };
+  };
+  /**
+   * Link a stray to the main network. over 'rail': one rail crossing, bridged over the rail.
+   * over 'motorway': one motorway crossing within ~35 deg of square, passing under it (the
+   * motorway gets a bridge piece; no node). Never across water.
+   */
+  const tryLink = (nodes: number[], reach: number, over: 'none' | 'rail' | 'motorway' = 'none'): boolean => {
     const cands: { d: number; n: number; m: number }[] = [];
     for (const n of nodes.slice().sort((a, b) => a - b)) {
       for (const m of g.nodesNear(g.nodes[n], reach)) {
-        if (!inMain(m)) continue;
+        if (!inMain(m) || g.edgesAt(m).every((id) => g.edges[id].cls === 'motorway')) continue;
         const dd = dist(g.nodes[n], g.nodes[m]);
         if (dd >= MIN_EDGE) cands.push({ d: dd, n, m });
       }
@@ -837,15 +890,22 @@ function joinComponents(ctx: Ctx): void {
     for (let k = 0; k < cands.length && k < 40; k++) {
       const { n, m } = cands[k];
       const a = g.nodes[n], b = g.nodes[m];
-      let runs: [number, number][] = [];
-      if (!overRail) {
+      if (over === 'none') {
         if (!segOk(a, b, (x, y) => !ctx.barrier(x, y), 2)) continue;
-      } else {
-        // one rail crossing, bridged; never water; both ends well clear of the corridor
-        if (!segOk(a, b, (x, y) => !ctx.water(x, y), 2)) continue;
-        runs = railRuns(a, b);
+      } else if (over === 'rail') {
+        // one rail crossing, bridged; never water or a motorway; both ends well clear of the corridor
+        if (!segOk(a, b, (x, y) => !ctx.water(x, y) && !ctx.motorway(x, y), 2)) continue;
+        const runs = railRuns(a, b);
         const L = dist(a, b);
         if (runs.length !== 1 || runs[0][1] - runs[0][0] > RAIL_BRIDGE_MAX || runs[0][0] < CLEAR || L - runs[0][1] < CLEAR) continue;
+      } else {
+        // one motorway crossing, near square; never water or rail; both ends well clear of the corridor
+        if (!segOk(a, b, (x, y) => !ctx.water(x, y) && !ctx.rail(x, y), 2)) continue;
+        const runs = railRuns(a, b, ctx.motorway);
+        const L = dist(a, b);
+        if (runs.length !== 1 || runs[0][1] - runs[0][0] > RAIL_BRIDGE_MAX || runs[0][0] < CLEAR || L - runs[0][1] < CLEAR) continue;
+        const mc = motorwayCrossings(a, b);
+        if (mc.n !== 1 || mc.sin < MOTORWAY_UNDER_SIN) continue;
       }
       // do not graze another node
       let grazes = false;
@@ -853,9 +913,10 @@ function joinComponents(ctx: Ctx): void {
         if (o !== n && o !== m && segPointDist(g.nodes[o], a, b) < 3) { grazes = true; break; }
       }
       if (grazes || runsAlong(g, a, b)) continue;
-      const ids = g.addPolyline([{ x: a.x, y: a.y }, { x: b.x, y: b.y }], 'local', LOCAL_W, { snap: 1.2 });
+      const ids = g.addPolyline([{ x: a.x, y: a.y }, { x: b.x, y: b.y }], 'local', LOCAL_W,
+        over === 'motorway' ? { snap: 1.2, passUnder: (e) => e.cls === 'motorway' } : { snap: 1.2 });
       if (!ids.length) continue;
-      if (overRail) {
+      if (over === 'rail') {
         const mine = new Set(ids.map((id) => g.edges[id].pts));
         g.markSpans((pts) => {
           if (!mine.has(pts)) return [];
@@ -891,13 +952,15 @@ function joinComponents(ctx: Ctx): void {
     }
   };
   joinFree();
-  // Land cut off by a railway with no road over it: bridge the largest stray over the rail, then
-  // let the others join it barrier-free. Never across water.
+  // Land cut off by a railway or motorway with no road over it: bridge the largest stray over the
+  // rail (else pass it under the motorway), then let the others join it barrier-free. Never across water.
   for (let round = 0; round < 12 && pending.length; round++) {
     const order = pending.map((ci, k) => k).sort((x, y) => comps[pending[y]].len - comps[pending[x]].len || pending[x] - pending[y]);
     let linked = -1;
+    const far = LINK_MAX[LINK_MAX.length - 1];
     for (const k of order) {
-      if (isMain[comps[pending[k]].nodes[0]] || tryLink(comps[pending[k]].nodes, LINK_MAX[LINK_MAX.length - 1], true)) { linked = k; break; }
+      const nodes = comps[pending[k]].nodes;
+      if (isMain[nodes[0]] || tryLink(nodes, far, 'rail') || tryLink(nodes, far, 'motorway')) { linked = k; break; }
     }
     if (linked < 0) break;
     pending.splice(linked, 1);
@@ -929,13 +992,16 @@ function removeComponent(g: RoadGraph, nodes: number[]): void {
  *   off them, spokes out.
  * - estate: branching trees from 1-2 main-road access points ending in 60-150 m cul-de-sacs.
  * - centre: no infill (the centre grid from buildCentreGrid already covers it).
- * Everything is added with addPolyline (snap 15 m); planned streets keep 20 m from water and
- * the rail corridor (dilated barrier raster), so no pattern street needs a bridge. Then: stubs and
+ * Everything is added with addPolyline (snap 15 m); planned streets keep 20 m from water, the
+ * rail corridor and the motorway corridor (18 m each side of a motorway; dilated barrier raster),
+ * so no pattern street needs a bridge and none crosses, touches or snaps onto a motorway (they
+ * meet the network only at interchanges on main roads). Estates take access from main roads only. Then: stubs and
  * fragments under 40 m are dropped, street edges under 15 m are removed where an alternative path
  * exists, street edges are merged through degree-2 nodes, and stray components are joined to the
  * main one by straight barrier-free link roads (600 m, then 1200 m reach). A stray that still
  * cannot join (land cut off by a railway no road crosses) gets one link bridged over the rail
- * (never over water; corridor run <= 80 m); strays that still fail are deleted. Finally the
+ * (never over water or across a motorway; corridor run <= 80 m), else one link passing under a
+ * motorway (near square, no node: the motorway gets a bridge piece); strays that still fail are deleted. Finally the
  * graph is compacted.
  *
  * NOTE: the final roads.compact() renumbers ALL node and edge ids (ids stay equal to indices).
@@ -946,13 +1012,16 @@ export function buildLocalStreets(
   isWater: (x: number, y: number) => boolean, railCorridor: (x: number, y: number) => boolean, roads: RoadGraph,
 ): void {
   const size = t.size;
-  const ras = barrierRasters(size, isWater, railCorridor);
+  const motor = motorwayRaster(roads, size);
+  const ras = barrierRasters(size, isWater, railCorridor, motor.mask);
   const at = (arr: Uint8Array) => (x: number, y: number): boolean => {
     if (!(x >= 0 && y >= 0 && x < size && y < size)) return true;
     const i = Math.min(ras.n - 1, Math.floor(x / BCELL)), j = Math.min(ras.n - 1, Math.floor(y / BCELL));
     return arr[j * ras.n + i] === 1;
   };
-  const ctx: Ctx = { g: roads, t, size, districtAt, blocked: at(ras.dil), barrier: at(ras.raw), water: isWater, rail: railCorridor };
+  const ctx: Ctx = {
+    g: roads, t, size, districtAt, blocked: at(ras.dil), barrier: at(ras.raw), water: isWater, rail: railCorridor, motorway: at(motor.mask),
+  };
   const base = deriveSeed(seed, 'streets');
   // Inner districts first, so the rays and spokes of outer ones find streets to join.
   const W = Math.ceil(size / DCELL);

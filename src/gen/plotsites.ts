@@ -224,7 +224,8 @@ export function placeCivic(w: PlotWorld): void {
       const pw = r.range(sp.w[0], sp.w[1]), pd = r.range(sp.d[0], sp.d[1]);
       if (sm - pw / 2 < 0 || sm + pw / 2 > L) continue;
       let blocked = false;
-      for (const f of si.forbid) if (f[0] < sm + pw / 2 && f[1] > sm - pw / 2) { blocked = true; break; }
+      // corners, bridges and civic plots already on this side (whose chainage must not overlap)
+      for (const f of w.forbidFor(si, sd)) if (f[0] < sm + pw / 2 && f[1] > sm - pw / 2) { blocked = true; break; }
       if (blocked) continue;
       const q = w.makeQuad(si, sm, sd, pw, pd, r.range(sp.sb[0], sp.sb[1]));
       const box = w.fits(si, q);

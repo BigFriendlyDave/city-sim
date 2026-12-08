@@ -53,8 +53,14 @@ function checkAll(B: ReturnType<typeof build>, full: boolean) {
     const seen = new Set<string>(), ids = new Set<string>();
     for (const s of streets) {
       expect(s.name.length).toBeGreaterThan(0);
-      expect(allowed.has(s.word)).toBe(true);
-      expect(s.name.endsWith(` ${s.word}`)).toBe(true);
+      if (s.cls === 'motorway') {
+        // motorways are exempt from the word rules: "M<number>"
+        expect(s.name).toMatch(/^M\d+$/);
+        expect(s.word).toBe('');
+      } else {
+        expect(allowed.has(s.word)).toBe(true);
+        expect(s.name.endsWith(` ${s.word}`)).toBe(true);
+      }
       expect(seen.has(s.name)).toBe(false);
       seen.add(s.name);
       expect(ids.has(s.id)).toBe(false);
@@ -74,7 +80,7 @@ function checkAll(B: ReturnType<typeof build>, full: boolean) {
       }
       if (s.word === 'Crescent') { cres++; expect(curvature(s.line)).toBeLessThan(0.85); }
       if (s.word === 'Brae') { brae++; expect(meanGradient(t, s.line)).toBeGreaterThanOrEqual(0.06); }
-      if (s.cls === 'main' || s.cls === 'motorway') expect(['Road', 'Street', 'Gate']).toContain(s.word);
+      if (s.cls === 'main') expect(['Road', 'Street', 'Gate']).toContain(s.word);
     }
     console.log(`words: ${streets.length} streets, ${close} Close, ${cres} Crescent, ${brae} Brae`);
     if (full) { expect(close).toBeGreaterThan(0); expect(cres).toBeGreaterThan(0); expect(brae).toBeGreaterThan(0); }

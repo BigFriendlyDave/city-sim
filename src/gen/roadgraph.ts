@@ -14,10 +14,16 @@ const EPS = 1e-3;
 const CROSS_STEP = 10;
 /** markCrossings never cuts closer than this to an edge end (metres). */
 const CROSS_MIN = CLUSTER;
+/** Grade-separated adds: an event within this of a chosen junction point joins it (metres). */
+const JUNC_TOL = 2;
+/** Grade-separated crossings: bridge half-span floor, abutment beyond the crossed road, and full-span cap (m). */
+const GS_HALF_MIN = 20;
+const GS_ABUT = 10;
+const GS_MAX = 80;
 
 interface EdgePoint { eid: number; s: number; d: number }
 /** A crossing found while adding a polyline: chainage along it, point, crossed edge (as found). */
-interface Ev { s: number; pt: Vec2; eid: number }
+interface Ev { s: number; pt: Vec2; eid: number; sin: number }
 /** Crossings sharing one junction node; s/pt are the anchor (first crossing, or the endpoint). */
 interface Group { s: number; pt: Vec2; evs: Ev[]; node: number }
 
@@ -83,6 +89,13 @@ export function slice(pts: Vec2[], cum: number[], s0: number, s1: number, p0: Ve
  *
  * Guarantees from addPolyline: proper crossings become shared nodes; nodes stay >= 1.2 m apart and
  * new edges >= 1.2 m long (junction clustering may bend edges by up to about that much).
+ *
+ * Grade-separated adds (addPolyline opts.gradeSeparated, used for motorways) are the exception: the
+ * new line shares nodes only at its ends and at the chosen junction points; every other crossing
+ * stays a crossing without a node, and the new line's piece over it is a bridge edge. Such a
+ * bridge/other-edge crossing is a legal grade-separated crossing, not a planarity violation.
+ * Later normal adds must not cross those lines (they would join them at a node) unless they pass
+ * under them (opts.passUnder, which bridges the crossed edge instead).
  *
  * Preconditions / limitations (callers must avoid or handle):
  * - collinear overlaps are not merged: a polyline running along an existing edge is only joined
@@ -297,8 +310,20 @@ export class RoadGraph implements Graph {
    * the crossed edges and the new line are bent by at most about CLUSTER to meet there, which keeps
    * nodes >= CLUSTER apart and edges >= CLUSTER long. Returns the new edge ids in order along the
    * polyline. Identical duplicates of existing edges are not added.
+   *
+   * opts.gradeSeparated: only crossings within 2 m of one of `junctions` (or within CLUSTER of the
+   * ends) become shared nodes. Every other crossing is left without a node and the new line is
+   * cut there into a bridge piece spanning crossing +- max(20 m, crossed width / sin(angle) / 2 +
+   * 10 m), full span capped at 80 m. Returned ids then include those bridge pieces, in order.
+   *
+   * opts.passUnder: crossings (away from the ends) with edges it accepts get no node either; the
+   * crossed edge is instead cut there into a bridge piece (same span rule, with this line's
+   * width), so the new line passes under it. Crossed edges that already are bridges stay as they are.
    */
-  addPolyline(ptsIn: Vec2[], cls: RoadClass, width: number, opts?: { snap?: number }): number[] {
+  addPolyline(
+    ptsIn: Vec2[], cls: RoadClass, width: number,
+    opts?: { snap?: number; gradeSeparated?: { junctions: Vec2[] }; passUnder?: (e: GEdge) => boolean },
+  ): number[] {
     const snap = Math.max(CLUSTER, opts?.snap ?? 12);
     const pts: Vec2[] = [];
     for (const p of ptsIn) {
@@ -328,11 +353,34 @@ export class RoadGraph implements Graph {
           if (Math.max(c.x, d.x) < box.minX || Math.min(c.x, d.x) > box.maxX ||
               Math.max(c.y, d.y) < box.minY || Math.min(c.y, d.y) > box.maxY) continue;
           const r = intersectEps(a, b, c, d);
-          if (r) events.push({ s: cum[i - 1] + r.t * li, pt: r.pt, eid });
+          if (!r) continue;
+          const lc = dist(c, d);
+          const sin = lc === 0 ? 1 : Math.abs((b.x - a.x) * (d.y - c.y) - (b.y - a.y) * (d.x - c.x)) / (li * lc);
+          events.push({ s: cum[i - 1] + r.t * li, pt: r.pt, eid, sin });
         }
       }
     }
     events.sort((p, q) => p.s - q.s || p.pt.x - q.pt.x || p.pt.y - q.pt.y || p.eid - q.eid);
+
+    // Grade separation: crossings away from the chosen junctions and the ends become bridge spans
+    // on this line (gradeSeparated) or on the crossed edge (passUnder).
+    const spans: [number, number][] = [];
+    const under: Ev[] = [];
+    const halfSpan = (w: number, sin: number): number => Math.min(GS_MAX / 2, Math.max(GS_HALF_MIN, w / Math.max(sin, 0.05) / 2 + GS_ABUT));
+    if (opts?.gradeSeparated || opts?.passUnder) {
+      const junc = opts.gradeSeparated?.junctions;
+      const endPt = pts[pts.length - 1];
+      let k = 0;
+      for (const ev of events) {
+        const atEnd = ev.s < 2 * CLUSTER || total - ev.s < 2 * CLUSTER ||
+          dist(ev.pt, pts[0]) < 2 * CLUSTER || dist(ev.pt, endPt) < 2 * CLUSTER;
+        if (!atEnd && opts.passUnder?.(this.edges[ev.eid])) { under.push(ev); continue; }
+        if (atEnd || !junc || junc.some((j) => dist(j, ev.pt) <= JUNC_TOL)) { events[k++] = ev; continue; }
+        const half = halfSpan(this.edges[ev.eid].width, ev.sin);
+        spans.push([ev.s - half, ev.s + half]);
+      }
+      events.length = k;
+    }
 
     // Cluster crossings into junctions.
     const ePos = this.nodes[eNode];
@@ -378,7 +426,34 @@ export class RoadGraph implements Graph {
       const L = polylineLength(piece);
       if (A.node === B.node && L <= 4 * CLUSTER) continue;
       if (this.hasTwin(A.node, B.node, piece, L)) continue;
-      out.push(this.addEdge(A.node, B.node, piece, cls, width, false, -1));
+      const eid = this.addEdge(A.node, B.node, piece, cls, width, false, -1);
+      out.push(eid);
+      if (!spans.length) continue;
+      // Bridge pieces: spans clipped to this piece, rescaled to its (possibly bent) length.
+      const f = B.s > A.s ? L / (B.s - A.s) : 1;
+      const local = spans
+        .map(([a, b]): [number, number] => [Math.max(0, (a - A.s) * f), Math.min(L, (b - A.s) * f)])
+        .filter(([a, b]) => b > a)
+        .sort((x, y) => x[0] - y[0] || x[1] - y[1]);
+      if (!local.length) continue;
+      const n0 = this.edges.length;
+      this.bridgeSpans(eid, local, L);
+      for (let id = this.edges.length - 1; id >= n0; id--) out.push(id);
+    }
+    // Passing under: bridge the crossed edges (grouped per edge, ascending id).
+    under.sort((p, q) => p.eid - q.eid || p.s - q.s);
+    for (let i = 0; i < under.length;) {
+      const eid = under[i].eid;
+      const e = this.edges[eid];
+      const local: [number, number][] = [];
+      for (; i < under.length && under[i].eid === eid; i++) {
+        const sc = projectToPolyline(e.pts, under[i].pt).s;
+        const half = halfSpan(width, under[i].sin);
+        local.push([sc - half, sc + half]);
+      }
+      if (e.bridge || this.deadEdge[eid]) continue;
+      const L = polylineLength(e.pts);
+      this.bridgeSpans(eid, local.map(([a, b]): [number, number] => [Math.max(0, a), Math.min(L, b)]).sort((x, y) => x[0] - y[0] || x[1] - y[1]), L);
     }
     return out;
   }
@@ -387,13 +462,14 @@ export class RoadGraph implements Graph {
    * Walk every non-bridge edge at <= 10 m steps; contiguous runs of steps for which
    * isBarrier(stepStart, stepEnd) holds become separate edges with bridge = true. Every polyline
    * vertex is a step boundary. Dry gaps under 10 m between barrier runs are bridged over, and
-   * pieces under 1 m are absorbed into a neighbour. Edges already marked as bridges are skipped.
+   * pieces under 1 m are absorbed into a neighbour. Edges already marked as bridges are skipped,
+   * and so are edges rejected by `only` (when given).
    */
-  markCrossings(isBarrier: (a: Vec2, b: Vec2) => boolean): void {
+  markCrossings(isBarrier: (a: Vec2, b: Vec2) => boolean, only?: (e: GEdge) => boolean): void {
     const n0 = this.edges.length;
     for (let eid = 0; eid < n0; eid++) {
       const e = this.edges[eid];
-      if (e.bridge || this.deadEdge[eid]) continue;
+      if (e.bridge || this.deadEdge[eid] || (only && !only(e))) continue;
       const cum = cumulative(e.pts);
       const L = cum[cum.length - 1];
       if (L === 0) continue;
@@ -431,6 +507,20 @@ export class RoadGraph implements Graph {
     }
   }
 
+  /** Split edge eid (length L) into bridge pieces over the sorted, clipped spans and plain pieces between. */
+  private bridgeSpans(eid: number, spans: [number, number][], L: number): void {
+    const pieces: { s0: number; s1: number; wet: boolean }[] = [];
+    let at = 0;
+    for (const [a, b] of spans) {
+      if (b <= at) continue;
+      if (a > at) pieces.push({ s0: at, s1: a, wet: false });
+      pieces.push({ s0: Math.max(a, at), s1: b, wet: true });
+      at = b;
+    }
+    if (at < L) pieces.push({ s0: at, s1: L, wet: false });
+    if (pieces.length) this.splitPieces(eid, pieces);
+  }
+
   /** Merge slivers under 1.2 m into neighbours, then split edge eid at piece starts, flagging bridge pieces. */
   private splitPieces(eid: number, pieces: { s0: number; s1: number; wet: boolean }[]): void {
     const merged: { s0: number; s1: number; wet: boolean }[] = [];
@@ -464,16 +554,7 @@ export class RoadGraph implements Graph {
         .filter(([a, b]) => b > a)
         .sort((x, y) => x[0] - y[0]);
       if (!spans.length) continue;
-      const pieces: { s0: number; s1: number; wet: boolean }[] = [];
-      let at = 0;
-      for (const [a, b] of spans) {
-        if (b <= at) continue;
-        if (a > at) pieces.push({ s0: at, s1: a, wet: false });
-        pieces.push({ s0: Math.max(a, at), s1: b, wet: true });
-        at = b;
-      }
-      if (at < L) pieces.push({ s0: at, s1: L, wet: false });
-      this.splitPieces(eid, pieces);
+      this.bridgeSpans(eid, spans, L);
     }
   }
 

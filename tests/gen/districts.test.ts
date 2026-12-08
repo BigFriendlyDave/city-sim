@@ -4,6 +4,7 @@ import { generateWater } from '../../src/gen/water';
 import { RoadGraph } from '../../src/gen/roadgraph';
 import { placeCentre, buildCentreGrid } from '../../src/gen/centre';
 import { buildMainRoads } from '../../src/gen/mainroads';
+import { buildMotorways } from '../../src/gen/motorways';
 import { buildRail } from '../../src/gen/rail';
 import { buildDistricts } from '../../src/gen/districts';
 import { dist, pointInPolygon } from '../../src/core/geom';
@@ -16,6 +17,7 @@ function build(seed: number, size: number) {
   const g = new RoadGraph(size);
   buildCentreGrid(seed, t, centre, gridAngle, g, w.isWater);
   buildMainRoads(seed, t, w, centre, g, gridPolygon);
+  buildMotorways(seed, t, w, centre, gridPolygon, g);
   const rail = buildRail(seed, t, w, centre, gridPolygon, g);
   const r = buildDistricts(seed, t, w, g, rail, centre, gridPolygon);
   return { size, t, w, g, rail, centre, gridPolygon, ...r };
