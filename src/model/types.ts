@@ -1,0 +1,36 @@
+import type { Vec2 } from '../core/geom';
+
+export const GENERATOR_VERSION = 1;
+
+export interface Terrain {
+  size: number;
+  cell: number;
+  w: number;
+  h: number;
+  /** row-major, metres */
+  height: Float32Array;
+  /** per column x index: valley centre y */
+  riverLineY: number[];
+  /** exposed for tests only */
+  debug?: { drumlins: { x: number; y: number; len: number; wid: number; angle: number }[] };
+}
+export type RoadClass = 'motorway' | 'main' | 'local' | 'lane' | 'footpath';
+export interface GNode { id: number; x: number; y: number }
+export interface GEdge { id: number; a: number; b: number; pts: Vec2[] /* includes endpoints */; cls: RoadClass; width: number; bridge: boolean; streetId?: string }
+export interface Graph { nodes: GNode[]; edges: GEdge[] }
+export type WaterKind = 'river' | 'tributary' | 'canal' | 'dock';
+export interface WaterBody { id: string; kind: WaterKind; centreline: Vec2[]; width: number[] /* per vertex */; polygon: Vec2[] }
+export interface WaterNode { id: number; x: number; y: number; kind: 'landing' | 'lock' | 'junction' | 'end' }
+export interface WaterEdge { id: number; a: number; b: number; pts: Vec2[]; kind: 'river' | 'canal' }
+export interface RailNode { id: number; x: number; y: number; station?: { name: string; terminus: boolean } }
+export interface RailEdge { id: number; a: number; b: number; pts: Vec2[]; bridge: boolean }
+export type DistrictType = 'centre' | 'tenement' | 'terrace' | 'villa' | 'scheme' | 'estate' | 'industrial' | 'docks' | 'business_park';
+export interface District { id: number; name: string; lean: 'business' | 'housing'; type: DistrictType; polygon: Vec2[]; cells: number[] /* raster cell ids */; area: number }
+export interface Street { id: string; name: string; word: string; edgeIds: number[]; line: Vec2[] /* oriented outward from centre */; length: number; cls: RoadClass; districtId: number; scale: number /* metres per number per side */; skip13: boolean }
+export type BuildingType = 'tenement' | 'terrace' | 'semi' | 'detached' | 'villa' | 'flats' | 'tower' | 'shop' | 'shop_with_flats' | 'office' | 'industrial' | 'warehouse' | 'school' | 'church' | 'station' | 'shopping_centre' | 'car_park' | 'gap_site';
+export interface Address { street: string; number?: number; numberTo?: number; name?: string; subUnits?: string[] }
+export interface Plot { id: string; streetId: string; side: 1 | -1; s0: number; s1: number /* frontage chainage */; footprint: Vec2[] /* 4 corners */; districtId: number; type: BuildingType; address: Address; dwellings: number; businessUnits: number; seed: number }
+export interface OpenSpace { id: string; kind: 'park' | 'cemetery' | 'playing_field'; polygon: Vec2[]; name?: string }
+export interface ShoppingArea { id: string; kind: 'hub' | 'high_street' | 'parade'; districtId: number; streetIds: string[]; name: string }
+export interface Transfer { id: string; kind: 'station_entrance' | 'landing' | 'footbridge'; roadNode: number; railNode?: number; waterNode?: number }
+export interface City { version: number; seed: number; size: number; centre: Vec2; terrain: Terrain; water: WaterBody[]; waterGraph: { nodes: WaterNode[]; edges: WaterEdge[] }; roads: Graph; rail: { nodes: RailNode[]; edges: RailEdge[] }; districts: District[]; streets: Street[]; plots: Plot[]; openSpaces: OpenSpace[]; shopping: ShoppingArea[]; transfers: Transfer[]; stats: { dwellings: number; residents: number; businessUnits: number; plots: number; genMs: number } }
