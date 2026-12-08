@@ -23,17 +23,20 @@ const norm = normaliseStreetName;
 
 interface Parsed { unit?: string; text: string }
 
+/** "12-14 mill brae" (hyphen or en dash) searches by its first number. */
+function rest(t: string): string {
+  const m = /^(\d+)\s*[-–]\s*\d+\s+(.+)$/.exec(t);
+  return m ? norm(`${m[1]} ${m[2]}`) : norm(t);
+}
+
 /** Splits an optional leading flat ("2/1," or "flat 3,") from the rest of the query. */
 function parse(q: string): Parsed {
   const t = q.toLowerCase().trim();
   let m = /^(\d+)\s*\/\s*(\d+)[\s,]+(.+)$/.exec(t);
-  if (m) return { unit: `${m[1]}/${m[2]}`, text: norm(m[3]) };
+  if (m) return { unit: `${m[1]}/${m[2]}`, text: rest(m[3].trim()) };
   m = /^flat\s*(\d+)[\s,]+(.+)$/.exec(t);
-  if (m) return { unit: `Flat ${m[1]}`, text: norm(m[2]) };
-  // "12-14 mill brae" searches by its first number
-  m = /^(\d+)\s*[-–]\s*\d+\s+(.+)$/.exec(t);
-  if (m) return { text: norm(`${m[1]} ${m[2]}`) };
-  return { text: norm(t) };
+  if (m) return { unit: `Flat ${m[1]}`, text: rest(m[2].trim()) };
+  return { text: rest(t) };
 }
 
 export class SearchIndex {

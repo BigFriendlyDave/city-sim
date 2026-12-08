@@ -84,6 +84,38 @@ describe('SearchIndex', () => {
     }
   });
 
+  it('resolves merged-range addresses ("12–14 X St", "12-14 x st") with and without a flat', () => {
+    const p = uniquePlot((q) => q.address.number !== undefined && q.address.numberTo !== undefined && !q.address.name && subUnits(q).length > 0);
+    const { number: n, numberTo: m, street } = p.address;
+    const unit = subUnits(p)[subUnits(p).length - 1];
+    for (const q of [`${n}–${m} ${street}`, `${n}-${m} ${abbrev(street).toLowerCase()}`, `${n} - ${m} ${street.toLowerCase()}`]) {
+      const r = idx.search(q);
+      expect(r[0]?.plotId, q).toBe(p.id);
+    }
+    for (const q of [`${unit}, ${n}–${m} ${street}`, `${unit} ${n}-${m} ${abbrev(street).toLowerCase()}`, formatAddress(p, unit)]) {
+      const r = idx.search(q);
+      expect(r[0]?.plotId, q).toBe(p.id);
+      expect(r[0]?.label, q).toBe(formatAddress(p, unit));
+    }
+  });
+
+  it('finds the plot for any address the panel shows (sampled round trip, flats included)', () => {
+    const bad: string[] = [];
+    let n = 0;
+    city.plots.forEach((p, i) => {
+      if (i % 5 !== 0 || p.type === 'gap_site' || p.type === 'car_park') return;
+      const us = subUnits(p);
+      for (const u of us.length ? [us[0], us[us.length - 1], undefined] : [undefined]) {
+        const a = formatAddress(p, u);
+        const r = idx.search(a);
+        n++;
+        if (!(r[0]?.plotId === p.id && r[0]?.label === a)) bad.push(`${a} -> ${r[0]?.label ?? 'none'}`);
+      }
+    });
+    expect(n).toBeGreaterThan(1000);
+    expect(bad.slice(0, 10)).toEqual([]);
+  });
+
   it('respects the limit', () => {
     expect(idx.search('1', 3).length).toBeLessThanOrEqual(3);
   });
