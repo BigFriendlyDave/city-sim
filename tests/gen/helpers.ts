@@ -11,6 +11,7 @@ import { buildLocalStreets } from '../../src/gen/streets';
 import { assembleStreets } from '../../src/gen/streetnet';
 import { nameDistricts, nameStations, nameStreets } from '../../src/gen/names';
 import type { Landmark } from '../../src/gen/names';
+import { buildPlots } from '../../src/gen/plots';
 import { dist, pointAtChainage, polylineLength, segIntersect } from '../../src/core/geom';
 import { hashNumbers } from '../../src/core/hash';
 import type { Vec2 } from '../../src/core/geom';
@@ -53,6 +54,16 @@ export function buildToNames(seed: number, size: number) {
   }
   nameStreets(seed, streets, b.districts, b.t, landmarks, b.g);
   return { ...b, streets, landmarks };
+}
+
+/** Pipeline up to plots (temporary plot ids). */
+export function buildToPlots(seed: number, size: number) {
+  const b = buildToNames(seed, size);
+  const res = buildPlots(seed, {
+    size, terrain: b.t, roads: b.g, streets: b.streets, districts: b.districts, districtAt: b.districtAt,
+    isWater: b.w.isWater, corridor: b.rail.corridor, rail: b.rail, centre: b.centre, gridAngle: b.gridAngle,
+  });
+  return { ...b, ...res };
 }
 
 /** Order-sensitive digest of a road graph (node positions, edge ends, attributes and geometry). */
