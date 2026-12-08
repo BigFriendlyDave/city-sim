@@ -11,7 +11,7 @@ import { buildLocalStreets } from '../../src/gen/streets';
 import { assembleStreets } from '../../src/gen/streetnet';
 import { nameDistricts, nameStations, nameStreets } from '../../src/gen/names';
 import type { Landmark } from '../../src/gen/names';
-import { dist, polylineLength } from '../../src/core/geom';
+import { dist, pointAtChainage, polylineLength, segIntersect } from '../../src/core/geom';
 import { hashNumbers } from '../../src/core/hash';
 import type { Vec2 } from '../../src/core/geom';
 
@@ -36,8 +36,8 @@ export function buildToStreets(seed: number, size: number) {
   const b = buildToDistricts(seed, size);
   /** Geometry of the edges that existed before the local-streets stage (ids change in that stage). */
   const preEdges = b.g.edges.map((e) => ({ cls: e.cls, bridge: e.bridge, pts: e.pts.map((p) => ({ x: p.x, y: p.y })) }));
-  buildLocalStreets(seed, b.t, b.districts, b.districtAt, b.w.isWater, b.rail.corridor, b.g);
-  return { ...b, preEdges };
+  const { underpasses } = buildLocalStreets(seed, b.t, b.districts, b.districtAt, b.w.isWater, b.rail.corridor, b.g);
+  return { ...b, preEdges, underpasses };
 }
 
 /** Pipeline up to named streets: assembles streets, names districts, stations and streets (edges relabelled). */
@@ -91,6 +91,58 @@ export function checkConsistent(g: RoadGraph): void {
  */
 export function gradeSeparated(A: { cls: string; bridge: boolean }, B: { cls: string; bridge: boolean }): boolean {
   return (A.cls === 'motorway' && A.bridge && B.cls !== 'motorway') || (B.cls === 'motorway' && B.bridge && A.cls !== 'motorway');
+}
+
+/**
+ * After local streets: every local/lane edge keeps >= 12 m (centreline to centreline) from every
+ * motorway edge, except within 45 m of a recorded underpass point, and each underpass point is a
+ * real crossing of a local edge under a motorway bridge piece. So the blanket legality in
+ * gradeSeparated() is only ever used by main roads and these explicit underpasses.
+ */
+export function checkMotorwayClearance(g: RoadGraph, underpasses: Vec2[]): void {
+  const bad: string[] = [];
+  for (const u of underpasses) {
+    let ok = false;
+    for (const id of new Set(g.edgeIndex.query({ minX: u.x - 2, minY: u.y - 2, maxX: u.x + 2, maxY: u.y + 2 }))) {
+      const M = g.edges[id];
+      if (g.isRemoved(id) || M.cls !== 'motorway' || !M.bridge) continue;
+      for (const jd of new Set(g.edgeIndex.query({ minX: u.x - 2, minY: u.y - 2, maxX: u.x + 2, maxY: u.y + 2 }))) {
+        const S = g.edges[jd];
+        if (g.isRemoved(jd) || S.cls !== 'local') continue;
+        for (let i = 1; i < M.pts.length && !ok; i++) {
+          for (let j = 1; j < S.pts.length && !ok; j++) {
+            const r = segIntersect(M.pts[i - 1], M.pts[i], S.pts[j - 1], S.pts[j]);
+            if (r && dist(r.pt, u) < 1) ok = true;
+          }
+        }
+      }
+    }
+    if (!ok) bad.push(`underpass ${u.x.toFixed(0)},${u.y.toFixed(0)} is not a local edge under a motorway bridge`);
+  }
+  for (const e of g.edges) {
+    if ((e.cls !== 'local' && e.cls !== 'lane') || g.isRemoved(e.id)) continue;
+    const L = polylineLength(e.pts);
+    const n = Math.max(1, Math.ceil(L / 2));
+    for (let i = 0; i <= n; i++) {
+      const p = pointAtChainage(e.pts, (L * i) / n).pt;
+      if (underpasses.some((u) => dist(u, p) < 45)) continue;
+      let near = false;
+      for (const id of new Set(g.edgeIndex.query({ minX: p.x - 12, minY: p.y - 12, maxX: p.x + 12, maxY: p.y + 12 }))) {
+        const M = g.edges[id];
+        if (g.isRemoved(id) || M.cls !== 'motorway') continue;
+        for (let k = 1; k < M.pts.length && !near; k++) if (segDistance(p, M.pts[k - 1], M.pts[k]) < 12) near = true;
+        if (near) break;
+      }
+      if (near) { bad.push(`${e.cls} edge ${e.id} within 12 m of a motorway at ${p.x.toFixed(0)},${p.y.toFixed(0)}`); break; }
+    }
+  }
+  expect(bad.slice(0, 5)).toEqual([]);
+}
+
+function segDistance(p: Vec2, a: Vec2, b: Vec2): number {
+  const dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy;
+  const t = l2 === 0 ? 0 : Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2));
+  return dist(p, { x: a.x + dx * t, y: a.y + dy * t });
 }
 
 /** Proper crossings between edges (both segments cut by more than 1 cm on each side), grade-separated ones excepted. */

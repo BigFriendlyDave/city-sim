@@ -23,8 +23,8 @@ export const CRESCENT_CURVATURE = 0.85;
 /** Brae needs a mean gradient of at least this. */
 export const BRAE_GRADIENT = 0.06;
 const SAMPLE = 10;
-/** Invented UK-style motorway numbers (none of them a real Glasgow motorway), drawn in shuffled blocks. */
-const MOTORWAY_BLOCKS = [[81, 89], [91, 99], [61, 69], [101, 199]];
+/** Invented UK-style motorway numbers (no real UK motorway: M8x, M91-M99, M841-M849), drawn in shuffled blocks. */
+const MOTORWAY_BLOCKS = [[81, 89], [91, 99], [841, 849]];
 /** Longest street (m) that may take each word; longer streets fall back to Road/Street/Avenue/Drive. */
 export const WORD_CAP: Partial<Record<string, number>> = {
   Wynd: 300, Lane: 300, Place: 400, Court: 400, Square: 400, Gardens: 500, Terrace: 900, Brae: 900, Close: CLOSE_MAX,
@@ -191,7 +191,7 @@ function distToLine(p: Vec2, line: Vec2[]): number {
  * Full names are unique city-wide; a few streets take district or landmark stems ("Station Road",
  * "<District> Road"), the rest draw from a stem pool plus generated place names.
  * Motorway streets are exempt from the word rules: each is named "M<number>" (unique; word '';
- * longest first, numbers from shuffled blocks 81-89, then 91-99, 61-69, 101-199).
+ * longest first, numbers from shuffled blocks 81-89, then 91-99, 841-849).
  *
  * `roads` (optional extra argument) gives node degrees so dead-end streets can be Closes; without
  * it no street is treated as a dead end and edges are not relabelled. Returns the old->new street id map, to be applied to the

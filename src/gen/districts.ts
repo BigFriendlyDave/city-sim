@@ -380,9 +380,9 @@ export function buildDistricts(
     if (final[c] >= 0) atEnd[final[c]] = 1;
   };
   const nearEdge = (p: Vec2): boolean => p.x < 100 || p.y < 100 || p.x > size - 100 || p.y > size - 100;
+  // Business parks sit at radial main-road ends on the boundary (motorway contact alone does not count).
   for (const e of roads.edges) {
-    if (e.cls === 'motorway') for (const p of e.pts) mark2(p);
-    else if (e.cls === 'main') {
+    if (e.cls === 'main') {
       const a = e.pts[0], b = e.pts[e.pts.length - 1];
       if (nearEdge(a)) mark2(a);
       if (nearEdge(b)) mark2(b);

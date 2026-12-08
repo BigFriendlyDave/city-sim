@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll } from 'vitest';
-import { buildToStreets, checkConsistent, checkPlanar, graphHash } from './helpers';
+import { buildToStreets, checkConsistent, checkMotorwayClearance, checkPlanar, graphHash } from './helpers';
 import { dist, polylineLength, pointAtChainage } from '../../src/core/geom';
 import type { DistrictType, GEdge } from '../../src/model/types';
 import type { Vec2 } from '../../src/core/geom';
@@ -100,6 +100,7 @@ function checkGeneral(b: Built): void {
   const g = b.g;
   checkConsistent(g);
   checkPlanar(g);
+  checkMotorwayClearance(g, b.underpasses);
   // connectivity: every node in the centre node's component
   const c = g.nearestNode(b.centre, b.size);
   expect(g.componentOf(c).size).toBe(g.nodes.length);

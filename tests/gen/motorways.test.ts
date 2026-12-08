@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll } from 'vitest';
-import { buildToDistricts, buildToNames, improperCrossings } from './helpers';
+import { buildToDistricts, buildToNames, checkMotorwayClearance, graphHash, improperCrossings } from './helpers';
 import { buildPlots } from '../../src/gen/plots';
 import { RoadGraph } from '../../src/gen/roadgraph';
 import { chooseInterchanges } from '../../src/gen/motorways';
@@ -45,6 +45,8 @@ function walk(g: RoadGraph, ids: number[]): { pts: Vec2[]; nodes: { id: number; 
 }
 
 /** Interchanges along a route (nodes of degree > 2), with chainage. */
+/** Gap lists (km) per route, printed for the report. */
+const gapLog: string[] = [];
 const interchanges = (g: RoadGraph, w: ReturnType<typeof walk>) => w.nodes.filter((n) => g.degree(n.id) > 2);
 
 function riverLine(b: B): Vec2[] {
@@ -124,13 +126,15 @@ function checkAccess(b: B): void {
     for (const eid of g.edgesAt(n)) expect(['motorway', 'main']).toContain(g.edges[eid].cls);
   }
   for (const r of motorRoutes) {
-    const ics = interchanges(g, walk(g, r));
+    const w = walk(g, r);
+    const ics = interchanges(g, w);
     expect(ics.length).toBeGreaterThanOrEqual(1);
-    for (let i = 1; i < ics.length; i++) {
-      const gap = ics[i].s - ics[i - 1].s;
-      expect(gap).toBeGreaterThanOrEqual(1200);
-      expect(gap).toBeLessThanOrEqual(3500);
-    }
+    for (let i = 1; i < ics.length; i++) expect(ics[i].s - ics[i - 1].s).toBeGreaterThanOrEqual(1200);
+    // no stretch over 3.5 km without an interchange, boundary ends included
+    const first = w.nodes[0], last = w.nodes[w.nodes.length - 1];
+    const marks = [...(g.degree(first.id) > 2 ? [] : [first]), ...ics, ...(g.degree(last.id) > 2 ? [] : [last])];
+    for (let i = 1; i < marks.length; i++) expect(marks[i].s - marks[i - 1].s, `route gap ${i}`).toBeLessThanOrEqual(3500);
+    gapLog.push(marks.slice(1).map((m, i) => ((m.s - marks[i].s) / 1000).toFixed(2)).join(' '));
   }
   // a road that crosses a motorway away from an interchange: motorway bridge, no shared node
   let sep = 0;
@@ -218,7 +222,7 @@ describe('motorways, seed 1 full size', () => {
     b = buildToDistricts(1, 15000);
   }, 60000);
   it('routes: inner skirts the grid west and north, one river bridge, ends at the boundary; 1-2 radials', () => checkRoutes(b));
-  it('limited access, grade separation, connectivity', () => checkAccess(b), 30000);
+  it('limited access, grade separation, connectivity', () => { checkAccess(b); console.log(`GAPS seed 1: ${gapLog.splice(0).join(' | ')}`); }, 30000);
   it('adds under 0.5 s', async () => {
     const { buildMotorways } = await import('../../src/gen/motorways');
     const { generateTerrain } = await import('../../src/gen/terrain');
@@ -238,12 +242,19 @@ describe('motorways, seed 1 full size', () => {
   }, 60000);
 });
 
+describe('motorways determinism', () => {
+  it('two runs give the same graph (size 6000 and full size)', () => {
+    for (const size of [6000, 15000]) expect(graphHash(buildToDistricts(1, size).g)).toBe(graphHash(buildToDistricts(1, size).g));
+  }, 60000);
+});
+
 describe('motorways, seeds 2-3 full size', () => {
   for (const seed of [2, 3]) {
     it(`seed ${seed}`, () => {
       const b = buildToDistricts(seed, 15000);
       checkRoutes(b);
       checkAccess(b);
+      console.log(`GAPS seed ${seed}: ${gapLog.splice(0).join(' | ')}`);
     }, 60000);
   }
 });
@@ -265,6 +276,8 @@ function checkDownstream(D: ReturnType<typeof downstream>): void {
     for (const n of [e.a, e.b]) for (const id of g.edgesAt(n)) expect(['motorway', 'main']).toContain(g.edges[id].cls);
   }
   expect(improperCrossings(g)).toEqual([]);
+  checkMotorwayClearance(g, D.underpasses);
+  console.log(`underpasses: ${D.underpasses.length}`);
   // no plot fronts a motorway
   const byId = new Map(streets.map((s) => [s.id, s]));
   for (const p of plots) expect(byId.get(p.streetId)!.cls).not.toBe('motorway');

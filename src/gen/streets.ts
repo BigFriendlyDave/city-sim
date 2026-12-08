@@ -56,6 +56,8 @@ interface Ctx {
   water(x: number, y: number): boolean;
   rail(x: number, y: number): boolean;
   motorway(x: number, y: number): boolean;
+  /** Points where a local link passes under a motorway (the only street/motorway crossings). */
+  underpasses: Vec2[];
 }
 
 /** Lattice parameters for grid-like district types. */
@@ -857,20 +859,23 @@ function joinComponents(ctx: Ctx): void {
     return runs;
   };
   /** Motorway edges whose centreline segment a-b crosses (by geometry), and the sine of the smallest crossing angle. */
-  const motorwayCrossings = (a: Vec2, b: Vec2): { n: number; sin: number } => {
+  const motorwayCrossings = (a: Vec2, b: Vec2): { n: number; sin: number; pts: Vec2[] } => {
     let n = 0, sin = 1;
+    const pts: Vec2[] = [];
     const l = dist(a, b);
     for (const eid of g.edgesIn(box2(a, b, 1))) {
       const e = g.edges[eid];
       if (e.cls !== 'motorway') continue;
       for (let k = 1; k < e.pts.length; k++) {
-        if (!segIntersect(a, b, e.pts[k - 1], e.pts[k])) continue;
+        const hit = segIntersect(a, b, e.pts[k - 1], e.pts[k]);
+        if (!hit) continue;
         const c = e.pts[k - 1], d = e.pts[k], lc = dist(c, d);
         n++;
+        pts.push(hit.pt);
         if (lc > 0) sin = Math.min(sin, Math.abs((b.x - a.x) * (d.y - c.y) - (b.y - a.y) * (d.x - c.x)) / (l * lc));
       }
     }
-    return { n, sin };
+    return { n, sin, pts };
   };
   /**
    * Link a stray to the main network. over 'rail': one rail crossing, bridged over the rail.
@@ -890,6 +895,7 @@ function joinComponents(ctx: Ctx): void {
     for (let k = 0; k < cands.length && k < 40; k++) {
       const { n, m } = cands[k];
       const a = g.nodes[n], b = g.nodes[m];
+      let under: Vec2 | null = null;
       if (over === 'none') {
         if (!segOk(a, b, (x, y) => !ctx.barrier(x, y), 2)) continue;
       } else if (over === 'rail') {
@@ -906,6 +912,7 @@ function joinComponents(ctx: Ctx): void {
         if (runs.length !== 1 || runs[0][1] - runs[0][0] > RAIL_BRIDGE_MAX || runs[0][0] < CLEAR || L - runs[0][1] < CLEAR) continue;
         const mc = motorwayCrossings(a, b);
         if (mc.n !== 1 || mc.sin < MOTORWAY_UNDER_SIN) continue;
+        under = mc.pts[0];
       }
       // do not graze another node
       let grazes = false;
@@ -916,6 +923,7 @@ function joinComponents(ctx: Ctx): void {
       const ids = g.addPolyline([{ x: a.x, y: a.y }, { x: b.x, y: b.y }], 'local', LOCAL_W,
         over === 'motorway' ? { snap: 1.2, passUnder: (e) => e.cls === 'motorway' } : { snap: 1.2 });
       if (!ids.length) continue;
+      if (under) ctx.underpasses.push({ x: under.x, y: under.y });
       if (over === 'rail') {
         const mine = new Set(ids.map((id) => g.edges[id].pts));
         g.markSpans((pts) => {
@@ -1004,13 +1012,15 @@ function removeComponent(g: RoadGraph, nodes: number[]): void {
  * motorway (near square, no node: the motorway gets a bridge piece); strays that still fail are deleted. Finally the
  * graph is compacted.
  *
+ * Returns the points where a link passes under a motorway (positions survive compact()).
+ *
  * NOTE: the final roads.compact() renumbers ALL node and edge ids (ids stay equal to indices).
  * Edge ids obtained before this call (e.g. buildMainRoads' route lists) are invalid afterwards.
  */
 export function buildLocalStreets(
   seed: number, t: Terrain, districts: District[], districtAt: (x: number, y: number) => number,
   isWater: (x: number, y: number) => boolean, railCorridor: (x: number, y: number) => boolean, roads: RoadGraph,
-): void {
+): { underpasses: Vec2[] } {
   const size = t.size;
   const motor = motorwayRaster(roads, size);
   const ras = barrierRasters(size, isWater, railCorridor, motor.mask);
@@ -1021,6 +1031,7 @@ export function buildLocalStreets(
   };
   const ctx: Ctx = {
     g: roads, t, size, districtAt, blocked: at(ras.dil), barrier: at(ras.raw), water: isWater, rail: railCorridor, motorway: at(motor.mask),
+    underpasses: [],
   };
   const base = deriveSeed(seed, 'streets');
   // Inner districts first, so the rays and spokes of outer ones find streets to join.
@@ -1050,4 +1061,5 @@ export function buildLocalStreets(
   tidy(roads);
   despike(roads);
   roads.compact();
+  return { underpasses: ctx.underpasses };
 }
