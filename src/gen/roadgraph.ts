@@ -389,23 +389,58 @@ export class RoadGraph implements Graph {
         else pieces.push({ s0: ss[k], s1: ss[k + 1], wet });
       }
       if (!pieces.some((p) => p.wet)) continue;
-      // Bridge over short dry gaps between barrier runs; absorb slivers near the edge ends.
+      // Bridge over short dry gaps between barrier runs.
       for (let k = 1; k + 1 < pieces.length; k++) {
         const p = pieces[k];
         if (!p.wet && p.s1 - p.s0 < CROSS_STEP) p.wet = true;
       }
-      const merged: { s0: number; s1: number; wet: boolean }[] = [];
-      for (const p of pieces) {
-        const last = merged[merged.length - 1];
-        if (last && (last.wet === p.wet || p.s1 - p.s0 < CROSS_MIN)) last.s1 = p.s1;
-        else if (last && last.s1 - last.s0 < CROSS_MIN) { last.s1 = p.s1; last.wet = p.wet; }
-        else merged.push({ ...p });
+      this.splitPieces(eid, pieces);
+    }
+  }
+
+  /** Merge slivers under 1.2 m into neighbours, then split edge eid at piece starts, flagging bridge pieces. */
+  private splitPieces(eid: number, pieces: { s0: number; s1: number; wet: boolean }[]): void {
+    const merged: { s0: number; s1: number; wet: boolean }[] = [];
+    for (const p of pieces) {
+      const last = merged[merged.length - 1];
+      if (last && (last.wet === p.wet || p.s1 - p.s0 < CROSS_MIN)) last.s1 = p.s1;
+      else if (last && last.s1 - last.s0 < CROSS_MIN) { last.s1 = p.s1; last.wet = p.wet; }
+      else merged.push({ ...p });
+    }
+    for (let c = merged.length - 1; c >= 1; c--) {
+      const r = this.splitNear(eid, merged[c].s0);
+      if (r.edge >= 0) this.edges[r.edge].bridge = merged[c].wet;
+    }
+    this.edges[eid].bridge = merged[0].wet;
+  }
+
+  /**
+   * Bridge exactly the given chainage spans. spansOf(pts, cum) returns [s0, s1] spans (any order,
+   * may overlap) for one non-bridge edge; each merged span becomes its own bridge edge. Edges
+   * already marked as bridges are skipped.
+   */
+  markSpans(spansOf: (pts: Vec2[], cum: number[]) => [number, number][]): void {
+    const n0 = this.edges.length;
+    for (let eid = 0; eid < n0; eid++) {
+      const e = this.edges[eid];
+      if (e.bridge) continue;
+      const cum = cumulative(e.pts);
+      const L = cum[cum.length - 1];
+      const spans = spansOf(e.pts, cum)
+        .map(([a, b]): [number, number] => [Math.max(0, a), Math.min(L, b)])
+        .filter(([a, b]) => b > a)
+        .sort((x, y) => x[0] - y[0]);
+      if (!spans.length) continue;
+      const pieces: { s0: number; s1: number; wet: boolean }[] = [];
+      let at = 0;
+      for (const [a, b] of spans) {
+        if (b <= at) continue;
+        if (a > at) pieces.push({ s0: at, s1: a, wet: false });
+        pieces.push({ s0: Math.max(a, at), s1: b, wet: true });
+        at = b;
       }
-      for (let c = merged.length - 1; c >= 1; c--) {
-        const r = this.splitNear(eid, merged[c].s0);
-        if (r.edge >= 0) this.edges[r.edge].bridge = merged[c].wet;
-      }
-      e.bridge = merged[0].wet;
+      if (at < L) pieces.push({ s0: at, s1: L, wet: false });
+      this.splitPieces(eid, pieces);
     }
   }
 }

@@ -1,9 +1,10 @@
 import { makeRng, deriveSeed } from '../core/rng';
 import { dcos, dsin } from '../core/dmath';
-import { dist, norm, pointAtChainage, simplify } from '../core/geom';
+import { dist, norm, pointAtChainage, segIntersect, simplify } from '../core/geom';
 import type { Vec2 } from '../core/geom';
 import { riverYAt } from './centre';
-import { dryBoundaryPoint, rayExitSquare, traceRadial, waterBarrier } from './mainroads';
+import { dryBoundaryPoint, rayExitSquare, traceRadial } from './mainroads';
+import { SpatialGrid } from '../core/spatial';
 import { cumulative, pointAt, slice } from './roadgraph';
 import type { RoadGraph } from './roadgraph';
 import type { Water } from './water';
@@ -19,6 +20,9 @@ const VALLEY_PULL = 0.01;
 const CORRIDOR_R = 12;
 const TERMINUS_R = 24;
 const STATION_R = 18;
+/** Road bridge over rail: abutment each side beyond the formation, and the overall cap (m). */
+const ABUTMENT = 10;
+const BRIDGE_MAX = 80;
 const CELL = 5;
 /** Raster cells are tested by centre, so inflate by the half cell diagonal. */
 const CELL_SLACK = 3.6;
@@ -139,8 +143,7 @@ interface Route { pts: Vec2[]; from: number; to: number | null }
 /**
  * Railways: 2-3 termini on a link ring just outside the centre grid, 3-6 lines marched out to the
  * city boundary (steep-grade averse, the river lines pulled into the valley, one crossing the
- * river on a bridge), links between the termini, stations 1.0-2.2 km apart, and bridges wherever
- * a road meets the rail corridor.
+ * river on a bridge), links between the termini, stations 1.0-2.2 km apart, and road bridges only where a road crosses the track.
  */
 export function buildRail(
   seed: number, t: Terrain, water: Water, centre: Vec2, gridPolygon: Vec2[], roads: RoadGraph,
@@ -276,6 +279,31 @@ export function buildRail(
     return i >= 0 && j >= 0 && i < n && j < n && mask[j * n + i] === 1;
   };
 
-  roads.markCrossings(waterBarrier(corridor));
+  // Bridges only where a road really crosses a rail edge: centred on the crossing, formation width
+  // over sin(angle) plus abutments, capped.
+  const railIndex = new SpatialGrid<{ a: Vec2; b: Vec2 }>(size, 100);
+  for (const e of edges) {
+    for (let i = 1; i < e.pts.length; i++) {
+      const a = e.pts[i - 1], b = e.pts[i];
+      railIndex.insert({ a, b }, { minX: Math.min(a.x, b.x), minY: Math.min(a.y, b.y), maxX: Math.max(a.x, b.x), maxY: Math.max(a.y, b.y) });
+    }
+  }
+  roads.markSpans((pts, cum) => {
+    const spans: [number, number][] = [];
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1], b = pts[i];
+      const l = cum[i] - cum[i - 1];
+      if (l === 0) continue;
+      for (const r of railIndex.query({ minX: Math.min(a.x, b.x), minY: Math.min(a.y, b.y), maxX: Math.max(a.x, b.x), maxY: Math.max(a.y, b.y) })) {
+        const hit = segIntersect(a, b, r.a, r.b);
+        if (!hit) continue;
+        const sin = Math.abs((b.x - a.x) * (r.b.y - r.a.y) - (b.y - a.y) * (r.b.x - r.a.x)) / (l * dist(r.a, r.b));
+        const half = Math.min(BRIDGE_MAX / 2, (2 * CORRIDOR_R) / Math.max(sin, 0.01) / 2 + ABUTMENT);
+        const s = cum[i - 1] + l * hit.t;
+        spans.push([s - half, s + half]);
+      }
+    }
+    return spans;
+  });
   return { nodes, edges, corridor };
 }

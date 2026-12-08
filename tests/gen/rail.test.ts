@@ -50,15 +50,14 @@ function stationGaps(r: Built['rail']): number[] {
   for (const n of r.nodes) {
     if (!n.station) continue;
     for (const first of adj.get(n.id)!) {
-      let len = 0, prev = n.id, cur = first;
+      let len = 0, cur = first;
       for (;;) {
         len += polylineLength(cur.e.pts);
         if (isStn(cur.to)) break;
         const nxt = adj.get(cur.to)!.find((x) => x.e.id !== cur.e.id);
         if (!nxt) break;
-        prev = cur.to; cur = nxt;
+        cur = nxt;
       }
-      void prev;
       if (isStn(cur.to) && n.id < cur.to) gaps.push(len);
     }
   }
@@ -125,9 +124,37 @@ function check(b: Built, full: boolean): void {
         }
       }
     }
-    if (re.pts.length > 100000) throw new Error('unreachable');
   }
   if (full) expect(crossings).toBeGreaterThan(0);
+
+  // converse: a road bridge not over water exists only where it meets a rail edge, and is short
+  let railBridges = 0;
+  for (const re of g.edges) {
+    if (!re.bridge) continue;
+    const L = polylineLength(re.pts);
+    let wet = false;
+    for (let s = 0; s <= L; s += 2) { const p = pointAtChainage(re.pts, s).pt; if (w.isWater(p.x, p.y)) wet = true; }
+    if (wet) continue;
+    railBridges++;
+    expect(L).toBeLessThanOrEqual(80.5);
+    let hit = false;
+    for (let i = 1; i < re.pts.length && !hit; i++) {
+      for (const ra of rail.edges) {
+        for (let j = 1; j < ra.pts.length && !hit; j++) hit = !!segIntersect(re.pts[i - 1], re.pts[i], ra.pts[j - 1], ra.pts[j]);
+      }
+    }
+    expect(hit).toBe(true);
+  }
+  if (full) expect(railBridges).toBeGreaterThan(0);
+
+  // corridor is false well clear of the track
+  for (const e of rail.edges.slice(0, 40)) {
+    const m = pointAtChainage(e.pts, polylineLength(e.pts) / 2);
+    const q = { x: m.pt.x - m.dir.y * 20, y: m.pt.y + m.dir.x * 20 };
+    const near = rail.edges.some((o) => o.pts.some((p, i) => i > 0 && segDist(q, o.pts[i - 1], p) < 19));
+    const byStation = rail.nodes.some((n) => n.station && dist(n, q) < 45);
+    if (!near && !byStation) expect(rail.corridor(q.x, q.y)).toBe(false);
+  }
 }
 
 describe('rail (size 4000)', () => {
@@ -190,7 +217,7 @@ describe('rail (full size)', () => {
   });
 
   it('lines do not run inside the river', () => {
-    const { rail, w } = b1;
+    const { rail } = b1;
     let wet = 0, total = 0;
     for (const e of rail.edges) {
       const L = polylineLength(e.pts);
@@ -198,7 +225,6 @@ describe('rail (full size)', () => {
       if (e.bridge) wet += L;
     }
     expect(wet / total).toBeLessThan(0.05);
-    void w;
   });
 
   it('is deterministic', () => {
@@ -207,7 +233,7 @@ describe('rail (full size)', () => {
     expect(JSON.stringify(a.rail.nodes)).toBe(JSON.stringify(c.rail.nodes));
   });
 
-  it('holds for seeds 2 and 3', () => {
-    for (const seed of [2, 3]) check(build(seed, 15000), true);
-  }, 240000);
+  it('holds for seeds 2 to 5', () => {
+    for (const seed of [2, 3, 4, 5]) check(build(seed, 15000), true);
+  }, 480000);
 });
