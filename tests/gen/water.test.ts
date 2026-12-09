@@ -1,10 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import { generateTerrain, heightAt } from '../../src/gen/terrain';
-import { generateWater } from '../../src/gen/water';
+import { generateWater, CONFLUENCE_MAX_ANGLE } from '../../src/gen/water';
 import { sinuosity } from '../../src/gen/meander';
 import { datan2 } from '../../src/core/dmath';
 import { placeCentre } from '../../src/gen/centre';
-import { dist, pointInPolygon, polylineLength, projectToPolyline, segIntersect } from '../../src/core/geom';
+import { dist, pointAtChainage, pointInPolygon, polylineLength, projectToPolyline, segIntersect } from '../../src/core/geom';
 import type { Vec2 } from '../../src/core/geom';
 import type { Terrain, WaterBody } from '../../src/model/types';
 
@@ -15,6 +15,15 @@ function touches(a: Vec2[], b: Vec2[]): boolean {
   for (let i = 0; i < a.length; i++)
     for (let j = 0; j < b.length; j++)
       if (segIntersect(a[i], a[(i + 1) % a.length], b[j], b[(j + 1) % b.length])) return true;
+  return false;
+}
+
+/** Does the open polyline touch the closed polygon? */
+function lineTouches(line: Vec2[], poly: Vec2[]): boolean {
+  if (line.some((p) => pointInPolygon(p, poly))) return true;
+  for (let i = 1; i < line.length; i++)
+    for (let j = 0; j < poly.length; j++)
+      if (segIntersect(line[i - 1], line[i], poly[j], poly[(j + 1) % poly.length])) return true;
   return false;
 }
 
@@ -45,13 +54,10 @@ function check(seed: number, t: Terrain, size: number): void {
   });
 
   const tribs = of('tributary');
-  expect(tribs.length).toBeGreaterThanOrEqual(1);
-  expect(tribs.length).toBeLessThanOrEqual(2);
+  expect(tribs.map((b) => b.id).sort()).toEqual(['tributary-nw', 'tributary-s']);
   for (const tr of tribs) {
-    const first = tr.centreline[0], last = tr.centreline[tr.centreline.length - 1];
-    expect(projectToPolyline(river.centreline, first).dist).toBeGreaterThanOrEqual(2000);
-    const e = projectToPolyline(river.centreline, last);
-    expect(e.dist).toBeLessThanOrEqual(Math.max(...river.width));
+    const e = projectToPolyline(river.centreline, tr.centreline[tr.centreline.length - 1]);
+    expect(e.dist).toBeLessThanOrEqual(1);
   }
 
   const docks = of('dock');
@@ -250,6 +256,79 @@ describe('main river meanders', () => {
         const river = w.bodies.find((b) => b.kind === 'river')!;
         expect(sinuosity(river.centreline)).toBeGreaterThanOrEqual(1.15);
       }
+    }, 60000);
+  }
+});
+
+const RAD2DEG = 180 / 3.141592653589793;
+
+describe('tributaries', () => {
+  const cases: [number, number][] = [[1, SIZE], [2, SIZE], [3, SIZE]];
+  for (const size of [4000, 6000]) for (const seed of [1, 2, 7]) cases.push([seed, size]);
+  for (const [seed, size] of cases) {
+    it(`seed ${seed} size ${size}: two named, meandering tributaries joining the river`, () => {
+      const k = Math.min(1, size / 15000);
+      const t = generateTerrain(seed, size);
+      const w = generateWater(seed, t);
+      const { centre, gridPolygon } = placeCentre(seed, t, w);
+      const river = w.bodies.find((b) => b.kind === 'river')!;
+      const nw = w.bodies.find((b) => b.id === 'tributary-nw')!;
+      const s = w.bodies.find((b) => b.id === 'tributary-s')!;
+      expect(nw).toBeDefined();
+      expect(s).toBeDefined();
+      expect(nw.kind).toBe('tributary');
+      const ends = (b: WaterBody): { src: Vec2; mouth: Vec2 } => ({ src: b.centreline[0], mouth: b.centreline[b.centreline.length - 1] });
+      const a = ends(nw), c = ends(s);
+
+      // sources
+      expect(w.side(a.src)).toBe(1);
+      const bearing = (datan2(a.src.y - centre.y, a.src.x - centre.x) * RAD2DEG + 360) % 360;
+      expect(bearing).toBeGreaterThanOrEqual(180);
+      expect(bearing).toBeLessThanOrEqual(270);
+      expect(w.side(c.src)).toBe(-1);
+
+      // mouths lie on the river centreline; NW 1-4 km (x k) west of the grid, S at least 1 km (x k) further west
+      expect(projectToPolyline(river.centreline, a.mouth).dist).toBeLessThanOrEqual(1);
+      expect(projectToPolyline(river.centreline, c.mouth).dist).toBeLessThanOrEqual(1);
+      const gridWest = Math.min(...gridPolygon.map((p) => p.x));
+      expect(gridWest - a.mouth.x).toBeGreaterThanOrEqual(1000 * k);
+      expect(gridWest - a.mouth.x).toBeLessThanOrEqual(4000 * k);
+      expect(a.mouth.x - c.mouth.x).toBeGreaterThanOrEqual(1000 * k);
+
+      for (const tr of [nw, s]) {
+        const cl = tr.centreline;
+        const sin = sinuosity(cl);
+        expect(sin).toBeLessThanOrEqual(1.6);
+        expect(sin).toBeGreaterThanOrEqual(size < 6000 ? 1.1 : 1.25);
+        expect(tr.width.length).toBe(cl.length);
+        tr.width.forEach((v) => { expect(v).toBeGreaterThanOrEqual(15 - 1e-9); expect(v).toBeLessThanOrEqual(30 + 1e-9); });
+        expect(tr.width[0]).toBeCloseTo(15, 6);
+        expect(tr.width[tr.width.length - 1]).toBeCloseTo(30, 6);
+        cl.forEach((p) => { expect(p.x).toBeGreaterThanOrEqual(0); expect(p.x).toBeLessThanOrEqual(size); expect(p.y).toBeGreaterThanOrEqual(0); expect(p.y).toBeLessThanOrEqual(size); });
+
+        // confluence angle: last 300 m of the tributary against the river's flow
+        const L = polylineLength(cl);
+        const from = pointAtChainage(cl, Math.max(0, L - 300)).pt, to = cl[cl.length - 1];
+        const rs = projectToPolyline(river.centreline, to).s;
+        const r0 = pointAtChainage(river.centreline, Math.max(0, rs - 100)).pt;
+        const r1 = pointAtChainage(river.centreline, rs + 100).pt;
+        const h1 = datan2(to.y - from.y, to.x - from.x), h2 = datan2(r1.y - r0.y, r1.x - r0.x);
+        let da = Math.abs(h1 - h2) * RAD2DEG;
+        if (da > 180) da = 360 - da;
+        expect(da).toBeLessThanOrEqual(CONFLUENCE_MAX_ANGLE);
+
+        // stays clear of the grid, the docks and the canal
+        for (const o of w.bodies.filter((b) => b.kind === 'dock' || b.kind === 'canal')) expect(lineTouches(cl, o.polygon), `${tr.id} vs ${o.id}`).toBe(false);
+        expect(lineTouches(cl, gridPolygon)).toBe(false);
+        // never strays to the far bank before it joins: the last 400 m excepted
+        const side = tr === nw ? 1 : -1;
+        let acc = 0;
+        for (let i = 1; i < cl.length; i++) {
+          acc += dist(cl[i - 1], cl[i]);
+          if (acc < L - 400) expect(w.side(cl[i])).toBe(side);
+        }
+      }
+      expect(touches(nw.polygon, s.polygon)).toBe(false);
     }, 60000);
   }
 });

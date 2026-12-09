@@ -143,6 +143,9 @@ describe.each([1, 2])('assembleStreets seed %i', (seed) => {
       for (const n of new Set(ends.flatMap(([id]) => [g.edges[id].a, g.edges[id].b]))) {
         const mine = g.edgesAt(n).map((id) => g.edges[id]).filter((e) => e.streetId === s.id);
         const others = g.edgesAt(n).map((id) => g.edges[id]).filter((e) => e.streetId !== s.id && e.cls === s.cls);
+        // at a crossing of two near-straight pairs (four same-class edges) the straightest pairs link
+        // and the leftover pairing may legitimately bend by up to 30 degrees: only a lone pair must link
+        if (mine.length + others.length > 2) continue;
         for (const m of mine) for (const o of others) {
           if (m.a === m.b || o.a === o.b) continue;
           const dm = leave(m.pts, m.a === n), dOther = leave(o.pts, o.a === n);

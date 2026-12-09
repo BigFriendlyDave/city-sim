@@ -90,7 +90,7 @@ function nearMotorway(roads: RoadGraph, p: Pt, r: number, bridges = false): bool
   return false;
 }
 
-/** Street nodes (not on a motorway, in the centre's walking component), nearest first. */
+/** Street nodes (not on or beside a motorway, in the centre's walking component), nearest first. */
 function streetNodesNear(roads: RoadGraph, comp: Uint8Array, p: Pt, radius: number): number[] {
   const out: number[] = [];
   for (const id of roads.nodesNear(p, radius)) {
@@ -101,7 +101,8 @@ function streetNodesNear(roads: RoadGraph, comp: Uint8Array, p: Pt, radius: numb
       if (c === 'motorway') motor = true;
       else if (isStreetEdge(c)) street = true;
     }
-    if (street && !motor) out.push(id);
+    // a node beside a motorway bridge piece would pull a footpath's snap onto the bridge
+    if (street && !motor && !nearMotorway(roads, roads.nodes[id], 2.5, true)) out.push(id);
   }
   return out.sort((a, b) => dist(roads.nodes[a], p) - dist(roads.nodes[b], p) || a - b);
 }

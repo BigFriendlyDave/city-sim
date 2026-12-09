@@ -5,7 +5,7 @@ import type { Water } from '../../src/gen/water';
 import { RoadGraph } from '../../src/gen/roadgraph';
 import { placeCentre, buildCentreGrid } from '../../src/gen/centre';
 import { buildMainRoads } from '../../src/gen/mainroads';
-import { dist, polylineLength, pointAtChainage } from '../../src/core/geom';
+import { dist, polylineLength, pointAtChainage, pointInPolygon } from '../../src/core/geom';
 import type { Vec2 } from '../../src/core/geom';
 import { datan2 } from '../../src/core/dmath';
 import type { GEdge, Terrain } from '../../src/model/types';
@@ -181,4 +181,27 @@ describe('small cities', () => {
       for (const e of b.g.edges) if (e.cls === 'main') expect(comp.has(e.a) && comp.has(e.b)).toBe(true);
     });
   }
+});
+
+describe('tributary crossings', () => {
+  it('roads crossing tributaries are bridged, even near confluences', () => {
+    const b = build(1, SIZE);
+    const tribs = b.w.bodies.filter((x) => x.kind === 'tributary');
+    expect(tribs.length).toBe(2);
+    const mouths = tribs.map((x) => x.centreline[x.centreline.length - 1]);
+    const wetTrib = (p: Vec2): boolean => b.w.isWater(p.x, p.y) && tribs.some((x) => pointInPolygon(p, x.polygon));
+    let crossings = 0, nearConfluence = 0;
+    for (const e of b.g.edges) {
+      const wet = samples(e, 5, 0).filter(wetTrib);
+      if (!wet.length) continue;
+      crossings++;
+      expect(e.bridge, `edge ${e.id} over tributary water`).toBe(true);
+      expect(b.w.isWater(e.pts[0].x, e.pts[0].y), `edge ${e.id} start in water`).toBe(false);
+      const last = e.pts[e.pts.length - 1];
+      expect(b.w.isWater(last.x, last.y), `edge ${e.id} end in water`).toBe(false);
+      if (wet.some((p) => mouths.some((m) => dist(p, m) <= 300))) nearConfluence++;
+    }
+    console.log(`tributary crossings: ${crossings} bridged edges, ${nearConfluence} within 300 m of a confluence`);
+    expect(crossings).toBeGreaterThan(0);
+  }, 30000);
 });
