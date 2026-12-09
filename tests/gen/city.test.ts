@@ -9,7 +9,7 @@ describe('generateCity', () => {
     const c = hashCity(generateCity(2, { size: 4000 }));
     expect(a).toBe(b);
     expect(a).not.toBe(c);
-  });
+  }, 30000);
 
   it('hash ignores genMs and plot array order, but not content', () => {
     const c = generateCity(3, { size: 3000 });

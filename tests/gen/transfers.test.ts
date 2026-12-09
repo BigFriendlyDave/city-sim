@@ -245,8 +245,8 @@ for (const [seed, size] of [[3, 15000], [5, 6000], [8, 6000]]) {
       const p = runPipeline(seed, { size }) as Required<Pipeline>;
       const widened: number[] = [];
       checkEntrances(p, walkReach(p), widened);
-      // seed 3 has an underground station with no street node within 150 m: its entrance search widened
-      if (seed === 3) expect(widened.length, 'widened underground entrances').toBeGreaterThan(0);
+      // seed 8 (size 6000) has an underground station with no street node within 150 m: its entrance search widened
+      if (seed === 8) expect(widened.length, 'widened underground entrances').toBeGreaterThan(0);
     }, 120000);
   });
 }

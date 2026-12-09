@@ -64,11 +64,11 @@ function centreOfComponent(roads: RoadGraph, from: number): Uint8Array {
  * True if segment a-b cuts a motorway edge that is not a bridge piece, or a non-motorway bridge
  * (a footpath must not join either). Motorway bridge pieces are crossed under (passUnder).
  */
-function crossesProtected(roads: RoadGraph, a: Pt, b: Pt): boolean {
+function crossesProtected(roads: RoadGraph, a: Pt, b: Pt, prot?: number[]): boolean {
   const box = { minX: Math.min(a.x, b.x) - 1, minY: Math.min(a.y, b.y) - 1, maxX: Math.max(a.x, b.x) + 1, maxY: Math.max(a.y, b.y) + 1 };
-  for (const id of roads.edgesIn(box)) {
+  for (const id of prot ?? roads.edgesIn(box)) {
     const e = roads.edges[id];
-    if (e.cls === 'motorway' ? e.bridge : !e.bridge) continue;
+    if (!prot && (e.cls === 'motorway' ? e.bridge : !e.bridge)) continue;
     for (let i = 1; i < e.pts.length; i++) if (segIntersect(a, b, e.pts[i - 1], e.pts[i])) return true;
   }
   return false;
@@ -191,11 +191,13 @@ function chooseNode(
   let split: { id: number; crossed: Plot[] } | null = null;
   let tried = 0;
   for (const r of radii) {
+    // the protected edges within r of p, queried once per radius (each link p-q lies inside that box)
+    const prot = roads.edgesIn({ minX: p.x - r - 1, minY: p.y - r - 1, maxX: p.x + r + 1, maxY: p.y + r + 1 }).filter((id) => (roads.edges[id].cls === 'motorway') !== roads.edges[id].bridge);
     for (const id of streetNodesNear(roads, comp, p, r)) {
       if (seen.has(id)) continue;
       seen.add(id);
       const q = roads.nodes[id];
-      if (dist(p, q) < 2 || crossesProtected(roads, p, q) || wet(p, q)) continue;
+      if (dist(p, q) < 2 || crossesProtected(roads, p, q, prot) || wet(p, q)) continue;
       const crossed = plots.crossed(p, q, door);
       if (crossed.some(isProtected)) continue;
       if (crossesFootpath(roads, p, q)) {

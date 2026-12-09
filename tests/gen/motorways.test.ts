@@ -3,6 +3,7 @@ import { buildToDistricts, buildToNames, checkMotorwayClearance, graphHash, impr
 import { buildPlots } from '../../src/gen/plots';
 import { RoadGraph } from '../../src/gen/roadgraph';
 import { chooseInterchanges } from '../../src/gen/motorways';
+import { minRadius } from '../../src/gen/router';
 import { runPipeline, type Pipeline } from '../../src/gen/city';
 import { STREET_WORDS } from '../../src/gen/names';
 import { dist, norm, polylineLength, pointAtChainage, segIntersect } from '../../src/core/geom';
@@ -54,68 +55,145 @@ function riverLine(b: B): Vec2[] {
   return b.w.bodies.find((x) => x.kind === 'river')!.centreline;
 }
 
-function checkRoutes(b: B): void {
-  const { g, gridPolygon, size, motorRoutes } = b;
-  const [inner, ...radials] = motorRoutes;
-  const wi = walk(g, inner);
+/** Bearing (degrees, -180..180, y south) from the grid centre to p. */
+function bearingFrom(gridPolygon: Vec2[], p: Vec2): number {
+  const c = { x: (gridPolygon[0].x + gridPolygon[2].x) / 2, y: (gridPolygon[0].y + gridPolygon[2].y) / 2 };
+  return (Math.atan2(p.y - c.y, p.x - c.x) * 180) / Math.PI;
+}
+const angleGap = (a: number, b: number): number => { const d = Math.abs(a - b) % 360; return d > 180 ? 360 - d : d; };
 
-  // inner: within 300-1000 m of the grid on its west and north sides
+/** Pairs of non-adjacent segments of a polyline that intersect (a route crossing itself). */
+function selfCrossings(pts: Vec2[]): string[] {
+  const out: string[] = [];
+  for (let i = 1; i < pts.length; i++) {
+    for (let j = i + 2; j < pts.length; j++) {
+      const r = segIntersect(pts[i - 1], pts[i], pts[j - 1], pts[j]);
+      if (r && dist(r.pt, pts[i]) > 1e-6 && dist(r.pt, pts[j - 1]) > 1e-6) out.push(`${i}x${j} at ${r.pt.x.toFixed(0)},${r.pt.y.toFixed(0)}`);
+    }
+  }
+  return out;
+}
+
+/** Spur far ends (the end not on the inner motorway), checking one end joins the inner. */
+function spurEnds(b: B): Vec2[] {
+  const { g, motorRoutes } = b;
+  const [inner, ...spurs] = motorRoutes;
+  const innerNodes = new Set(walk(g, inner).nodes.map((n) => n.id));
+  return spurs.map((r) => {
+    const wr = walk(g, r);
+    const ends = [wr.nodes[0].id, wr.nodes[wr.nodes.length - 1].id];
+    expect(ends.filter((n) => innerNodes.has(n)).length).toBe(1);
+    return innerNodes.has(ends[0]) ? wr.pts[wr.pts.length - 1] : wr.pts[0];
+  });
+}
+
+/** Every route: no self-crossing, both ends of the inner and the far end of each spur on the boundary, >= 1 spur. */
+function checkRouteBasics(b: B): void {
+  const { g, size, motorRoutes } = b;
+  expect(motorRoutes.length).toBeGreaterThanOrEqual(2);
+  motorRoutes.forEach((r, i) => expect(selfCrossings(walk(g, r).pts), `route ${i} crosses itself`).toEqual([]));
+  const wi = walk(g, motorRoutes[0]);
+  expect(boundaryDist(wi.pts[0], size)).toBeLessThanOrEqual(50);
+  expect(boundaryDist(wi.pts[wi.pts.length - 1], size)).toBeLessThanOrEqual(50);
+  for (const p of spurEnds(b)) expect(boundaryDist(p, size)).toBeLessThanOrEqual(50);
+  // width and class; the routes cover every motorway edge
+  const all = new Set(motorRoutes.flat());
+  for (const id of all) { expect(g.edges[id].cls).toBe('motorway'); expect(g.edges[id].width).toBe(24); }
+  for (const e of g.edges) if (e.cls === 'motorway' && !g.isRemoved(e.id)) expect(all.has(e.id)).toBe(true);
+}
+
+/** Grid sides (0 north, 1 east, 2 south, 3 west) the inner motorway runs beside, 300-1000 m off the grid. */
+function innerSides(b: B): number[] {
+  const { g, gridPolygon, motorRoutes } = b;
+  const wi = walk(g, motorRoutes[0]);
   const [p0, p1, , p3] = gridPolygon;
   const u = norm({ x: p1.x - p0.x, y: p1.y - p0.y }), v = norm({ x: p3.x - p0.x, y: p3.y - p0.y });
   const hu = dist(p0, p1) / 2, hv = dist(p0, p3) / 2;
-  const c = { x: (p0.x + p1.x + p3.x + gridPolygon[2].x) / 4, y: (p0.y + p1.y + p3.y + gridPolygon[2].y) / 4 };
+  const c = { x: (p0.x + gridPolygon[2].x) / 2, y: (p0.y + gridPolygon[2].y) / 2 };
   const frame = (p: Vec2) => ({ a: (p.x - c.x) * u.x + (p.y - c.y) * u.y, b: (p.x - c.x) * v.x + (p.y - c.y) * v.y });
   const L = polylineLength(wi.pts);
-  const samples: Vec2[] = [];
-  for (let s = 0; s <= L; s += 25) samples.push(pointAtChainage(wi.pts, s).pt);
-  const westPts = samples.filter((p) => { const f = frame(p); return f.a < -hu && Math.abs(f.b) < hv * 0.5; });
-  const northPts = samples.filter((p) => { const f = frame(p); return f.b < -hv && Math.abs(f.a) < hu * 0.5; });
-  expect(westPts.length).toBeGreaterThan(5);
-  expect(northPts.length).toBeGreaterThan(5);
-  for (const p of [...westPts, ...northPts]) {
-    expect(polyDist(p, gridPolygon)).toBeGreaterThanOrEqual(300);
-    expect(polyDist(p, gridPolygon)).toBeLessThanOrEqual(1000);
+  const bySide: Vec2[][] = [[], [], [], []];
+  for (let s = 0; s <= L; s += 25) {
+    const p = pointAtChainage(wi.pts, s).pt, f = frame(p);
+    if (f.b < -hv && Math.abs(f.a) < hu * 0.5) bySide[0].push(p);
+    if (f.a > hu && Math.abs(f.b) < hv * 0.5) bySide[1].push(p);
+    if (f.b > hv && Math.abs(f.a) < hu * 0.5) bySide[2].push(p);
+    if (f.a < -hu && Math.abs(f.b) < hv * 0.5) bySide[3].push(p);
   }
+  const sides: number[] = [];
+  bySide.forEach((ps, i) => {
+    if (ps.length <= 5) return;
+    sides.push(i);
+    for (const p of ps) {
+      expect(polyDist(p, gridPolygon), `seed ${b.seed} side ${i}`).toBeGreaterThanOrEqual(300);
+      expect(polyDist(p, gridPolygon), `seed ${b.seed} side ${i}`).toBeLessThanOrEqual(1000);
+    }
+  });
+  return sides;
+}
 
-  // crosses the river once, on a bridge
+/** Full-size inner motorway: on 1-2 adjacent grid sides, ends on the boundary, <= 1 square river bridge. */
+function checkInner(b: B): void {
+  const { g, motorRoutes } = b;
+  checkRouteBasics(b);
+  const [inner] = motorRoutes;
+
+  const sides = innerSides(b);
+  expect(sides.length).toBeGreaterThanOrEqual(1);
+  expect(sides.length).toBeLessThanOrEqual(2);
+  if (sides.length === 2) expect([1, 3]).toContain(sides[1] - sides[0]);
+
+  // crosses the river at most once, on a bridge, square-on (within 30 deg of square)
   const river = riverLine(b);
   let rc = 0;
   for (const id of inner) {
     const e = g.edges[id];
     for (let i = 1; i < e.pts.length; i++) {
       for (let j = 1; j < river.length; j++) {
-        if (segIntersect(e.pts[i - 1], e.pts[i], river[j - 1], river[j])) { rc++; expect(e.bridge).toBe(true); }
+        if (!segIntersect(e.pts[i - 1], e.pts[i], river[j - 1], river[j])) continue;
+        rc++;
+        expect(e.bridge).toBe(true);
+        const d1 = norm({ x: e.pts[i].x - e.pts[i - 1].x, y: e.pts[i].y - e.pts[i - 1].y });
+        const d2 = norm({ x: river[j].x - river[j - 1].x, y: river[j].y - river[j - 1].y });
+        expect(Math.abs(d1.x * d2.y - d1.y * d2.x), 'river crossing angle').toBeGreaterThanOrEqual(Math.sin(Math.PI / 3) - 1e-9);
       }
     }
   }
-  expect(rc).toBe(1);
+  expect(rc).toBeLessThanOrEqual(1);
   // every motorway edge in water is a bridge
   for (const e of g.edges) {
     if (e.cls !== 'motorway' || e.bridge) continue;
     const l = polylineLength(e.pts);
-    for (let s = 12; s <= l - 12; s += 5) { const p = pointAtChainage(e.pts, s).pt; expect(b.w.isWater(p.x, p.y)).toBe(false); }
+    for (let s = 12; s <= l - 12; s += 5) { const p = pointAtChainage(e.pts, s).pt; expect(b.w.isWater(p.x, p.y), `seed ${b.seed} motorway ${e.id} wet at ${p.x.toFixed(0)},${p.y.toFixed(0)}`).toBe(false); }
   }
+}
 
-  // ends at the boundary
-  expect(boundaryDist(wi.pts[0], size)).toBeLessThanOrEqual(50);
-  expect(boundaryDist(wi.pts[wi.pts.length - 1], size)).toBeLessThanOrEqual(50);
-  expect(radials.length).toBeGreaterThanOrEqual(1);
-  expect(radials.length).toBeLessThanOrEqual(2);
-  const innerNodes = new Set(wi.nodes.map((n) => n.id));
-  for (const r of radials) {
-    const wr = walk(g, r);
-    const ends = [wr.nodes[0].id, wr.nodes[wr.nodes.length - 1].id];
-    // one end on the inner motorway, the other on the boundary
-    expect(ends.filter((n) => innerNodes.has(n)).length).toBe(1);
-    const far = innerNodes.has(ends[0]) ? wr.pts[wr.pts.length - 1] : wr.pts[0];
-    expect(boundaryDist(far, size)).toBeLessThanOrEqual(50);
-    expect(polylineLength(wr.pts)).toBeGreaterThan(1000);
+/** Full-size spurs: 3-4, over 1 km, from the inner motorway to the boundary, pairwise >= 60 deg apart. */
+function checkSpurs(b: B): void {
+  const { g, gridPolygon, motorRoutes } = b;
+  // 3-4 spurs, over 1 km long, pairwise >= 60 deg apart (bearing of the far end from the grid centre)
+  const far = spurEnds(b);
+  expect(far.length).toBeGreaterThanOrEqual(3);
+  expect(far.length).toBeLessThanOrEqual(4);
+  for (const r of motorRoutes.slice(1)) expect(polylineLength(walk(g, r).pts)).toBeGreaterThan(1000);
+  const brg = far.map((p) => bearingFrom(gridPolygon, p));
+  for (let i = 0; i < brg.length; i++) for (let j = i + 1; j < brg.length; j++) expect(angleGap(brg[i], brg[j]), `spurs ${i},${j}`).toBeGreaterThanOrEqual(60);
+  // and >= 30 deg (INNER_END_SEP) from the bearings of the inner motorway's own ends
+  const wi = walk(g, motorRoutes[0]);
+  for (const end of [wi.pts[0], wi.pts[wi.pts.length - 1]]) {
+    for (let i = 0; i < brg.length; i++) expect(angleGap(brg[i], bearingFrom(gridPolygon, end)), `spur ${i} vs inner end`).toBeGreaterThanOrEqual(30);
   }
+  // spurs run fairly straight out: path length <= 1.35 x the chord from branch to boundary
+  for (const r of motorRoutes.slice(1)) {
+    const w = walk(g, r);
+    expect(polylineLength(w.pts) / dist(w.pts[0], w.pts[w.pts.length - 1]), 'spur sinuosity').toBeLessThanOrEqual(1.35);
+  }
+}
 
-  // width and class; the routes cover every motorway edge
-  const all = new Set(motorRoutes.flat());
-  for (const id of all) { expect(g.edges[id].cls).toBe('motorway'); expect(g.edges[id].width).toBe(24); }
-  for (const e of g.edges) if (e.cls === 'motorway') expect(all.has(e.id)).toBe(true);
+function checkRadius(b: B): void {
+  const { g, motorRoutes } = b;
+  // curve radius on every route (300 m by construction; 285 allows for snapping and simplification)
+  motorRoutes.forEach((r, i) => expect(minRadius(walk(g, r).pts), `route ${i} radius`).toBeGreaterThanOrEqual(285));
 }
 
 function checkAccess(b: B): void {
@@ -126,17 +204,20 @@ function checkAccess(b: B): void {
   for (const n of mNodes) {
     for (const eid of g.edgesAt(n)) expect(['motorway', 'main']).toContain(g.edges[eid].cls);
   }
-  for (const r of motorRoutes) {
+  motorRoutes.forEach((r, ri) => {
     const w = walk(g, r);
     const ics = interchanges(g, w);
     expect(ics.length).toBeGreaterThanOrEqual(1);
-    for (let i = 1; i < ics.length; i++) expect(ics[i].s - ics[i - 1].s).toBeGreaterThanOrEqual(1200);
+    for (let i = 1; i < ics.length; i++) {
+      const at = g.nodes[ics[i].id];
+      expect(ics[i].s - ics[i - 1].s, `route ${ri} interchanges ${i - 1},${i} near ${at.x.toFixed(0)},${at.y.toFixed(0)}`).toBeGreaterThanOrEqual(1200);
+    }
     // no stretch over 3.5 km without an interchange, boundary ends included
     const first = w.nodes[0], last = w.nodes[w.nodes.length - 1];
     const marks = [...(g.degree(first.id) > 2 ? [] : [first]), ...ics, ...(g.degree(last.id) > 2 ? [] : [last])];
     for (let i = 1; i < marks.length; i++) expect(marks[i].s - marks[i - 1].s, `route gap ${i}`).toBeLessThanOrEqual(3500);
     gapLog.push(marks.slice(1).map((m, i) => ((m.s - marks[i].s) / 1000).toFixed(2)).join(' '));
-  }
+  });
   // a road that crosses a motorway away from an interchange: motorway bridge, no shared node
   let sep = 0;
   for (const A of g.edges) {
@@ -171,6 +252,13 @@ function checkAccess(b: B): void {
   const comp = g.componentOf(g.nearestNode(b.centre, 300));
   for (const e of g.edges) if (e.cls === 'main' || e.cls === 'motorway') expect(comp.has(e.a) && comp.has(e.b)).toBe(true);
 }
+
+describe('selfCrossings (test helper)', () => {
+  it('finds a loop and passes a bend', () => {
+    expect(selfCrossings([P(0, 0), P(100, 0), P(100, 100), P(50, -50)]).length).toBe(1);
+    expect(selfCrossings([P(0, 0), P(100, 0), P(100, 100), P(0, 100)])).toEqual([]);
+  });
+});
 
 describe('chooseInterchanges', () => {
   it('keeps fixed points, spaces picks 1.2-3.5 km apart', () => {
@@ -217,14 +305,33 @@ describe('RoadGraph passUnder add', () => {
   });
 });
 
-describe('motorways, seed 1 full size', () => {
-  let b: B;
-  let ms = 0;
+describe('motorways, full size seeds 1-6', () => {
+  const FULL = [1, 2, 3, 4, 5, 6];
+  const built = new Map<number, B>();
   beforeAll(() => {
-    b = buildToDistricts(1, 15000);
-  }, 60000);
-  it('routes: inner skirts the grid west and north, one river bridge, ends at the boundary; 1-2 radials', () => checkRoutes(b));
-  it('limited access, grade separation, connectivity', () => { checkAccess(b); console.log(`GAPS seed 1: ${gapLog.splice(0).join(' | ')}`); }, 30000);
+    for (const seed of FULL) built.set(seed, buildToDistricts(seed, 15000));
+  }, 240000);
+  it('inner motorway on 1-2 adjacent grid sides; ends at the boundary; ≤1 river crossing', () => {
+    for (const seed of FULL) {
+      const b = built.get(seed)!;
+      checkInner(b);
+      console.log(`INNER seed ${seed}: sides ${innerSides(b).join(',')}`);
+    }
+  });
+  it('3-4 spurs, pairwise ≥ 60° apart and ≥ 30° from the inner motorway\'s ends, reaching the boundary, sinuosity ≤ 1.35', () => { for (const seed of FULL) checkSpurs(built.get(seed)!); });
+  it('directions vary across seeds', () => {
+    const sectors = new Set<number>();
+    for (const seed of FULL) {
+      const b = built.get(seed)!;
+      for (const p of spurEnds(b)) sectors.add(Math.floor((((bearingFrom(b.gridPolygon, p) + 360 + 22.5) % 360) / 45)) % 8);
+    }
+    console.log(`spur sectors: ${[...sectors].sort().join(',')}`);
+    expect(sectors.size).toBeGreaterThanOrEqual(6);
+  });
+  it('minRadius ≥ 285 m on every motorway route', () => { for (const seed of FULL) checkRadius(built.get(seed)!); });
+  it('limited access, grade separation, connectivity', () => {
+    for (const seed of FULL) { checkAccess(built.get(seed)!); console.log(`GAPS seed ${seed}: ${gapLog.splice(0).join(' | ')}`); }
+  }, 120000);
   it('adds under 0.5 s', async () => {
     const { buildMotorways } = await import('../../src/gen/motorways');
     const { generateTerrain } = await import('../../src/gen/terrain');
@@ -238,10 +345,21 @@ describe('motorways, seed 1 full size', () => {
     buildMainRoads(1, t, w, pc.centre, g, pc.gridPolygon);
     const t0 = performance.now();
     buildMotorways(1, t, w, pc.centre, pc.gridPolygon, g);
-    ms = performance.now() - t0;
+    const ms = performance.now() - t0;
     console.log(`buildMotorways ${ms.toFixed(0)} ms`);
     expect(ms).toBeLessThan(500);
   }, 60000);
+});
+
+describe('motorways, size 6000 seeds 1-8', () => {
+  for (const seed of [1, 2, 3, 4, 5, 6, 7, 8]) {
+    it(`seed ${seed}: routes reach the boundary without crossing themselves; access, grade separation (no unbridged crossing), connectivity`, () => {
+      const b = buildToDistricts(seed, 6000);
+      checkRouteBasics(b);
+      checkAccess(b);
+      gapLog.splice(0);
+    }, 60000);
+  }
 });
 
 describe('motorways determinism', () => {
@@ -253,7 +371,7 @@ describe('motorways determinism', () => {
 describe('motorways in small cities', () => {
   for (const size of [3000, 4000]) {
     for (const seed of [1, 2, 5, 7]) {
-      it(`have an interchange and are reachable from the centre (seed ${seed}, size ${size})`, () => {
+      it(`have an interchange, at least 1 spur, no self-crossing and are reachable from the centre (seed ${seed}, size ${size})`, () => {
         const b = buildToDistricts(seed, size);
         const { g } = b;
         const motor = g.edges.filter((e) => e.cls === 'motorway' && !g.isRemoved(e.id));
@@ -262,6 +380,8 @@ describe('motorways in small cities', () => {
         expect(motor.filter((e) => !(comp.has(e.a) && comp.has(e.b))).length).toBe(0);
         // interchanges join only motorway and main edges
         for (const e of motor) for (const n of [e.a, e.b]) for (const id of g.edgesAt(n)) expect(['motorway', 'main']).toContain(g.edges[id].cls);
+        // at least one spur; no route crosses itself; ends on the boundary
+        checkRouteBasics(b);
       });
     }
   }
@@ -271,17 +391,6 @@ describe('motorways in small cities', () => {
     const comp = g.componentOf(g.nearestNode(c.centre, 300));
     expect(g.edges.filter((e) => e.cls === 'motorway' && !g.isRemoved(e.id) && !(comp.has(e.a) && comp.has(e.b))).length).toBe(0);
   });
-});
-
-describe('motorways, seeds 2-3 full size', () => {
-  for (const seed of [2, 3]) {
-    it(`seed ${seed}`, () => {
-      const b = buildToDistricts(seed, 15000);
-      checkRoutes(b);
-      checkAccess(b);
-      console.log(`GAPS seed ${seed}: ${gapLog.splice(0).join(' | ')}`);
-    }, 60000);
-  }
 });
 
 function downstream(seed: number, size: number) {

@@ -698,8 +698,8 @@ describe('low-level lines at size 6000, seeds 1-12', () => {
       checkLowLevel(b);
     }, 60000);
   }
-  it('seed 28 needs the last resort, and passes under its rules', () => {
-    const b = build(28, 6000);
+  it('seed 99 needs the last resort, and passes under its rules', () => {
+    const b = build(99, 6000);
     expect(b.rail.lines.some((l) => l.kind === 'lowlevel' && l.lastResort)).toBe(true);
     checkLowLevel(b);
     check(b, false);

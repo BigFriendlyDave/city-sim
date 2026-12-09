@@ -3,13 +3,16 @@ import { dcos, dsin } from '../core/dmath';
 import { datan2 } from '../core/dmath';
 import { dist, norm, pointAtChainage, polylineLength, projectToPolyline, segIntersect, simplify } from '../core/geom';
 import type { Vec2 } from '../core/geom';
-import { dryBoundaryPoint, rayExitSquare, traceRadial, waterBarrier } from './mainroads';
+import { dryBoundaryPoint, rayExitSquare, waterBarrier } from './mainroads';
 import { cumulative } from './roadgraph';
+import { routeCurved } from './router';
+import { heightAt } from './terrain';
 import type { RoadGraph } from './roadgraph';
 import type { Water } from './water';
 import type { Terrain } from '../model/types';
 
-const DEG = 3.141592653589793 / 180;
+const PI = 3.141592653589793;
+const DEG = PI / 180;
 export const MOTORWAY_WIDTH = 24;
 const MAIN_WIDTH = 14;
 /** Inner motorway offset from the grid outline at full size (m); scaled with the city, never under half. */
@@ -19,6 +22,8 @@ const IC_MIN = 1200;
 const IC_LO = 1500;
 const IC_HI = 3000;
 const IC_MAX = 3500;
+/** Connector interchanges keep this much (m) inside the spacing limits (chainage on the graph differs slightly). */
+const IC_EPS = 5;
 /** An interchange needs the crossing within 30 deg of square, dry ground around, and no other crossing this close (m). */
 const IC_MIN_SIN = 0.5;
 const IC_DRY = 80;
@@ -32,12 +37,81 @@ const CLUSTER_SNAP = 1.2;
 const BRANCH_SNAP = 3;
 /** Connector roads (class main) from a motorway to the nearest main road where no crossing serves (m). */
 const CONN_MAX = 600;
+const CONN_FAR = 2000;
 const CONN_STEP = 50;
-/** Radials aim this far along the boundary beside the end of the main radial nearest their bearing (m). */
+/** Spurs (and inner motorway ends that follow a radial) run this far (m) beside their main radial. */
 const BESIDE = 350;
-const BESIDE_MAX_DEG = 40;
-/** Waypoint spacing along the offset of the main radial (m). */
+/** Sampling step of the offset of the main radial (m, halved). */
 const BESIDE_STEP = 400;
+
+/** Spurs at full size (fewer where they do not fit, at least 1); bearings (deg) apart and from the inner's ends. */
+export const SPURS: [number, number] = [3, 4];
+export const SPUR_SEP = 60;
+/** Spurs keep this far (deg) from the bearings of the inner motorway's own ends. */
+export const INNER_END_SEP = 30;
+/** Planning margin (deg) on SPUR_SEP: a spur ends BESIDE m off its radial, which shifts its bearing a little. */
+const SPUR_SEP_MARGIN = 2;
+/** Planning margin (deg) on INNER_END_SEP when choosing the inner motorway's ends (they shift a little once routed). */
+const END_PLAN_MARGIN = 6;
+/** Chance that the inner motorway runs beside one grid side rather than two adjacent ones. */
+export const SINGLE_SIDE_P = 0.4;
+/** Minimum curve radius of every motorway (m). */
+export const MIN_RADIUS = 300;
+/** Motorway pieces within this distance (m) of water are bridged. */
+const WATER_BUFFER = 3;
+/** Routing cost per metre: 1 + GRADE_W x gradient, + WET_W per metre over water, + ROAD_W within ROAD_NEAR of a main road */
+const GRADE_W = 10;
+const WET_W = 20;
+const ROAD_W = 1;
+const ROAD_NEAR = 30;
+/** Extra cost of a routing move part wet, part dry (each bank once), and of a move that crosses to the other bank of the river. */
+const BANK_W = 300;
+const CROSS_W = 2000;
+/** Weighted A*: the straight-line heuristic is scaled by this (faster, slightly sub-optimal). */
+const HEURISTIC_W = 2;
+/** Routing samples a move every SAMPLE m; masks are rasters of MASK_CELL m. */
+const SAMPLE = 20;
+const MASK_CELL = 10;
+/** Routes keep GRID_KEEP x offset off the grid; spurs SPUR_GRID_KEEP x offset (except within START_FREE of their start). */
+const GRID_KEEP = 0.5;
+const SPUR_GRID_KEEP = 0.8;
+/** Spurs keep MOTOR_CLEAR (m) off other motorways, except within START_FREE (m) of their branch point. */
+const MOTOR_CLEAR = 50;
+const START_FREE = 250;
+/** Routes follow a guide line: free within CORRIDOR (m, x k, never under half) of it, then CORRIDOR_W per metre per CORRIDOR further off. */
+const CORRIDOR = 150;
+const CORRIDOR_W = 1;
+/** Guides are simplified to this tolerance (m, x k, never under half) before routing. */
+const GUIDE_TOL = 60;
+/** Search cap: expanded router states per metre of guide. */
+const EXPAND_PER_M = 8;
+/** Points on the inner motorway's guide arc round a grid corner. */
+const ARC_POINTS = 6;
+/** Boundary ends slide up to END_SLIDE (m) along the boundary to stand dry for END_DRY (m) inland. */
+const END_SLIDE = 3000;
+const END_DRY = 60;
+/** Spur branch points keep END_KEEP x k (m) from the inner's ends; the spur joins its radial's offset JOIN_CLEAR (m) outside the inner motorway. */
+const END_KEEP = 1500;
+const JOIN_CLEAR = 200;
+/** The first leg of a spur is at least JOIN_MIN (m, x k, never under half) long and leaves at least 30 deg off the inner motorway. */
+const JOIN_MIN = 400;
+/** ...and at most JOIN_MAX (m, x k, never under half). */
+const JOIN_MAX = 3000;
+const BRANCH_MIN_SIN = 0.5;
+/** An inner motorway end runs beside the radial within END_RADIAL_DEG (deg) of its bearing, from END_RADIAL_CLEAR (m, x k) beyond its corner. */
+const END_RADIAL_DEG = 35;
+const END_RADIAL_CLEAR = 300;
+/** ...and never crosses the middle SIDE_BAND (fraction of the half length) of a grid side the inner motorway is not on, however far out. */
+const SIDE_BAND = 0.6;
+/** End option pairs tried for the inner motorway. */
+const INNER_TRIES = 10;
+/** Route attempts per spur; minimum spur length (m, x k). */
+const SPUR_TRIES = 6;
+const SPUR_MIN = 1000;
+/** A spur's length is at most this times the straight line from its branch to its boundary end. */
+const SPUR_SINUOSITY = 1.3;
+/** Simplification tolerance of routed polylines (m). */
+const SIMPLIFY_TOL = 1;
 
 interface Crossing { s: number; pt: Vec2; eid: number; main: boolean; ok: boolean }
 
@@ -102,7 +176,7 @@ export function chooseInterchanges(cands: { s: number; fixed: boolean }[]): numb
   for (let i = 0; i < n; i++) {
     if (!fixedBefore(i)) best[i] = 1;
     for (let j = i - 1; j >= 0; j--) {
-      if (best[j] > -Infinity && cands[i].s - cands[j].s >= IC_MIN) {
+      if (best[j] > -Infinity && cands[i].s - cands[j].s >= IC_MIN + IC_EPS) {
         const v = best[j] + gain(cands[i].s - cands[j].s);
         if (v > best[i]) { best[i] = v; prev[i] = j; }
       }
@@ -150,16 +224,16 @@ function crossesNothing(g: RoadGraph, a: Vec2, b: Vec2): boolean {
 
 /**
  * Connector (class main) from motorway point p to the nearest point of a non-bridge main edge within
- * CONN_MAX: dry, crossing no other road, leaving the motorway within 30 deg of square. Returns the far end.
+ * `reach` (default CONN_MAX): dry, crossing no other road, leaving the motorway within 30 deg of square. Returns the far end.
  */
-function connectorTo(g: RoadGraph, p: Vec2, dir: Vec2, isWater: (x: number, y: number) => boolean): Vec2 | null {
+function connectorTo(g: RoadGraph, p: Vec2, dir: Vec2, isWater: (x: number, y: number) => boolean, reach = CONN_MAX): Vec2 | null {
   let best: { q: Vec2; d: number } | null = null;
-  const box = { minX: p.x - CONN_MAX, minY: p.y - CONN_MAX, maxX: p.x + CONN_MAX, maxY: p.y + CONN_MAX };
+  const box = { minX: p.x - reach, minY: p.y - reach, maxX: p.x + reach, maxY: p.y + reach };
   for (const eid of g.edgesIn(box)) {
     const e = g.edges[eid];
     if (e.cls !== 'main' || e.bridge) continue;
     const pr = projectToPolyline(e.pts, p);
-    if (pr.dist > CONN_MAX || pr.dist < 100 || (best && pr.dist >= best.d)) continue;
+    if (pr.dist > reach || pr.dist < 100 || (best && pr.dist >= best.d)) continue;
     const q = pointAtChainage(e.pts, pr.s).pt;
     const l = dist(p, q);
     if (Math.abs((q.x - p.x) * dir.y - (q.y - p.y) * dir.x) / l < IC_MIN_SIN) continue;
@@ -173,14 +247,16 @@ function connectorTo(g: RoadGraph, p: Vec2, dir: Vec2, isWater: (x: number, y: n
 
 /**
  * Close every gap over IC_MAX along a motorway (already in the graph, traced as pts) with connector
- * interchanges. ics: interchange chainages (ascending); the ends are interchanges if startIc/endIc,
+ * interchanges; returns the new interchange chainages and whether every gap is now closed. With `dry`, only
+ * finds where they would go (the motorway need not be in the graph yet). ics: interchange chainages (ascending); the ends are interchanges if startIc/endIc,
  * else city-boundary ends (no minimum spacing there). New interchanges keep IC_MIN from the others
  * and BRANCH_CLEAR from any crossing.
  */
 function addConnectors(
-  g: RoadGraph, pts: Vec2[], ics: number[], cr: Crossing[], isWater: (x: number, y: number) => boolean,
-): number {
-  let added = 0;
+  g: RoadGraph, pts: Vec2[], ics: number[], cr: Crossing[], isWater: (x: number, y: number) => boolean, dry = false,
+): { added: number[]; closed: boolean } {
+  const added: number[] = [];
+  let closed = true;
   const L = polylineLength(pts);
   const marks = [{ s: 0, ic: ics.length > 0 && ics[0] < 1 }];
   for (const s of ics) if (s >= 1) marks.push({ s, ic: true });
@@ -189,28 +265,29 @@ function addConnectors(
     let a = marks[i - 1];
     const b = marks[i];
     while (b.s - a.s > IC_MAX) {
-      const lo = a.s + (a.ic ? IC_MIN : 0), hi = Math.min(a.s + IC_MAX, b.s - (b.ic ? IC_MIN : 0));
+      const lo = a.s + (a.ic ? IC_MIN + IC_EPS : 0), hi = Math.min(a.s + IC_MAX - IC_EPS, b.s - (b.ic ? IC_MIN + IC_EPS : 0));
       const n = Math.ceil((b.s - a.s) / IC_HI);
       const want = Math.min(hi, Math.max(lo, a.s + (b.s - a.s) / n));
       let placed = -1;
-      for (let o = 0; o <= hi - lo && placed < 0; o += CONN_STEP) {
+      // a connector within CONN_MAX if any; else, rather than leave the gap, one within CONN_FAR
+      for (let pass = 0; pass < 2 && placed < 0; pass++) for (let o = 0; o <= hi - lo && placed < 0; o += CONN_STEP) {
         for (const sg of o === 0 ? [1] : [1, -1]) {
           const sc = want + sg * o;
           if (sc < lo || sc > hi || cr.some((c) => Math.abs(c.s - sc) < BRANCH_CLEAR)) continue;
           const { pt, dir } = pointAtChainage(pts, sc);
-          const q = connectorTo(g, pt, dir, isWater);
+          const q = connectorTo(g, pt, dir, isWater, pass ? CONN_FAR : CONN_MAX);
           if (!q) continue;
-          if (!g.addPolyline([pt, q], 'main', MAIN_WIDTH, { snap: BRANCH_SNAP }).length) continue;
+          if (!dry && !g.addPolyline([pt, q], 'main', MAIN_WIDTH, { snap: BRANCH_SNAP }).length) continue;
           placed = sc;
-          added++;
+          added.push(sc);
           break;
         }
       }
-      if (placed < 0) break;
+      if (placed < 0) { closed = false; break; }
       a = { s: placed, ic: true };
     }
   }
-  return added;
+  return { added, closed };
 }
 
 /**
@@ -221,14 +298,15 @@ function addConnectors(
  */
 function forceConnector(
   g: RoadGraph, pts: Vec2[], fixed: number[], cr: Crossing[], isWater: (x: number, y: number) => boolean,
+  gaps = [IC_MIN, BRANCH_CLEAR, 0],
 ): boolean {
   const L = polylineLength(pts);
-  for (const gap of [IC_MIN, BRANCH_CLEAR, 0]) {
+  for (const gap of gaps) {
     for (let o = 0; o <= L / 2; o += CONN_STEP) {
       for (const sg of o === 0 ? [1] : [1, -1]) {
         const sc = L / 2 + sg * o;
         if (sc < BRANCH_CLEAR || sc > L - BRANCH_CLEAR) continue;
-        if (cr.some((c) => Math.abs(c.s - sc) < BRANCH_CLEAR) || fixed.some((f) => Math.abs(f - sc) < gap)) continue;
+        if (cr.some((c) => Math.abs(c.s - sc) < BRANCH_CLEAR) || fixed.some((f) => Math.abs(f - sc) < gap + IC_EPS)) continue;
         const { pt, dir } = pointAtChainage(pts, sc);
         const q = connectorTo(g, pt, dir, isWater);
         if (q && g.addPolyline([pt, q], 'main', MAIN_WIDTH, { snap: BRANCH_SNAP }).length) return true;
@@ -268,233 +346,516 @@ function mainChainInward(g: RoadGraph, end: number, c: Vec2): Vec2[] {
   return out;
 }
 
-/** Concatenate traced legs, dropping the duplicated joint points. */
-function join(legs: Vec2[][]): Vec2[] {
-  const out: Vec2[] = [];
-  for (const leg of legs) for (const p of leg) if (!out.length || dist(out[out.length - 1], p) > 1) out.push(p);
-  return out;
-}
 
-/** Chainage near want (stepping outwards by 50 m within [lo, hi]) with no crossing within BRANCH_CLEAR. */
-function clearChainage(want: number, lo: number, hi: number, cr: Crossing[]): number {
-  for (let o = 0; o <= hi - lo; o += 50) {
-    for (const s of o === 0 ? [want] : [want + o, want - o]) {
-      if (s < lo || s > hi) continue;
-      if (!cr.some((c) => Math.abs(c.s - s) < BRANCH_CLEAR)) return s;
+/** True when two non-adjacent segments of the polyline intersect. */
+export function selfCrosses(pts: Vec2[]): boolean {
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i];
+    const minX = Math.min(a.x, b.x), maxX = Math.max(a.x, b.x), minY = Math.min(a.y, b.y), maxY = Math.max(a.y, b.y);
+    for (let j = i + 2; j < pts.length; j++) {
+      const c = pts[j - 1], d = pts[j];
+      if (Math.max(c.x, d.x) < minX || Math.min(c.x, d.x) > maxX || Math.max(c.y, d.y) < minY || Math.min(c.y, d.y) > maxY) continue;
+      const r = segIntersect(a, b, c, d);
+      if (r && dist(r.pt, b) > 1e-6 && dist(r.pt, c) > 1e-6) return true;
     }
   }
-  return want;
+  return false;
+}
+
+/** A MASK_CELL raster of cells within some distance of stamped polylines. */
+class Raster {
+  private readonly n: number;
+  private readonly cells: Uint8Array;
+  constructor(size: number) {
+    this.n = Math.ceil(size / MASK_CELL);
+    this.cells = new Uint8Array(this.n * this.n);
+  }
+
+  stamp(pts: Vec2[], r: number): void {
+    const nm = this.n, rc = Math.ceil(r / MASK_CELL), r2 = r * r;
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1], b = pts[i];
+      const n = Math.max(1, Math.ceil(dist(a, b) / (MASK_CELL / 2)));
+      for (let s = 0; s <= n; s++) {
+        const x = a.x + ((b.x - a.x) * s) / n, y = a.y + ((b.y - a.y) * s) / n;
+        const ci = Math.floor(x / MASK_CELL), cj = Math.floor(y / MASK_CELL);
+        for (let j = Math.max(0, cj - rc); j <= Math.min(nm - 1, cj + rc); j++) {
+          for (let ii = Math.max(0, ci - rc); ii <= Math.min(nm - 1, ci + rc); ii++) {
+            const dx = (ii + 0.5) * MASK_CELL - x, dy = (j + 0.5) * MASK_CELL - y;
+            if (dx * dx + dy * dy <= r2) this.cells[j * nm + ii] = 1;
+          }
+        }
+      }
+    }
+  }
+
+  at(x: number, y: number): boolean {
+    const i = Math.floor(x / MASK_CELL), j = Math.floor(y / MASK_CELL);
+    return i >= 0 && j >= 0 && i < this.n && j < this.n && this.cells[j * this.n + i] === 1;
+  }
+}
+
+/** Smallest angle (radians) between two bearings. */
+function bearingGap(a: number, b: number): number {
+  let d = Math.abs(a - b) % (2 * PI);
+  if (d > PI) d = 2 * PI - d;
+  return d;
 }
 
 /**
  * Glasgow-style urban motorways (24 m, class 'motorway'), added grade-separated:
- * - the inner motorway comes in from the southern boundary, crosses the river west of the centre
- *   grid, runs ~600 m (scaled) off the grid's west side, rounds its north-west corner, runs along
- *   the north side and on east to the boundary; legs are traced with the radial steering helper
- *   (traceRadial), so the river crossing goes square-on;
- * - 1-2 radial motorways branch from it, south-west from its southern leg and/or north-east from
- *   its north side, out to the boundary;
+ * - the inner motorway runs about OFFSET (x k, never under half) off one side of the centre grid, or two
+ *   adjacent sides round the corner between them (SINGLE_SIDE_P), as the seed chooses; both ends carry on
+ *   to the city boundary, straight or beside a main radial near straight ahead (the pair of ends leaving most
+ *   room for spurs, and connectors, is chosen). Each end keeps to the bank its side mostly lies on; the river
+ *   may be crossed only between ends on different banks, so at most once, and costed water makes that
+ *   crossing square-on;
+ * - SPURS branch from it out to the boundary, each beside a main radial (BESIDE m off it, so connectors stay
+ *   short) whose boundary end the seed picks, SPUR_SEP apart and INNER_END_SEP from the inner motorway's ends;
+ * - all alignment is routed by routeCurved at MIN_RADIUS, avoiding the grid and (spurs) other motorways;
  * - interchanges (shared nodes) only where a motorway crosses a main road, 1.2-3.5 km apart along
  *   each motorway (branch junctions count as interchanges); every other crossing with a road is
  *   left without a node and the motorway is carried over it on a bridge piece (RoadGraph
  *   addPolyline gradeSeparated). Railways are built later: buildRail's road-over-rail spans then
  *   bridge the motorway over each railway. Water crossings are bridged here (markCrossings).
+ * A spur that cannot be routed, or whose gaps between interchanges cannot be closed, is dropped; a motorway left
+ * with no way onto the main network gets a forced connector or is removed. Each drop is noted in `dropped`.
  * Returns per motorway (inner first) its edge ids, through splits (ids are invalid after compact()).
  * `centre` is unused (the grid outline places everything); it keeps the stage signature uniform.
  */
 export function buildMotorways(
   seed: number, t: Terrain, water: Water, centre: Vec2, gridPolygon: Vec2[], roads: RoadGraph,
-): { routes: number[][] } {
+): { routes: number[][]; dropped: string[] } {
+  void centre;
   const size = t.size;
   const k = Math.min(1, size / 15000);
   const rng = makeRng(deriveSeed(seed, 'motorways'));
   const isWater = water.isWater;
   const off = OFFSET * Math.max(0.5, k);
+  const dropped: string[] = [];
   const m = 30;
-  const clamp = (p: Vec2): Vec2 => ({ x: Math.min(size - m, Math.max(m, p.x)), y: Math.min(size - m, Math.max(m, p.y)) });
+  const inMap = (p: Vec2): boolean => p.x >= m && p.y >= m && p.x <= size - m && p.y <= size - m;
 
   // Grid frame: u along the grid's first side (about east), v across it (about south).
   const [p0, p1, , p3] = gridPolygon;
   const u = norm({ x: p1.x - p0.x, y: p1.y - p0.y });
   const v = norm({ x: p3.x - p0.x, y: p3.y - p0.y });
   const hu = dist(p0, p1) / 2, hv = dist(p0, p3) / 2;
-  const gc = {
-    x: gridPolygon.reduce((s, p) => s + p.x, 0) / gridPolygon.length,
-    y: gridPolygon.reduce((s, p) => s + p.y, 0) / gridPolygon.length,
+  const gc = { x: (p0.x + gridPolygon[2].x) / 2, y: (p0.y + gridPolygon[2].y) / 2 };
+  const G = (a: number, b: number): Vec2 => ({ x: gc.x + u.x * a + v.x * b, y: gc.y + u.y * a + v.y * b });
+  const W = (d: Vec2): Vec2 => ({ x: u.x * d.x + v.x * d.y, y: u.y * d.x + v.y * d.y });
+  const nearGrid = (x: number, y: number, clear: number): boolean => {
+    const dx = x - gc.x, dy = y - gc.y;
+    return Math.abs(dx * u.x + dy * u.y) <= hu + clear && Math.abs(dx * v.x + dy * v.y) <= hv + clear;
   };
-  const G = (a: number, b: number): Vec2 => clamp({ x: gc.x + u.x * a + v.x * b, y: gc.y + u.y * a + v.y * b });
-  const dry = (p: Vec2, step: Vec2): Vec2 => {
-    let q = p;
-    for (let i = 0; i < 20 && isWater(q.x, q.y); i++) q = clamp({ x: q.x + step.x * 50, y: q.y + step.y * 50 });
-    return q;
+  const bank = (p: Vec2): number => water.side(p);
+
+  // Rasters: main roads (running along one costs extra) and motorways already planned (spurs keep off them).
+  const mainMask = new Raster(size);
+  for (const e of roads.edges) if (!roads.isRemoved(e.id) && e.cls === 'main') mainMask.stamp(e.pts, ROAD_NEAR);
+  const motorMask = new Raster(size);
+
+  /**
+   * A curved route along a guide polyline (first point to last): costed by length, grade, water, river
+   * crossings and main roads it runs along, plus a corridor cost beyond CORRIDOR (x k) off the guide; the
+   * search is steered by the guide length still to go. The river may be crossed only if the two ends lie on
+   * different banks. `free` exempts the motorway mask and the wider grid keep-out near it (a spur's start).
+   * Null if no route is found or it crosses itself.
+   */
+  const routeGuide = (rawGuide: Vec2[], o: { free?: Vec2; gridKeep: number }): Vec2[] | null => {
+    // a straightened guide: the corridor absorbs the small wiggles of the radials it follows
+    const guide = simplify(rawGuide, GUIDE_TOL * Math.max(0.5, k));
+    const a = guide[0], b = guide[guide.length - 1];
+    const bankB = bank(b), cross = bank(a) !== bankB;
+    const f2 = START_FREE * START_FREE;
+    const near = GRID_KEEP * off;
+    const band = CORRIDOR * Math.max(0.5, k);
+    const gl = polylineLength(guide);
+    const cost = (p: Vec2, q: Vec2): number => {
+      const l = dist(p, q);
+      if (l === 0) return 0;
+      const n = Math.max(1, Math.ceil(l / SAMPLE));
+      let wet = 0, road = 0;
+      for (let i = 0; i <= n; i++) {
+        const x = p.x + ((q.x - p.x) * i) / n, y = p.y + ((q.y - p.y) * i) / n;
+        if (x < 0 || y < 0 || x > size || y > size) return Infinity;
+        const fd = o.free ? (x - o.free.x) * (x - o.free.x) + (y - o.free.y) * (y - o.free.y) : Infinity;
+        if (nearGrid(x, y, fd < f2 ? near : o.gridKeep)) return Infinity;
+        if (fd >= f2 && motorMask.at(x, y)) return Infinity;
+        if (isWater(x, y)) wet++;
+        if (mainMask.at(x, y)) road++;
+      }
+      let c = 0;
+      if (bank(p) !== bank(q)) {
+        if (!cross) return Infinity;
+        c += CROSS_W;
+      }
+      const off2 = projectToPolyline(guide, { x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 }).dist - band;
+      if (off2 > 0) c += (l * CORRIDOR_W * off2) / band;
+      const grade = Math.abs(heightAt(t, q.x, q.y) - heightAt(t, p.x, p.y)) / l;
+      return c + l * (1 + GRADE_W * grade) + (l * (WET_W * wet + ROAD_W * road)) / (n + 1) + (wet > 0 && wet <= n ? BANK_W : 0);
+    };
+    const pts = routeCurved(a, b, {
+      minRadius: MIN_RADIUS, cost, maxExpand: Math.max(50000, Math.ceil(EXPAND_PER_M * gl)),
+      heuristic: (p) => {
+        const pr = projectToPolyline(guide, p);
+        return HEURISTIC_W * (gl - pr.s + pr.dist) + (cross && bank(p) !== bankB ? CROSS_W : 0);
+      },
+    });
+    if (!pts) return null;
+    const out = simplify(pts, SIMPLIFY_TOL);
+    return selfCrosses(out) ? null : out;
   };
 
-  // Inner motorway waypoints: south of the river west of the grid, up the west side, round the
-  // north-west corner (quarter arc of radius off about the grid corner), along the north side.
-  const wX = G(-hu - off, 0).x;
-  // south bank at x = wX: walk south from the grid's latitude until past the river, then off beyond it
-  const southBank = (): Vec2 => {
-    let y = clamp({ x: wX, y: gc.y }).y;
-    for (let i = 0; i < 400 && (water.side({ x: wX, y }) !== -1 || isWater(wX, y)); i++) y = clamp({ x: wX, y: y + 50 }).y;
-    return clamp({ x: wX, y: y + off });
+  /** Boundary point for a route leaving `from` along dir: slid along that boundary until dry, clear of road nodes and on bank `want` (0 = any). */
+  const boundaryTarget = (from: Vec2, dir: Vec2, want: number): Vec2 => {
+    const p = rayExitSquare(from, dir, size);
+    const onV = p.x <= 0 || p.x >= size;
+    const inward = onV ? { x: p.x <= 0 ? 1 : -1, y: 0 } : { x: 0, y: p.y <= 0 ? 1 : -1 };
+    for (let o = 0; o <= END_SLIDE; o += 50) {
+      for (const sg of o === 0 ? [1] : [1, -1]) {
+        const q = onV ? { x: p.x, y: p.y + sg * o } : { x: p.x + sg * o, y: p.y };
+        if (q.x < 0 || q.y < 0 || q.x > size || q.y > size) continue;
+        let wet = false;
+        for (let d = 1; d <= END_DRY && !wet; d += 20) wet = isWater(q.x + inward.x * d, q.y + inward.y * d);
+        if (wet) continue;
+        if (want && bank({ x: q.x + inward.x, y: q.y + inward.y }) !== want) continue;
+        if (roads.nearestNode(q, END_CLEAR) < 0) return q;
+      }
+    }
+    return boundaryEnd(from, dir, size, water, roads);
   };
-  const south = dry(southBank(), v);
-  const west = dry(G(-hu - off, 0), { x: -u.x, y: -u.y });
-  const arc: Vec2[] = [];
-  for (let i = 0; i <= 4; i++) {
-    const th = (180 + 22.5 * i) * DEG;
-    arc.push(G(-hu + off * dcos(th), -hv + off * dsin(th)));
-  }
-  const northEnd = G(hu, -hv - off);
 
-  // Legs out to the boundary run BESIDE m off the main radial whose boundary end is nearest their
-  // bearing (each main radial used once), so connectors to it stay short.
-  const mainEnds: number[] = [];
+  const brg = (p: Vec2): number => datan2(p.y - gc.y, p.x - gc.x);
+  // Main radials' boundary ends; each is used by at most one motorway end or spur.
+  const radialEnds: number[] = [];
   for (const nd of roads.nodes) {
     if (roads.isNodeRemoved(nd.id) || Math.min(nd.x, nd.y, size - nd.x, size - nd.y) > 5) continue;
-    if (roads.edgesAt(nd.id).some((id) => roads.edges[id].cls === 'main')) mainEnds.push(nd.id);
+    if (roads.edgesAt(nd.id).some((id) => roads.edges[id].cls === 'main')) radialEnds.push(nd.id);
   }
-  const used = new Set<number>();
-  /** Offset line (boundary inwards) beside the main radial nearest bearing dir, on ref's side (else dir's). */
-  const besideLine = (dir: Vec2, ref: Vec2 | null): Vec2[] | null => {
-    const want = datan2(dir.y, dir.x);
-    const north = (q: Vec2): boolean => water.side(q) === 1;
-    const order: { id: number; d: number }[] = [];
-    for (const id of mainEnds) {
-      if (used.has(id)) continue;
-      const nd = roads.nodes[id];
-      let d = Math.abs(datan2(nd.y - gc.y, nd.x - gc.x) - want);
-      if (d > 3.141592653589793) d = 2 * 3.141592653589793 - d;
-      if (d < BESIDE_MAX_DEG * DEG) order.push({ id, d });
-    }
-    order.sort((p, q) => p.d - q.d || p.id - q.id);
-    let end = -1, chain: Vec2[] = [];
-    for (const c of order) {
-      const ch = mainChainInward(roads, c.id, gc);
-      if (ch.length < 2) continue;
-      // with a reference point, the radial's stretch outside it must stay on its bank of the river
-      if (ref) {
-        const rr = dist(ref, gc);
-        if (ch.some((q) => dist(q, gc) > rr && north(q) !== north(ref))) continue;
-      }
-      end = c.id;
-      chain = ch;
-      break;
-    }
-    if (end < 0) return null;
+  const usedEnds: number[] = [];
+  /** Offset line (boundary inwards) BESIDE m off the main radial ending at node `end`, on the side nearer `ref`. */
+  const besideLine = (end: number, ref: Vec2[]): Vec2[] | null => {
+    const chain = mainChainInward(roads, end, gc);
+    if (chain.length < 2) return null;
     const Lc = polylineLength(chain);
     const line = (side: number): Vec2[] => {
       const o: Vec2[] = [];
       for (let sc = 0; sc <= Lc; sc += BESIDE_STEP / 2) {
         const { pt, dir: d } = pointAtChainage(chain, sc);
-        o.push(clamp({ x: pt.x - d.y * side * BESIDE, y: pt.y + d.x * side * BESIDE }));
+        o.push({ x: pt.x - d.y * side * BESIDE, y: pt.y + d.x * side * BESIDE });
       }
       return o;
     };
-    let side: number;
-    if (ref) {
-      const near = (o: Vec2[]): number => Math.min(...o.map((q) => dist(q, ref)));
-      side = near(line(1)) <= near(line(-1)) ? 1 : -1;
-    } else {
-      const o0 = pointAtChainage(chain, 0);
-      side = (dir.x * -o0.dir.y + dir.y * o0.dir.x) >= 0 ? 1 : -1;
-    }
-    used.add(end);
-    return line(side);
+    const near = (o: Vec2[]): number => Math.min(...o.map((q) => ref.length > 1 ? projectToPolyline(ref, q).dist : dist(ref[0], q)));
+    const a = line(1), b = line(-1);
+    return near(a) <= near(b) ? a : b;
   };
-  /** Waypoints outward along an offset line from ref (only points well outside ref's radius), then the boundary. */
-  const outward = (o: Vec2[], ref: Vec2, from: number): Vec2[] => {
-    const rr = dist(ref, gc) + 200;
-    const way: Vec2[] = [];
-    for (let so = from - BESIDE_STEP; so > 0; so -= BESIDE_STEP) {
-      const q = pointAtChainage(o, so).pt;
-      // never back across the river: the inner motorway crosses it once, west of the grid
-      if (dist(q, gc) > rr && water.side(q) === water.side(ref)) way.push(q);
-    }
-    const last = way.length ? way[way.length - 1] : ref;
-    way.push(boundaryEnd(last, norm({ x: o[0].x - last.x, y: o[0].y - last.y }), size, water, roads));
-    return way;
-  };
-  const legOut = (ref: Vec2, dir: Vec2): Vec2[] => {
-    const o = besideLine(dir, ref);
-    const way = o ? outward(o, ref, projectToPolyline(o, ref).s) : [boundaryEnd(ref, dir, size, water, roads)];
-    const lg: Vec2[][] = [];
-    let from = ref;
-    for (const w of way) { lg.push(traceRadial(t, water, from, w)); from = w; }
-    return join(lg);
-  };
-  const legs: Vec2[][] = [legOut(south, v).reverse(), traceRadial(t, water, south, west)];
-  let at = west;
-  for (const w of [...arc, northEnd]) { legs.push(traceRadial(t, water, at, w)); at = w; }
-  legs.push(legOut(northEnd, u));
-  const inner = simplify(join(legs), 1);
-  const innerCum = cumulative(inner);
-  const innerL = innerCum[innerCum.length - 1];
 
-  // Radials: south-west from the southern leg and/or north-east from the north side, branching
-  // where their offset line meets the inner motorway.
-  const r = rng.next();
-  const wantSW = r < 0.7, wantNE = r < 0.4 || r >= 0.7;
-  const crIn = crossings(roads, inner, isWater);
-  const sSouth = projectToPolyline(inner, south).s;
-  const sNorth0 = projectToPolyline(inner, arc[arc.length - 1]).s;
-  const sNorth1 = projectToPolyline(inner, northEnd).s;
-  const planBeside = (dir: Vec2, sLo: number, sHi: number): { s: number; way: Vec2[] } | null => {
-    const o = besideLine(dir, null);
-    if (!o) return null;
-    const oc = cumulative(o);
-    let hit: { so: number; si: number } | null = null;
-    for (let i = 1; i < o.length && !hit; i++) {
-      for (let j = 1; j < inner.length; j++) {
-        const x = segIntersect(o[i - 1], o[i], inner[j - 1], inner[j]);
-        if (x) { hit = { so: oc[i - 1] + x.t * (oc[i] - oc[i - 1]), si: innerCum[j - 1] + x.u * (innerCum[j] - innerCum[j - 1]) }; break; }
+  // ---- inner motorway ----
+  // Sides 0..3 = north, east, south, west, travelled clockwise: frame normal of each (its travel direction is the next one's).
+  const NRM = [{ x: 0, y: -1 }, { x: 1, y: 0 }, { x: 0, y: 1 }, { x: -1, y: 0 }];
+  const single = rng.next() < SINGLE_SIDE_P;
+  const s0 = rng.int(0, 3);
+  const sides = single ? [s0] : [s0, (s0 + 1) % 4];
+  // Guide: off from each chosen side, round the corner between two (an arc of radius off), on straight to the boundary.
+  const mid: Vec2[] = [];
+  sides.forEach((si, idx) => {
+    const nr = NRM[si], dr = NRM[(si + 1) % 4];
+    const hn = si % 2 === 0 ? hv : hu, hd = si % 2 === 0 ? hu : hv;
+    mid.push(G(nr.x * (hn + off) - dr.x * hd, nr.y * (hn + off) - dr.y * hd));
+    mid.push(G(nr.x * (hn + off) + dr.x * hd, nr.y * (hn + off) + dr.y * hd));
+    if (idx === 0 && sides.length === 2) {
+      const c = { x: nr.x * hn + dr.x * hd, y: nr.y * hn + dr.y * hd };
+      for (let i = 1; i < ARC_POINTS; i++) {
+        const th = ((PI / 2) * i) / ARC_POINTS;
+        const ct = dcos(th), st = dsin(th);
+        mid.push(G(c.x + off * (nr.x * ct + dr.x * st), c.y + off * (nr.y * ct + dr.y * st)));
       }
     }
-    // a meeting point just outside the allowed stretch moves to its end (up to 1 km)
-    if (!hit || hit.si < sLo - 1000 || hit.si > sHi + 1000) return null;
-    const si = Math.min(sHi, Math.max(sLo, hit.si));
-    const sb = clearChainage(si, Math.max(sLo, si - 400), Math.min(sHi, si + 400), crIn);
-    return { s: sb, way: outward(o, pointAtChainage(inner, sb).pt, hit.so) };
+  });
+  const dFirst = NRM[(sides[0] + 1) % 4], dLast = NRM[(sides[sides.length - 1] + 1) % 4];
+  /** The bank most of a side's offset line is on (dry samples), so its end stays on it. */
+  const sideBank = (from: Vec2, to: Vec2): number => {
+    let n = 0, wetN = 0;
+    for (let i = 0; i <= 20; i++) {
+      const q = { x: from.x + ((to.x - from.x) * i) / 20, y: from.y + ((to.y - from.y) * i) / 20 };
+      if (isWater(q.x, q.y)) wetN += bank(q);
+      else n += bank(q);
+    }
+    return (n !== 0 ? n : wetN) >= 0 ? 1 : -1;
   };
-  const branches: { s: number; dir: Vec2; way: Vec2[] | null }[] = [];
-  if (wantSW && sSouth > 400) {
-    const dir = norm({ x: v.x - u.x, y: v.y - u.y });
-    const pl = planBeside(dir, 300, sSouth);
-    branches.push(pl ? { s: pl.s, dir, way: pl.way } : { s: clearChainage(sSouth * 0.6, sSouth * 0.3, sSouth * 0.85, crIn), dir, way: null });
+  /** p lies off the middle of a grid side the inner motorway is not on (at any distance). */
+  const besideOtherSide = (p: Vec2): boolean => {
+    const dx = p.x - gc.x, dy = p.y - gc.y;
+    const a = dx * u.x + dy * u.y, b = dx * v.x + dy * v.y;
+    return [0, 1, 2, 3].some((si) => {
+      if (sides.includes(si)) return false;
+      const nr = NRM[si], hn = si % 2 === 0 ? hv : hu, hd = si % 2 === 0 ? hu : hv;
+      const nd = a * nr.x + b * nr.y - hn, td = Math.abs(a * nr.y - b * nr.x);
+      return nd > 0 && td < hd * SIDE_BAND;
+    });
+  };
+  /** Ways an end leaving corner point c along dir can go: beside a radial ending within END_RADIAL_DEG of that bearing, or straight on. */
+  interface EndOpt { id: number; b: number; pref: number }
+  const endOptions = (c: Vec2, dir: Vec2, want: number): EndOpt[] => {
+    const exit = rayExitSquare(c, dir, size);
+    const bx = brg(exit), fromC = (q: Vec2): number => datan2(q.y - c.y, q.x - c.x);
+    const out: EndOpt[] = [];
+    for (const id of radialEnds) {
+      // the radial's end must lie near straight ahead as seen from the corner the end leaves
+      const g = bearingGap(fromC(roads.nodes[id]), fromC(exit));
+      // a radial on the wanted bank is preferred to one across the river
+      if (g < END_RADIAL_DEG * DEG) out.push({ id, b: brg(roads.nodes[id]), pref: g + (bank(roads.nodes[id]) !== want ? END_RADIAL_DEG * DEG : 0) });
+    }
+    out.sort((p, q) => p.pref - q.pref || p.id - q.id);
+    out.push({ id: -1, b: bx, pref: 3 * END_RADIAL_DEG * DEG });
+    return out;
+  };
+  /** Most radial ends (not in `used`) pairwise SPUR_SEP apart and INNER_END_SEP from the bearings `ends` (+ planning margin). */
+  const endSep = INNER_END_SEP * DEG, sep = SPUR_SEP * DEG, sepPlan = (SPUR_SEP + SPUR_SEP_MARGIN) * DEG;
+  const spurCands = (ends: number[], used: number[], margin: number): { id: number; b: number }[] => radialEnds
+    .filter((id) => !used.includes(id))
+    .map((id) => ({ id, b: brg(roads.nodes[id]) }))
+    .filter((c) => ends.every((e) => bearingGap(c.b, e) >= endSep + margin * DEG));
+  const maxSpurs = (cs: { b: number }[]): number => {
+    let best = 0;
+    const rec = (from: number, acc: number[]): void => {
+      best = Math.max(best, acc.length);
+      for (let i = from; i < cs.length && best < SPURS[1]; i++) {
+        if (acc.every((j) => bearingGap(cs[i].b, cs[j].b) >= sepPlan)) { acc.push(i); rec(i + 1, acc); acc.pop(); }
+      }
+    };
+    rec(0, []);
+    return best;
+  };
+  /** The guide of an end: outward along the radial's offset from END_RADIAL_CLEAR beyond c, then the boundary; or straight on. */
+  const endGuide = (c: Vec2, dir: Vec2, want: number, opt: EndOpt): Vec2[] => {
+    if (opt.id >= 0) {
+      const o = besideLine(opt.id, [c]);
+      if (o) {
+        const rc = dist(c, gc) + END_RADIAL_CLEAR * Math.max(0.5, k);
+        const way: Vec2[] = [];
+        for (let i = o.length - 1; i >= 1; i--) if (dist(o[i], gc) > rc && inMap(o[i])) way.push(o[i]);
+        // an end must not run along a grid side the inner motorway is not on
+        if (way.length && !way.some(besideOtherSide)) {
+          const last = way[way.length - 1];
+          way.push(boundaryTarget(last, norm({ x: o[0].x - last.x, y: o[0].y - last.y }), bank(roads.nodes[opt.id])));
+          return way;
+        }
+      }
+    }
+    return [boundaryTarget(c, dir, want)];
+  };
+  const bank0 = sideBank(mid[0], mid[1]), bank1 = sideBank(mid[mid.length - 2], mid[mid.length - 1]);
+  const c0 = mid[0], dir0 = W({ x: -dFirst.x, y: -dFirst.y }), c1 = mid[mid.length - 1], dir1 = W(dLast);
+  // End option pairs, best first: room for the most spurs, ends on their sides' banks, the preferred radials.
+  const endBank = (e: EndOpt, want: number): number => (e.id >= 0 ? bank(roads.nodes[e.id]) : want);
+  const pairs: { a: EndOpt; b: EndOpt; n: number; miss: number; pref: number }[] = [];
+  for (const ea of endOptions(c0, dir0, bank0)) {
+    for (const eb of endOptions(c1, dir1, bank1)) {
+      if (ea.id >= 0 && ea.id === eb.id) continue;
+      // planned end bearings shift a little once routed: plan with END_PLAN_MARGIN
+      const n = maxSpurs(spurCands([ea.b, eb.b], [ea.id, eb.id], END_PLAN_MARGIN));
+      const miss = Number(endBank(ea, bank0) !== bank0) + Number(endBank(eb, bank1) !== bank1);
+      pairs.push({ a: ea, b: eb, n, miss, pref: ea.pref + eb.pref });
+    }
   }
-  if (wantNE && sNorth1 - sNorth0 > 200) {
-    const dir = norm({ x: u.x - v.x, y: u.y - v.y });
-    const pl = planBeside(dir, sNorth0, Math.min(innerL - 400, sNorth1 + 1500));
-    const want = sNorth0 + (sNorth1 - sNorth0) * 0.75;
-    branches.push(pl ? { s: pl.s, dir, way: pl.way } : { s: clearChainage(want, sNorth0, Math.min(innerL - 400, sNorth1 + 600), crIn), dir, way: null });
+  pairs.sort((p, q) => q.n - p.n || p.miss - q.miss || p.pref - q.pref || p.a.id - q.a.id || p.b.id - q.b.id);
+  let inner: Vec2[] | null = null;
+  let firstRouted: { pts: Vec2[]; pr: typeof pairs[number] } | null = null;
+  for (const pr of pairs.slice(0, INNER_TRIES)) {
+    const pts = routeGuide([...endGuide(c0, dir0, bank0, pr.a).reverse(), ...mid, ...endGuide(c1, dir1, bank1, pr.b)], { gridKeep: GRID_KEEP * off });
+    if (!pts) { dropped.push(`inner: ends ${pr.a.id}/${pr.b.id} not routed`); continue; }
+    if (pts.some(besideOtherSide)) { dropped.push(`inner: ends ${pr.a.id}/${pr.b.id} run along another grid side`); continue; }
+    firstRouted ??= { pts, pr };
+    // an alignment with a gap between interchanges that no connector would close is passed over while others remain
+    const cr = crossings(roads, pts, isWater);
+    const ics = cr.filter((c) => c.ok).map((c) => ({ s: c.s, fixed: false }));
+    if (!addConnectors(roads, pts, chooseInterchanges(ics).map((i) => ics[i].s), cr, isWater, true).closed) {
+      dropped.push(`inner: ends ${pr.a.id}/${pr.b.id} leave an interchange gap`);
+      continue;
+    }
+    inner = pts;
+    for (const e of [pr.a, pr.b]) if (e.id >= 0) usedEnds.push(e.id);
+    break;
+  }
+  if (!inner && firstRouted) {
+    inner = firstRouted.pts;
+    for (const e of [firstRouted.pr.a, firstRouted.pr.b]) if (e.id >= 0) usedEnds.push(e.id);
+  }
+  if (!inner) {
+    dropped.push('inner: no route');
+    return { routes: [], dropped };
+  }
+  motorMask.stamp(inner, MOTOR_CLEAR);
+  const innerCum = cumulative(inner);
+  const innerL = innerCum[innerCum.length - 1];
+  const crIn = crossings(roads, inner, isWater);
+
+  // ---- spurs ----
+  // Main radials' boundary ends, with their bearings from the grid centre; candidates keep SPUR_SEP (+ margin)
+  // from the inner motorway's ends.
+  const innerEnds = [brg(inner[0]), brg(inner[inner.length - 1])];
+  const cands = spurCands(innerEnds, usedEnds, SPUR_SEP_MARGIN);
+  // The seed picks one set of SPURS[0..1] candidates pairwise sepPlan apart (fewer when none fits).
+  const want = rng.int(SPURS[0], SPURS[1]);
+  let chosen: number[] = [];
+  for (let n = Math.min(want, cands.length); n >= 1 && !chosen.length; n--) {
+    const sets: number[][] = [];
+    const pick = (from: number, acc: number[]): void => {
+      if (acc.length === n) { sets.push(acc.slice()); return; }
+      for (let i = from; i < cands.length; i++) {
+        if (acc.every((j) => bearingGap(cands[i].b, cands[j].b) >= sepPlan)) { acc.push(i); pick(i + 1, acc); acc.pop(); }
+      }
+    };
+    pick(0, []);
+    if (sets.length) chosen = sets[Math.floor(rng.next() * sets.length)];
+  }
+  // the other candidates (in node order) are backups for a spur that cannot be built
+  const backups = cands.map((_, i) => i).filter((i) => !chosen.includes(i));
+
+  interface SpurPlan { s: number; pts: Vec2[]; end: number }
+  const branchAt: number[] = [];
+  const spurEnds: number[] = [];
+  /** Plan a spur beside the radial ending at `end`: branch chainage on the inner, routed points. */
+  const planSpur = (end: number): SpurPlan | null => {
+    const o = besideLine(end, inner!);
+    if (!o) return null;
+    const oc = cumulative(o);
+    const Lo = oc[oc.length - 1];
+    // the stretch of the line outside its last crossing of the inner motorway (seen from the boundary)
+    let sCut = Lo;
+    for (let i = 1; i < o.length && sCut === Lo; i++) {
+      for (let j = 1; j < inner!.length; j++) {
+        const x = segIntersect(o[i - 1], o[i], inner![j - 1], inner![j]);
+        if (x) { sCut = oc[i - 1] + x.t * (oc[i] - oc[i - 1]); break; }
+      }
+    }
+    const qs: { q: Vec2; so: number }[] = [];
+    for (let so = 0; so <= sCut - JOIN_CLEAR; so += 200) {
+      const q = pointAtChainage(o, so).pt;
+      if (!inMap(q) || isWater(q.x, q.y) || nearGrid(q.x, q.y, SPUR_GRID_KEEP * off) || motorMask.at(q.x, q.y)) continue;
+      qs.push({ q, so });
+    }
+    const keep = Math.max(END_KEEP * k, BRANCH_CLEAR);
+    const pairs: { s: number; qi: number; score: number }[] = [];
+    for (let s = keep; s <= innerL - keep; s += 100) {
+      if (crIn.some((c) => Math.abs(c.s - s) < BRANCH_CLEAR) || branchAt.some((b) => Math.abs(b - s) < IC_MIN + IC_EPS)) continue;
+      const { pt, dir } = pointAtChainage(inner!, s);
+      qs.forEach((c, qi) => {
+        const l = dist(pt, c.q);
+        if (l < JOIN_MIN * Math.max(0.5, k) || l > JOIN_MAX * Math.max(0.5, k)) return;
+        const sin = Math.abs(((c.q.x - pt.x) * dir.y - (c.q.y - pt.y) * dir.x) / l);
+        if (sin < BRANCH_MIN_SIN) return;
+        pairs.push({ s, qi, score: l + c.so });
+      });
+    }
+    pairs.sort((a, b) => a.score - b.score || a.s - b.s || a.qi - b.qi);
+    let tries = 0;
+    for (const pr of pairs) {
+      if (tries >= SPUR_TRIES) break;
+      const start = pointAtChainage(inner!, pr.s).pt;
+      const q = qs[pr.qi];
+      // the join leg must stay clear of the grid and other motorways (beyond the branch)
+      let ok = true;
+      const l = dist(start, q.q);
+      for (let d = START_FREE; d <= l && ok; d += SAMPLE) {
+        const x = start.x + ((q.q.x - start.x) * d) / l, y = start.y + ((q.q.y - start.y) * d) / l;
+        if (motorMask.at(x, y) || nearGrid(x, y, SPUR_GRID_KEEP * off)) ok = false;
+      }
+      if (!ok) continue;
+      tries++;
+      const guide = [start, q.q];
+      for (let so = q.so - BESIDE_STEP; so > BESIDE_STEP / 2; so -= BESIDE_STEP) guide.push(pointAtChainage(o, so).pt);
+      const last = guide[guide.length - 1];
+      const outward = dist(o[0], last) > 1 ? { x: o[0].x - last.x, y: o[0].y - last.y } : { x: last.x - gc.x, y: last.y - gc.y };
+      guide.push(boundaryTarget(last, norm(outward), 0));
+      const pts = routeGuide(guide, { free: start, gridKeep: SPUR_GRID_KEEP * off });
+      if (!pts) continue;
+      const len = polylineLength(pts);
+      if (len < SPUR_MIN * k || len > SPUR_SINUOSITY * dist(pts[0], pts[pts.length - 1])) continue;
+      const eb = brg(pts[pts.length - 1]);
+      if (innerEnds.some((e) => bearingGap(eb, e) < endSep) || spurEnds.some((e) => bearingGap(eb, e) < sep)) continue;
+      return { s: pr.s, pts, end };
+    }
+    return null;
+  };
+
+  const spurs: SpurPlan[] = [];
+  const queue = chosen.slice();
+  const target = chosen.length;
+  let bi = 0;
+  while (spurs.length < target && (queue.length || bi < backups.length)) {
+    const ci = queue.length ? queue.shift()! : backups[bi++];
+    const c = cands[ci];
+    if (spurEnds.some((e) => bearingGap(c.b, e) < sepPlan)) continue;
+    const sp = planSpur(c.id);
+    if (!sp) { dropped.push(`spur at ${(c.b / DEG).toFixed(0)} deg: no route`); continue; }
+    spurs.push(sp);
+    branchAt.push(sp.s);
+    spurEnds.push(brg(sp.pts[sp.pts.length - 1]));
+    motorMask.stamp(sp.pts, MOTOR_CLEAR);
   }
 
   // Inner interchanges: main-road crossings plus the (fixed) branch points.
-  const cands = crIn.filter((c) => c.ok).map((c) => ({ s: c.s, fixed: false, pt: c.pt }))
-    .concat(branches.map((b) => ({ s: b.s, fixed: true, pt: pointAtChainage(inner, b.s).pt })))
+  const icCands = crIn.filter((c) => c.ok).map((c) => ({ s: c.s, fixed: false, pt: c.pt }))
+    .concat(spurs.map((b) => ({ s: b.s, fixed: true, pt: pointAtChainage(inner!, b.s).pt })))
     .sort((a, b) => a.s - b.s || Number(a.fixed) - Number(b.fixed) || a.pt.x - b.pt.x || a.pt.y - b.pt.y);
-  const picked = chooseInterchanges(cands).map((i) => cands[i]);
-  const chosen = picked.filter((c) => !c.fixed).map((c) => c.pt);
+  const picked = chooseInterchanges(icCands).map((i) => icCands[i]);
   const routes: number[][] = [];
-  routes.push(roads.addPolyline(inner, 'motorway', MOTORWAY_WIDTH, { snap: CLUSTER_SNAP, gradeSeparated: { junctions: chosen } }));
-  const conns = addConnectors(roads, inner, picked.map((c) => c.s), crIn, isWater);
-  if (chosen.length === 0 && conns === 0) forceConnector(roads, inner, picked.map((c) => c.s), crIn, isWater);
+  routes.push(roads.addPolyline(inner, 'motorway', MOTORWAY_WIDTH, { snap: CLUSTER_SNAP, gradeSeparated: { junctions: picked.filter((c) => !c.fixed).map((c) => c.pt) } }));
+  let innerIcs = picked.map((c) => c.s);
+  innerIcs = innerIcs.concat(addConnectors(roads, inner, innerIcs, crIn, isWater).added).sort((a, b) => a - b);
 
-  for (const b of branches) {
-    const start = pointAtChainage(inner, b.s).pt;
-    const way = b.way ?? [boundaryEnd(start, b.dir, size, water, roads)];
-    const rlegs: Vec2[][] = [];
-    let from = start;
-    for (const w of way) { rlegs.push(traceRadial(t, water, from, w)); from = w; }
-    const pts = simplify(join(rlegs), 1);
+  let lost = false;
+  const placedSpurs: { pts: Vec2[]; ics: number[]; cr: Crossing[] }[] = [];
+  for (const sp of spurs) {
+    const pts = sp.pts;
+    const start = pts[0];
     const cr = crossings(roads, pts, isWater).filter((c) => c.s > BRANCH_CLEAR);
     const rc = [{ s: 0, fixed: true, pt: start }].concat(cr.filter((c) => c.ok).map((c) => ({ s: c.s, fixed: false, pt: c.pt })));
     const rp = chooseInterchanges(rc).map((i) => rc[i]);
-    const ch = rp.filter((c) => !c.fixed).map((c) => c.pt);
-    routes.push(roads.addPolyline(pts, 'motorway', MOTORWAY_WIDTH, { snap: BRANCH_SNAP, gradeSeparated: { junctions: ch } }));
-    addConnectors(roads, pts, rp.map((c) => c.s), crossings(roads, pts, isWater).filter((c) => c.s > BRANCH_CLEAR && roads.edges[c.eid].cls !== 'motorway'), isWater);
+    const ids = roads.addPolyline(pts, 'motorway', MOTORWAY_WIDTH, { snap: BRANCH_SNAP, gradeSeparated: { junctions: rp.filter((c) => !c.fixed).map((c) => c.pt) } });
+    const conn = addConnectors(roads, pts, rp.map((c) => c.s), crossings(roads, pts, isWater).filter((c) => c.s > BRANCH_CLEAR && roads.edges[c.eid].cls !== 'motorway'), isWater);
+    if (!conn.closed) {
+      // a gap over IC_MAX that no connector closes: drop the spur
+      roads.removeEdges(roads.lineage(ids));
+      innerIcs = innerIcs.filter((s) => s !== sp.s);
+      dropped.push(`spur at ${(brg(pts[pts.length - 1]) / DEG).toFixed(0)} deg: interchange gap not closed`);
+      lost = true;
+      continue;
+    }
+    routes.push(ids);
+    placedSpurs.push({ pts, ics: rp.map((c) => c.s).concat(conn.added).sort((a, b) => a - b), cr });
+  }
+  if (lost) innerIcs = innerIcs.concat(addConnectors(roads, inner, innerIcs, crIn, isWater).added).sort((a, b) => a - b);
+
+  // Every motorway must reach the main network: the inner through an interchange of its own or a spur's.
+  const reach = (): boolean => {
+    const c = roads.nearestNode(gc, size);
+    const comp = c >= 0 ? roads.componentOf(c) : new Set<number>();
+    return routes.every((r) => roads.lineage(r).every((id) => roads.isRemoved(id) || (comp.has(roads.edges[id].a) && comp.has(roads.edges[id].b))));
+  };
+  if (!reach()) {
+    // one forced connector on any motorway, keeping the interchange spacing if anywhere possible
+    const all = [{ pts: inner, ics: innerIcs, cr: crIn }, ...placedSpurs];
+    let done = false;
+    for (const gap of [IC_MIN, BRANCH_CLEAR, 0]) {
+      for (const r of all) if (!done && forceConnector(roads, r.pts, r.ics, r.cr, isWater, [gap])) done = true;
+      if (done) break;
+    }
+    if (!done || !reach()) {
+      dropped.push('motorways: no connector onto the main network; removed');
+      for (const r of routes) roads.removeEdges(roads.lineage(r));
+      return { routes: [], dropped };
+    }
   }
 
-  roads.markCrossings(waterBarrier(isWater), (e) => e.cls === 'motorway');
-  return { routes: routes.map((ids) => roads.lineage(ids)) };
+  // bridged wherever within WATER_BUFFER of water: a later split may bend an edge by up to ~1.2 m (RoadGraph CLUSTER)
+  const B = WATER_BUFFER;
+  const nearWater = (x: number, y: number): boolean =>
+    isWater(x, y) || isWater(x + B, y) || isWater(x - B, y) || isWater(x, y + B) || isWater(x, y - B);
+  roads.markCrossings(waterBarrier(nearWater), (e) => e.cls === 'motorway');
+  return { routes: routes.map((ids) => roads.lineage(ids)), dropped };
 }
