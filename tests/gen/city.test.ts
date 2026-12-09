@@ -34,6 +34,14 @@ describe('generateCity', () => {
     const e = c.roads.edges.find((x) => x.pts.length > 2)!;
     mutate('edge point', () => { e.pts[1].y += 0.01; }, () => { e.pts[1].y -= 0.01; });
     mutate('transfer', () => { c.transfers[0].roadNode += 1; }, () => { c.transfers[0].roadNode -= 1; });
+    const wb = c.water.find((b) => b.kind === 'river')!;
+    mutate('water centreline', () => { wb.centreline[1].x += 0.01; }, () => { wb.centreline[1].x -= 0.01; });
+    mutate('water width', () => { wb.width[0] += 0.01; }, () => { wb.width[0] -= 0.01; });
+    mutate('water point count', () => { wb.centreline.push({ x: 0, y: 0 }); }, () => { wb.centreline.pop(); });
+    const name = wb.name;
+    mutate('water name', () => { wb.name = `${name ?? ''}x`; }, () => { wb.name = name; });
+    mutate('water kind', () => { wb.kind = 'canal'; }, () => { wb.kind = 'river'; });
+    mutate('water id', () => { wb.id += 'x'; }, () => { wb.id = wb.id.slice(0, -1); });
   });
 
   it('reports stages in order and ends with done, 1', () => {

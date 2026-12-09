@@ -36,9 +36,9 @@ export function hashNumbers(a: ArrayLike<number>, h: number = FNV_OFFSET): numbe
 }
 
 /**
- * Canonical digest of a city: nodes, edges, plots (id, footprint, type, address, units),
- * districts, streets, transfers, in id order. stats.genMs is excluded. Coordinates are quantised
- * to 1e-3 by hashNumbers.
+ * Canonical digest of a city: roads, rail, water bodies (id, kind, name, centreline, width), water graph,
+ * districts, streets, plots (id, footprint, type, address, units), open spaces, shopping, transfers, in id
+ * order. stats.genMs is excluded. Coordinates are quantised to 1e-3 by hashNumbers.
  */
 export function hashCity(c: City): number {
   let h = FNV_OFFSET;
@@ -64,6 +64,12 @@ export function hashCity(c: City): number {
   }
   nums([c.rail.lines.length]);
   for (const l of c.rail.lines) { str(l.id); str(l.kind); nums([l.nodeIds.length]); nums(l.nodeIds); }
+  nums([c.water.length]);
+  for (const b of c.water) {
+    str(b.id); str(b.kind); str(b.name);
+    nums([b.centreline.length]); for (const p of b.centreline) nums([p.x, p.y]);
+    nums([b.width.length]); nums(b.width);
+  }
   for (const n of c.waterGraph.nodes) { nums([n.id, n.x, n.y]); str(n.kind); }
   for (const e of c.waterGraph.edges) { nums([e.id, e.a, e.b]); str(e.kind); for (const p of e.pts) nums([p.x, p.y]); }
   for (const d of c.districts) {
