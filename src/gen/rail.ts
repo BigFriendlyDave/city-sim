@@ -175,6 +175,7 @@ export function buildRail(
   low.forEach((ll, li) => {
     const { pts, portals: [p0, p1] } = ll;
     const line: RailLine = { id: `LL${li + 1}`, kind: 'lowlevel', nodeIds: [] };
+    if (ll.lastResort) line.lastResort = true;
     lines.push(line);
     const nodeOf = (e: (typeof ll.ends)[number]): number => {
       const id = junctionNode.get(`${e.piece}:${e.s}`);

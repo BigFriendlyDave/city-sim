@@ -28,7 +28,7 @@ export interface RailNode {
   portal?: boolean; junction?: boolean;
 }
 export interface RailEdge { id: number; a: number; b: number; pts: Vec2[]; bridge: boolean; tunnel: boolean; lineIds: string[] }
-export interface RailLine { id: string; kind: 'mainline' | 'lowlevel'; nodeIds: number[] /* in order, from the centre end (lowlevel: from one end junction to the other) */ }
+export interface RailLine { id: string; kind: 'mainline' | 'lowlevel'; nodeIds: number[] /* in order, from the centre end (lowlevel: from one end junction to the other) */; lastResort?: true /* lowlevel, k < 1: laid under the relaxed rules (see PORTAL_CROSS_RELAXED) */ }
 export type DistrictType = 'centre' | 'tenement' | 'terrace' | 'villa' | 'scheme' | 'estate' | 'industrial' | 'docks' | 'business_park';
 export interface District { id: number; name: string; lean: 'business' | 'housing'; type: DistrictType; polygon: Vec2[]; cells: number[] /* raster cell ids */; area: number }
 export interface Street { id: string; name: string; word: string; edgeIds: number[]; line: Vec2[] /* oriented outward from centre */; length: number; cls: RoadClass; districtId: number; scale: number /* metres per number per side */; skip13: boolean }

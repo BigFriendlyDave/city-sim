@@ -521,12 +521,16 @@ function checkLowLevel(b: Built): void {
     // curvature: the throat radius throughout; mainline radius on surface track away from portals, turnouts, termini
     const r = lowLevelRadii(rail, lp, k);
     expect(r.all, `${l.id} radius`).toBeGreaterThanOrEqual(190);
-    expect(r.surface, `${l.id} surface radius`).toBeGreaterThanOrEqual(380);
-    // no tunnel crosses under any other track, or another tunnel, within 150 m inside a portal
+    // a last-resort line (below full size only) keeps the throat radius on its surface approach too
+    if (l.lastResort) expect(k, `${l.id} last resort at full size`).toBeLessThan(1);
+    else expect(r.surface, `${l.id} surface radius`).toBeGreaterThanOrEqual(380);
+    // no tunnel crosses under any other track, or another tunnel, within 150 m inside a portal (60 m for a
+    // last-resort line)
+    const clear = l.lastResort ? 60 : 150;
     for (const i of portalAt) {
       const s0 = lp.at.get(ids[i])!;
       const inward = i === i0 ? 1 : -1;
-      const stretch = samples(lp.pts, 5).filter(({ s }) => inward * (s - s0) >= 0 && inward * (s - s0) <= 150).map(({ p }) => p);
+      const stretch = samples(lp.pts, 5).filter(({ s }) => inward * (s - s0) >= 0 && inward * (s - s0) <= clear).map(({ p }) => p);
       const sb = boxOf(stretch, 1);
       const under: number[] = [];
       for (const e of rail.edges) {
@@ -683,6 +687,23 @@ describe('rail at size 6000', () => {
       checkModel(b);
     }, 60000);
   }
+});
+
+describe('low-level lines at size 6000, seeds 1-12', () => {
+  // at least one line from size 6000 up: if the strict rules lay none, the k < 1 last resort does
+  for (let seed = 1; seed <= 12; seed++) {
+    it(`seed ${seed} has a low-level line`, () => {
+      const b = build(seed, 6000);
+      expect(b.rail.lines.filter((l) => l.kind === 'lowlevel').length).toBeGreaterThanOrEqual(1);
+      checkLowLevel(b);
+    }, 60000);
+  }
+  it('seed 28 needs the last resort, and passes under its rules', () => {
+    const b = build(28, 6000);
+    expect(b.rail.lines.some((l) => l.kind === 'lowlevel' && l.lastResort)).toBe(true);
+    checkLowLevel(b);
+    check(b, false);
+  }, 60000);
 });
 
 describe('low-level lines at sizes 6000 and 4000', () => {

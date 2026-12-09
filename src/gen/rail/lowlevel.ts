@@ -30,6 +30,13 @@ const RADIUS_PROBE = 50;
 const RADIUS_SLACK = 0.95;
 /** No tunnel crosses under track, or another tunnel, within this distance (m) inside a portal. */
 export const PORTAL_CROSS_CLEAR = 150;
+/**
+ * Last resort below full size (k < 1), as for Task 7's small-size connector: where no line is laid under the rules
+ * above but one is wanted (size >= LOWLEVEL_FULL_FROM), the lines are tried again with a surface approach kept at
+ * TUNNEL_RADIUS throughout (stage 1), then also with this portal crossing clearance (m) (stage 2). Such a line is
+ * marked lastResort. Full size keeps the strict rules.
+ */
+export const PORTAL_CROSS_RELAXED = 60;
 /** Portals stand this far outside the grid (m, x k). */
 export const PORTAL_DIST: [number, number] = [400, 1500];
 /** The tunnel zone's reach outside the grid, tried in turn (m, x k): each lies inside PORTAL_DIST. */
@@ -84,6 +91,8 @@ export interface LowLevelPlan {
   stations: number[];
   /** The junctions at its two ends, in line order. */
   ends: [LineEnd, LineEnd];
+  /** Laid under the k < 1 last resort (PORTAL_CROSS_RELAXED). */
+  lastResort: boolean;
 }
 
 /** One half of a line: from the via point under the grid, out through a portal to a junction. */
@@ -215,13 +224,17 @@ export function planLowLevel(ctx: CostCtx, rng: Rng, net: Network, roads: RoadGr
     return i >= 0 && j >= 0 && i < fn && j < fn && flood(D)[j * fn + i] === 1;
   };
 
+  /** Last-resort stage (see PORTAL_CROSS_RELAXED): 0 strict, 1 surface at TUNNEL_RADIUS, 2 also the relaxed clearance. */
+  let relax = 0;
+  const crossClear = (): number => (relax >= 2 ? PORTAL_CROSS_RELAXED : PORTAL_CROSS_CLEAR);
   /**
    * The surface track of a half (pts from V, portal at chainage `portal`, junction at the end) curves at
    * MAIN_RADIUS or wider beyond TUNNEL_EASE x k of the portal, outside its turnout and a terminus throat.
    */
   const surfaceRadiusOk = (pts: Vec2[], cum: number[], portal: number): boolean => {
+    if (relax >= 1) return true;
     const L = cum[cum.length - 1];
-    for (let s = portal + TUNNEL_EASE * k + RADIUS_PROBE; s <= L - TURNOUT_LEN * k - RADIUS_PROBE; s += RADIUS_PROBE / 2) {
+    for (let s = portal + TUNNEL_EASE * k + RADIUS_PROBE; s <= L - TURNOUT_LEN * k - RADIUS_PROBE; s += RADIUS_PROBE / 5) {
       const b = pointAt(pts, cum, s);
       if (net.termini.some((t) => dist(t, b) <= THROAT_LEN * k)) continue;
       if (circumradius(pointAt(pts, cum, s - RADIUS_PROBE), b, pointAt(pts, cum, s + RADIUS_PROBE)) < MAIN_RADIUS * RADIUS_SLACK) return false;
@@ -242,7 +255,7 @@ export function planLowLevel(ctx: CostCtx, rng: Rng, net: Network, roads: RoadGr
     // no tunnel crossing near a portal (shallow there): this one's by its portal under any track (its own
     // surface track included) or earlier tunnel, nor this tunnel under an earlier line's portal stretch
     const tunnel = slice(pts, cum, 0, portal, pts[0], pointAt(pts, cum, portal));
-    const s0 = Math.max(0, portal - PORTAL_CROSS_CLEAR);
+    const s0 = Math.max(0, portal - crossClear());
     const stretch = slice(pts, cum, s0, portal, pointAt(pts, cum, s0), pointAt(pts, cum, portal));
     const ownSurf = surf.filter((p) => dist(p, stretch[stretch.length - 1]) > 1);
     if (crossesRail(stretch) || crossesAny(stretch, tunnels) || crossesAny(tunnel, portalStretches)) return null;
@@ -348,54 +361,59 @@ export function planLowLevel(ctx: CostCtx, rng: Rng, net: Network, roads: RoadGr
 
   const plans: LowLevelPlan[] = [];
   const termini = net.termini;
-  for (const term of [0, 1]) {
-    if (plans.length >= want) break;
-    // the via point: inside the grid by the terminus
-    const T = grid.local(termini[term]);
-    const inset = Math.max(STATION_INSET_MIN, STATION_INSET * k);
-    const lv = { x: Math.max(-grid.hu + inset, Math.min(grid.hu - inset, T.x)), y: Math.max(-grid.hv + inset, Math.min(grid.hv - inset, T.y)) };
-    const V = { x: grid.c.x + grid.u.x * lv.x + grid.v.x * lv.y, y: grid.c.y + grid.u.y * lv.x + grid.v.y * lv.y };
-    if (isWater(V.x, V.y) || water.side(V) !== 1) continue;
-    const hu = datan2(grid.u.y, grid.u.x);
-    const maxTries = plans.length ? LATER_TRIES : HALF_TRIES;
-    const east = routeHalf(V, hu, null, maxTries);
-    if (!east) continue;
-    const west = routeHalf(V, hu + PI, east.end, maxTries);
-    if (!west || crosses(east.pts, west.pts)) continue;
-    // one polyline, west junction to east junction
-    const wPts = west.pts.slice().reverse();
-    const sV = cumulative(west.pts)[west.pts.length - 1];
-    const pts = wPts.concat(east.pts.slice(1));
-    const portals: [number, number] = [sV - west.portal, sV + east.portal];
-    const cum = cumulative(pts);
-    const okStation = (s: number): boolean => {
-      const q = pointAt(pts, cum, s);
-      return s > portals[0] + UG_PORTAL_CLEAR && s < portals[1] - UG_PORTAL_CLEAR && gridDist(q) <= UG_REACH &&
-        !isWater(q.x, q.y) && water.side(q) === 1;
-    };
-    const stations = [sV];
-    for (let j = 1; stations.length < UG_STATIONS[1]; j++) {
-      const before = stations.length;
-      for (const s of [sV + j * spacing, sV - j * spacing]) if (stations.length < UG_STATIONS[1] && okStation(s)) stations.push(s);
-      if (stations.length === before) break;
+  const stages = k < 1 && size >= LOWLEVEL_FULL_FROM ? [0, 1, 2] : [0];
+  for (const stage of stages) {
+    if (plans.length) break;
+    relax = stage;
+    for (const term of [0, 1]) {
+      if (plans.length >= want) break;
+      // the via point: inside the grid by the terminus
+      const T = grid.local(termini[term]);
+      const inset = Math.max(STATION_INSET_MIN, STATION_INSET * k);
+      const lv = { x: Math.max(-grid.hu + inset, Math.min(grid.hu - inset, T.x)), y: Math.max(-grid.hv + inset, Math.min(grid.hv - inset, T.y)) };
+      const V = { x: grid.c.x + grid.u.x * lv.x + grid.v.x * lv.y, y: grid.c.y + grid.u.y * lv.x + grid.v.y * lv.y };
+      if (isWater(V.x, V.y) || water.side(V) !== 1) continue;
+      const hu = datan2(grid.u.y, grid.u.x);
+      const maxTries = plans.length ? LATER_TRIES : HALF_TRIES;
+      const east = routeHalf(V, hu, null, maxTries);
+      if (!east) continue;
+      const west = routeHalf(V, hu + PI, east.end, maxTries);
+      if (!west || crosses(east.pts, west.pts)) continue;
+      // one polyline, west junction to east junction
+      const wPts = west.pts.slice().reverse();
+      const sV = cumulative(west.pts)[west.pts.length - 1];
+      const pts = wPts.concat(east.pts.slice(1));
+      const portals: [number, number] = [sV - west.portal, sV + east.portal];
+      const cum = cumulative(pts);
+      const okStation = (s: number): boolean => {
+        const q = pointAt(pts, cum, s);
+        return s > portals[0] + UG_PORTAL_CLEAR && s < portals[1] - UG_PORTAL_CLEAR && gridDist(q) <= UG_REACH &&
+          !isWater(q.x, q.y) && water.side(q) === 1;
+      };
+      const stations = [sV];
+      for (let j = 1; stations.length < UG_STATIONS[1]; j++) {
+        const before = stations.length;
+        for (const s of [sV + j * spacing, sV - j * spacing]) if (stations.length < UG_STATIONS[1] && okStation(s)) stations.push(s);
+        if (stations.length === before) break;
+      }
+      if (stations.length < UG_STATIONS[0]) continue;
+      stations.sort((a, b) => a - b);
+      floods.clear();
+      for (const h of [west, east]) {
+        net.junctions[h.end.piece].push(h.end.s);
+        const hc = cumulative(h.pts);
+        const surf = h.pts.slice(h.pts.findIndex((_, i) => hc[i] >= h.portal));
+        railMask.stamp(surf, RAIL_CLEAR);
+        laid.push({ pts: surf, box: boxOf(surf) });
+        // later track keeps off the tunnel by its portal too
+        const tun = h.pts.filter((_, i) => hc[i] <= h.portal);
+        const stretch = h.pts.filter((_, i) => hc[i] <= h.portal && hc[i] >= h.portal - crossClear());
+        railMask.stamp(stretch, RAIL_CLEAR);
+        tunnels.push(tun);
+        portalStretches.push(stretch);
+      }
+      plans.push({ pts, portals, stations, ends: [west.end, east.end], lastResort: relax > 0 });
     }
-    if (stations.length < UG_STATIONS[0]) continue;
-    stations.sort((a, b) => a - b);
-    floods.clear();
-    for (const h of [west, east]) {
-      net.junctions[h.end.piece].push(h.end.s);
-      const hc = cumulative(h.pts);
-      const surf = h.pts.slice(h.pts.findIndex((_, i) => hc[i] >= h.portal));
-      railMask.stamp(surf, RAIL_CLEAR);
-      laid.push({ pts: surf, box: boxOf(surf) });
-      // later track keeps off the tunnel by its portal too
-      const tun = h.pts.filter((_, i) => hc[i] <= h.portal);
-      const stretch = h.pts.filter((_, i) => hc[i] <= h.portal && hc[i] >= h.portal - PORTAL_CROSS_CLEAR);
-      railMask.stamp(stretch, RAIL_CLEAR);
-      tunnels.push(tun);
-      portalStretches.push(stretch);
-    }
-    plans.push({ pts, portals, stations, ends: [west.end, east.end] });
   }
   return plans;
 }
