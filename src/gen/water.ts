@@ -86,6 +86,15 @@ const S_SOURCE_OFFSET: [number, number] = [2600, 3600];
 /** A source is at least this far (x k) from the river. */
 const TRIB_MIN_SOURCE_DIST = 2000;
 const TRIB_ATTEMPTS = 36;
+/**
+ * Bend-to-bend variation of the meanders (meanderLine's `variation`) rises from 0 at k = MEANDER_VARIATION_K[0]
+ * to 1 at k = MEANDER_VARIATION_K[1]. Small maps keep the regular pre-version-2 meanders: their canal,
+ * tributary and dock searches are tuned to them (with the varied river the canal search at size 4000
+ * seed 7 ran for 30 s).
+ */
+const MEANDER_VARIATION_K: [number, number] = [0.5, 0.9];
+/** Furthest the varied main river may swing from its axis (m, x k): inside the terrain's 950 m valley floor, less the axis wobble. */
+const RIVER_MAX_OFFSET = 820;
 /** Metres of mouth-position error accepted per unit of cosine by which the river heads away from west. */
 const MOUTH_HEADING_PENALTY = 150;
 /** Clear gap kept between a tributary and the canal, metres. */
@@ -105,6 +114,8 @@ export interface Water {
    * small, rugged maps. Absent on the dry-run Water.
    */
   canalPound?: { length: number; band: number };
+  /** The valley axis the main river meanders about (east to west). Absent on the dry-run Water. */
+  riverAxis?: Vec2[];
 }
 
 const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
@@ -422,6 +433,7 @@ export function generateWater(seed: number, t: Terrain): Water {
     axis.push({ x, y: axisY(x) });
   }
   const widthAt = (x: number): number => riverWidth(Math.min(1, Math.max(0, x / size)));
+  const meanderVariation = Math.min(1, Math.max(0, (k - MEANDER_VARIATION_K[0]) / (MEANDER_VARIATION_K[1] - MEANDER_VARIATION_K[0])));
   const rngR = makeRng(deriveSeed(seed, 'water.river'));
   // drawn from the inside of the range: the self-approach check can trim the result slightly
   const targetSin = rngR.range(RIVER_SINUOSITY[0] + SINUOSITY_MARGIN, RIVER_SINUOSITY[1] - SINUOSITY_MARGIN);
@@ -435,7 +447,7 @@ export function generateWater(seed: number, t: Terrain): Water {
       return widthAt(axis[i].x);
     },
     rngR,
-    { sinuosity: targetSin, tightNear: { x: size / 2, y: axisY(size / 2) - 800 * k }, tightR: CENTRE_TIGHT_R * k },
+    { sinuosity: targetSin, tightNear: { x: size / 2, y: axisY(size / 2) - 800 * k }, tightR: CENTRE_TIGHT_R * k, variation: meanderVariation, maxOffset: RIVER_MAX_OFFSET * k },
   );
   const riverW = riverPts.map((p) => widthAt(p.x));
   const river: WaterBody = { id: 'river', kind: 'river', centreline: riverPts, width: riverW, polygon: buffer(riverPts, riverW) };
@@ -600,7 +612,7 @@ export function generateWater(seed: number, t: Terrain): Water {
       const axisLen = polylineLength(axis);
       // total arc wanted, less the straight leg, over the distance meanderLine's ends are apart
       const arcWanted = targetSin * dist(source, mouth) - CONFLUENCE_LEG;
-      const meandered = meanderLine(axis, (s) => tribWidthAt(s / axisLen), tribRng, { sinuosity: Math.max(1, arcWanted / dist(source, legStart)) });
+      const meandered = meanderLine(axis, (s) => tribWidthAt(s / axisLen), tribRng, { sinuosity: Math.max(1, arcWanted / dist(source, legStart)), variation: meanderVariation });
       const pts = meandered.concat([mouth]);
       const cum: number[] = [0];
       for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + dist(pts[i - 1], pts[i]));
@@ -712,5 +724,5 @@ export function generateWater(seed: number, t: Terrain): Water {
   addChain(nodes, edges, canalPts, cMarks, 'canal');
 
   const raster = rasterise(bodies.map((b) => b.polygon), size);
-  return { bodies, graph: { nodes, edges }, isWater: raster.isWater, side: rs.side, riverDist: rs.dist, canalPound };
+  return { bodies, graph: { nodes, edges }, isWater: raster.isWater, side: rs.side, riverDist: rs.dist, canalPound, riverAxis: axis };
 }

@@ -339,11 +339,7 @@ export function buildTransfers(
       const sMax = Math.min(hi - 100, lo + MAX_BRIDGE_GAP);
       const sMin = hi - lo <= 2 * MAX_BRIDGE_GAP ? Math.max(lo + 100, hi - MAX_BRIDGE_GAP) : lo + 100;
       const mid = hi - lo <= 2 * MAX_BRIDGE_GAP ? (lo + hi) / 2 : lo + MAX_BRIDGE_GAP - 100;
-      let done = false;
-      for (let k = 0; k < SHIFT_TRIES * 2 && !done; k++) {
-        const shift = (k % 2 ? 1 : -1) * Math.ceil(k / 2) * SHIFT_STEP;
-        const s = mid + shift;
-        if (s < sMin || s > sMax) continue;
+      const tryAt = (s: number): boolean => {
         const { pt, dir } = pointAtChainage(cl, s);
         const n = norm(perp(dir));
         const wid = river.width[Math.min(river.width.length - 1, Math.round(s / (total / (river.width.length - 1))))] ?? 150;
@@ -356,16 +352,16 @@ export function buildTransfers(
         }
         const ca = chooseNode(roads, comp, ends[0], water, pi, FOOT_RADII);
         const cb = chooseNode(roads, comp, ends[1], water, pi, FOOT_RADII);
-        if (!ca || !cb || nearMotorway(roads, ends[0], 2) || nearMotorway(roads, ends[1], 2)) continue;
+        if (!ca || !cb || nearMotorway(roads, ends[0], 2) || nearMotorway(roads, ends[1], 2)) return false;
         const a = ca.id, b = cb.id;
         const qa = roads.nodes[a], qb = roads.nodes[b];
-        if (crossesProtected(roads, ends[0], ends[1]) || nearMotorway(roads, ends[0], 2) || nearMotorway(roads, ends[1], 2)) continue;
+        if (crossesProtected(roads, ends[0], ends[1])) return false;
         const span = pi.crossed(ends[0], ends[1]);
-        if (span.some(isProtected)) continue;
+        if (span.some(isProtected)) return false;
         const path = [{ x: qa.x, y: qa.y }, ends[0], ends[1], { x: qb.x, y: qb.y }];
         const n0 = roads.edges.length;
         const ids = roads.addPolyline(path, 'footpath', PATH_W, { snap: 1.2, passUnder: UNDER_MOTORWAY });
-        if (!ids.length) continue;
+        if (!ids.length) return false;
         pi.convert([...ca.crossed, ...cb.crossed, ...span]);
         roads.markCrossings(wet, (e) => e.id >= n0 && e.cls === 'footpath');
         const first = roads.edges[ids[0]];
@@ -373,7 +369,17 @@ export function buildTransfers(
         transfers.push({ id: `footbridge-${added}`, kind: 'footbridge', roadNode: first.a });
         crossings.push(s);
         crossings.sort((x, y) => x - y);
-        done = true;
+        return true;
+      };
+      let done = false;
+      for (let k = 0; k < SHIFT_TRIES * 2 && !done; k++) {
+        const s = mid + (k % 2 ? 1 : -1) * Math.ceil(k / 2) * SHIFT_STEP;
+        if (s >= sMin && s <= sMax) done = tryAt(s);
+      }
+      // No single bridge fits (a meander loop can leave one bank unreachable there): bridge the first
+      // MAX_BRIDGE_GAP of the stretch, furthest point first, and let the next pass take the rest.
+      for (let s = Math.min(hi - 100, lo + MAX_BRIDGE_GAP); !done && s >= lo + 100; s -= SHIFT_STEP) {
+        if (s < sMin || s > sMax) done = tryAt(s);
       }
       if (!done) break;
     }

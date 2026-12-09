@@ -229,6 +229,46 @@ function expectGridDry(w: ReturnType<typeof generateWater>, gridPolygon: Vec2[])
   expect(wet, 'grid lattice points in water or south of the river').toBe(0);
 }
 
+/** Coefficient of variation (standard deviation / mean). */
+const cv = (a: number[]): number => {
+  const m = a.reduce((p, q) => p + q, 0) / a.length;
+  return Math.sqrt(a.reduce((p, q) => p + (q - m) * (q - m), 0) / a.length) / m;
+};
+
+describe('main river bends vary', () => {
+  for (const seed of [1, 2, 3, 4, 5, 6]) {
+    it(`seed ${seed} full size: bend lengths (CV >= 0.25) and bend amplitudes (CV >= 0.2) vary`, () => {
+      const w = generateWater(seed, generateTerrain(seed, SIZE));
+      const cl = resample(w.bodies.find((b) => b.kind === 'river')!.centreline, 50);
+      const axis = w.riverAxis!;
+      // heading of the axis (flowing west) at x
+      const axisHeading = (x: number): number => {
+        let i = 0;
+        while (i < axis.length - 2 && axis[i + 1].x > x) i++;
+        return datan2(axis[i + 1].y - axis[i].y, axis[i + 1].x - axis[i].x);
+      };
+      // a bend runs between two zero crossings of the heading off the axis; its amplitude is the largest |heading off|
+      const lengths: number[] = [], amps: number[] = [];
+      let start = -1, peak = 0, prev = 0;
+      for (let i = 1; i < cl.length; i++) {
+        let d = datan2(cl[i].y - cl[i - 1].y, cl[i].x - cl[i - 1].x) - axisHeading((cl[i].x + cl[i - 1].x) / 2);
+        if (d > Math.PI) d -= 2 * Math.PI;
+        else if (d < -Math.PI) d += 2 * Math.PI;
+        peak = Math.max(peak, Math.abs(d));
+        if (prev !== 0 && Math.sign(d) !== Math.sign(prev)) {
+          if (start >= 0 && peak > 0.1) { lengths.push((i - start) * 50); amps.push(peak); }
+          start = i; peak = 0;
+        }
+        if (d !== 0) prev = d;
+      }
+      console.log(`seed ${seed}: ${lengths.length} bends, length CV ${cv(lengths).toFixed(2)}, amplitude CV ${cv(amps).toFixed(2)}`);
+      expect(lengths.length).toBeGreaterThanOrEqual(10);
+      expect(cv(lengths)).toBeGreaterThanOrEqual(0.25);
+      expect(cv(amps)).toBeGreaterThanOrEqual(0.2);
+    }, 30000);
+  }
+});
+
 describe('main river meanders', () => {
   for (const seed of [1, 2, 3, 4, 5, 6]) {
     it(`seed ${seed} at full size meanders, keeps the grid dry and the docks on the river`, () => {

@@ -4,7 +4,7 @@ import type { Vec2 } from '../core/geom';
 import { SpatialGrid } from '../core/spatial';
 import { COLORS, STATION_MIN_Z, STATION_NAME_MIN_Z, STATION_R_PX, UNDERGROUND_MIN_Z } from './style';
 import { stationEntrance } from './picking';
-import type { City, District, Plot, RailNode, Street } from '../model/types';
+import type { City, District, Plot, RailNode, Street, WaterBody } from '../model/types';
 
 /** Label visibility by zoom level (Camera.zoomLevel). */
 export const DISTRICT_MAX_Z = 4;
@@ -13,9 +13,15 @@ export const LOCAL_MIN_Z = 5;
 export const NUMBER_MIN_Z = 8;
 /** Zoom levels from which the main river and the tributaries are named. */
 export const RIVER_MIN_Z = 2;
-export const TRIBUTARY_MIN_Z = 4;
-/** Gap between repeats of a water name along its body (m), and half the span used to read the local heading (m). */
+export const TRIBUTARY_MIN_Z = 2;
+/**
+ * Water names: candidate anchors every WATER_LABEL_STEP of chainage; the first free one in view is
+ * used, then the next repeat waits at least WATER_LABEL_GAP (m) or WATER_LABEL_GAP_WIDTHS label
+ * widths on screen, whichever is longer. WATER_LABEL_HALF is half the span read for the heading (m).
+ */
+const WATER_LABEL_STEP = 350;
 const WATER_LABEL_GAP = 2500;
+const WATER_LABEL_GAP_WIDTHS = 3;
 const WATER_LABEL_HALF = 80;
 
 const MAX_NUMBERS = 1500;
@@ -42,10 +48,9 @@ export function districtCentroid(d: District): Vec2 {
 
 interface StreetAnchor { street: Street; x: number; y: number; angle: number; runLen: number; main: boolean }
 interface DistrictAnchor { name: string; x: number; y: number }
-interface WaterAnchor { name: string; x: number; y: number; angle: number; minZ: number; length: number }
+interface WaterAnchor { name: string; x: number; y: number; angle: number; minZ: number; s: number }
 interface LabelData {
   districts: DistrictAnchor[];
-  water: WaterAnchor[];
   streets: SpatialGrid<StreetAnchor>;
   streetIndex: Map<string, Street>;
   plots: SpatialGrid<Plot> | null;
@@ -74,13 +79,14 @@ function longestRun(line: Vec2[]): { s0: number; s1: number } | null {
   return best.s1 > best.s0 ? best : null;
 }
 
-/** Label anchors along each named river: one per WATER_LABEL_GAP, heading read from the line either side, never upside down. */
-function waterAnchors(city: City): WaterAnchor[] {
-  const out: WaterAnchor[] = [];
-  for (const wb of city.water) {
-    if (!wb.name || wb.centreline.length < 2 || (wb.kind !== 'river' && wb.kind !== 'tributary')) continue;
-    const L = polylineLength(wb.centreline);
-    const n = Math.max(1, Math.round(L / WATER_LABEL_GAP));
+/** Candidate label anchors along each named river and tributary (longest body first), heading never upside down. */
+function waterAnchors(water: WaterBody[]): WaterAnchor[][] {
+  const bodies = water.filter((wb) => wb.name && wb.centreline.length >= 2 && (wb.kind === 'river' || wb.kind === 'tributary'))
+    .map((wb) => ({ wb, L: polylineLength(wb.centreline) }))
+    .sort((p, q) => q.L - p.L || (p.wb.id < q.wb.id ? -1 : p.wb.id > q.wb.id ? 1 : 0));
+  return bodies.map(({ wb, L }) => {
+    const out: WaterAnchor[] = [];
+    const n = Math.max(1, Math.floor(L / WATER_LABEL_STEP));
     for (let k = 0; k < n; k++) {
       const s = (L * (k + 0.5)) / n;
       const pt = pointAtChainage(wb.centreline, s).pt;
@@ -88,11 +94,41 @@ function waterAnchors(city: City): WaterAnchor[] {
       let angle = Math.atan2(b.y - a.y, b.x - a.x);
       if (angle > Math.PI / 2) angle -= Math.PI;
       else if (angle <= -Math.PI / 2) angle += Math.PI;
-      out.push({ name: wb.name, x: pt.x, y: pt.y, angle, minZ: wb.kind === 'river' ? RIVER_MIN_Z : TRIBUTARY_MIN_Z, length: L });
+      out.push({ name: wb.name!, x: pt.x, y: pt.y, angle, minZ: wb.kind === 'river' ? RIVER_MIN_Z : TRIBUTARY_MIN_Z, s });
+    }
+    return out;
+  });
+}
+
+const waterCache = new WeakMap<WaterBody[], WaterAnchor[][]>();
+
+export interface WaterLabel { name: string; x: number; y: number; angle: number; box: Box }
+
+/**
+ * Places water names for the current view, before any other label claims space: for each body
+ * (longest first) the first free in-view candidate, then the next repeat at least the gap further
+ * along. `measure` gives a name's width in px at the water font.
+ */
+export function placeWaterLabels(water: WaterBody[], cam: Camera, z: number, measure: (text: string) => number, placed: Placed): WaterLabel[] {
+  let bodies = waterCache.get(water);
+  if (!bodies) { bodies = waterAnchors(water); waterCache.set(water, bodies); }
+  const out: WaterLabel[] = [];
+  for (const cands of bodies) {
+    let next = -Infinity;
+    for (const a of cands) {
+      if (z < a.minZ || a.s < next) continue;
+      const s = cam.toScreen(a.x, a.y);
+      const w = measure(a.name);
+      const c = Math.abs(Math.cos(a.angle)), sn = Math.abs(Math.sin(a.angle));
+      const hw = (w * c + 13 * sn) / 2 + 2, hh = (w * sn + 13 * c) / 2 + 2;
+      const box = { x0: s.x - hw, y0: s.y - hh, x1: s.x + hw, y1: s.y + hh };
+      if (box.x0 < 0 || box.y0 < 0 || box.x1 > cam.w || box.y1 > cam.h || !placed.free(box)) continue;
+      placed.add(box);
+      out.push({ name: a.name, x: s.x, y: s.y, angle: a.angle, box });
+      next = a.s + Math.max(WATER_LABEL_GAP, WATER_LABEL_GAP_WIDTHS * w * cam.mpp);
     }
   }
-  // longest bodies first so the main river wins collisions
-  return out.sort((p, q) => q.length - p.length || (p.name < q.name ? -1 : p.name > q.name ? 1 : 0) || p.x - q.x);
+  return out;
 }
 
 const cache = new WeakMap<City, LabelData>();
@@ -116,7 +152,7 @@ function dataFor(city: City): LabelData {
     streets.insert(anchor, { minX: pt.x, minY: pt.y, maxX: pt.x, maxY: pt.y });
   }
   const districts = city.districts.map((dd) => ({ name: dd.name, ...districtCentroid(dd) }));
-  d = { districts, water: waterAnchors(city), streets, streetIndex, plots: null, anchors: new Map() };
+  d = { districts, streets, streetIndex, plots: null, anchors: new Map() };
   cache.set(city, d);
   return d;
 }
@@ -161,10 +197,11 @@ function drawStationMarker(ctx: CanvasRenderingContext2D, cam: Camera, n: RailNo
   }
 }
 
-interface Box { x0: number; y0: number; x1: number; y1: number }
+export interface Box { x0: number; y0: number; x1: number; y1: number }
 const overlaps = (a: Box, b: Box): boolean => a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
 
-class Placed {
+/** Screen boxes already taken by labels. */
+export class Placed {
   private readonly boxes: Box[] = [];
   free(b: Box): boolean {
     for (const o of this.boxes) if (overlaps(b, o)) return false;
@@ -229,6 +266,18 @@ export function drawLabels(ctx: CanvasRenderingContext2D, city: City, cam: Camer
   ctx.textBaseline = 'middle';
   ctx.lineJoin = 'round';
 
+  // Water names first: a river is named wherever it runs, districts fit around it.
+  if (z >= Math.min(RIVER_MIN_Z, TRIBUTARY_MIN_Z)) {
+    ctx.font = `italic 13px ${FONT}`;
+    for (const l of placeWaterLabels(city.water, cam, z, (t) => textWidth(ctx, t), placed)) {
+      ctx.save();
+      ctx.translate(l.x, l.y);
+      ctx.rotate(l.angle);
+      halo(ctx, l.name, COLORS.waterText);
+      ctx.restore();
+    }
+  }
+
   if (showDistricts) {
     ctx.font = `600 ${z <= 2 ? 15 : 13}px ${FONT}`;
     for (const d of data.districts) {
@@ -266,25 +315,6 @@ export function drawLabels(ctx: CanvasRenderingContext2D, city: City, cam: Camer
       ctx.restore();
     }
     ctx.textAlign = 'center';
-  }
-
-  if (z >= RIVER_MIN_Z) {
-    ctx.font = `italic 13px ${FONT}`;
-    for (const a of data.water) {
-      if (z < a.minZ || a.x < view.minX || a.x > view.maxX || a.y < view.minY || a.y > view.maxY) continue;
-      const s = cam.toScreen(a.x, a.y);
-      const w = textWidth(ctx, a.name);
-      const c = Math.abs(Math.cos(a.angle)), sn = Math.abs(Math.sin(a.angle));
-      const hw = (w * c + 13 * sn) / 2 + 2, hh = (w * sn + 13 * c) / 2 + 2;
-      const box = { x0: s.x - hw, y0: s.y - hh, x1: s.x + hw, y1: s.y + hh };
-      if (!placed.free(box)) continue;
-      placed.add(box);
-      ctx.save();
-      ctx.translate(s.x, s.y);
-      ctx.rotate(a.angle);
-      halo(ctx, a.name, COLORS.waterText);
-      ctx.restore();
-    }
   }
 
   if (showMain) {

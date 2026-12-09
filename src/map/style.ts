@@ -11,7 +11,7 @@ export const COLORS = {
   tintHousing: [232, 196, 140],
   tintBusiness: [140, 165, 210],
   rail: '#555',
-  railTunnel: '#a3a3a3',
+  railTunnel: '#7d7d7d',
   station: '#2f5d8c',
   stationFill: '#ffffff',
   stationText: '#2f5d8c',

@@ -65,9 +65,10 @@ describe('units (size 6000, seed 1)', () => {
 
 // Slow: six full-size cities, each built once and shared by every assertion on that seed.
 describe('calibration at full size', () => {
-  const cache = new Map<number, Required<Pipeline>>();
-  const city = (seed: number): Required<Pipeline> => {
-    if (!cache.has(seed)) cache.set(seed, run(seed, 15000));
+  // Only plots and districts are kept, and each seed's entry is dropped after its last test.
+  const cache = new Map<number, Pick<Required<Pipeline>, 'plots' | 'districts'>>();
+  const city = (seed: number): Pick<Required<Pipeline>, 'plots' | 'districts'> => {
+    if (!cache.has(seed)) { const q = run(seed, 15000); cache.set(seed, { plots: q.plots, districts: q.districts }); }
     return cache.get(seed)!;
   };
   const residentsOf = (plots: Plot[]): number => plots.reduce((a, x) => a + x.dwellings, 0) * 2.1;
@@ -85,6 +86,11 @@ describe('calibration at full size', () => {
         if (x.type === 'flats') { expect(x.dwellings).toBeGreaterThanOrEqual(4); expect(x.dwellings).toBeLessThanOrEqual(24); }
         if (x.type === 'tower') { expect(x.dwellings).toBeGreaterThanOrEqual(40); expect(x.dwellings).toBeLessThanOrEqual(120); }
       }
+      // the terrace-area floor must not wipe out the villas
+      const villa = q.districts.filter((d) => d.type === 'villa').reduce((a, d) => a + d.area, 0) / 1e6;
+      console.log(`seed ${seed}: villa land ${villa.toFixed(1)} km2`);
+      expect(villa).toBeGreaterThanOrEqual(10);
+      if (seed > 3) cache.delete(seed);
     }, 120_000);
     if (seed <= 3) {
       it(`seed ${seed}: calibration moves residents closer to 725k than the uncalibrated start`, () => {
@@ -94,6 +100,7 @@ describe('calibration at full size', () => {
         const before = residentsOf(plots), after = residentsOf(q.plots);
         console.log(`seed ${seed}: residents before calibration ${Math.round(before)}, after ${Math.round(after)}`);
         expect(Math.abs(after - 725_000)).toBeLessThan(Math.abs(before - 725_000));
+        cache.delete(seed);
       }, 120_000);
     }
   }

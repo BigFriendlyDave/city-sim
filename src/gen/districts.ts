@@ -27,13 +27,19 @@ const INNER_PIECE = 800; // 2 km2
 /** Share of a district's cells that must lie near river/rail for the industrial draw. */
 const NEAR_SHARE = 0.3;
 /**
- * Least terrace area at full size (km2, scaled by k^2), reached by turning the flattest villas into
- * terraces (the steepest villa always stays). Each middle-ring district's villa/terrace draw is an
- * independent coin (0.8 villa on slopes), so terrace land ranged from 22 to 41 km2 over seeds 1-6.
- * Terraces hold about 2,100 plots/km2 against about 370 for villas, so that coin alone swung the
- * full-size plot count by 30-40k and dropped seeds below the 150,000-plot floor.
+ * Terrace land at full size is held within [TERRACE_MIN_KM2, TERRACE_MAX_KM2] (km2, scaled by k^2):
+ * below the floor the flattest villas become terraces (the steepest villa always stays); above the
+ * ceiling the steepest terraces become villas, as long as that keeps the floor. The floor never
+ * takes villa land below VILLA_MIN_KM2. Each middle-ring
+ * district's villa/terrace draw is an independent coin (0.8 villa on slopes), so terrace land ranged
+ * from 22 to 50 km2 over seeds 1-6. Terraces hold about 2,100 plots/km2 against about 390 for villas,
+ * so that coin alone swung the full-size plot count by 30-40k: below the 150,000-plot floor on some
+ * seeds, and on others so many single-dwelling plots that residents sat at the calibration floor.
  */
-const TERRACE_MIN_KM2 = 38;
+const TERRACE_MIN_KM2 = 42;
+const TERRACE_MAX_KM2 = 46;
+/** The terrace floor never takes villa land below this (km2, x k^2): hillside villas stay a real district type. */
+const VILLA_MIN_KM2 = 10;
 const KMEANS_ITERS = 10;
 const NEAR_R = 600;
 const POLY_TOL = 10;
@@ -268,15 +274,34 @@ export function buildDistricts(
         if (x < W - 1) { addB(label[c], label[c + 1]); addB(label[c + 1], label[c]); }
         if (c + W < N) { addB(label[c], label[c + W]); addB(label[c + W], label[c]); }
       }
+      // Diagonal contacts count only for a region with no side contact at all (a cell cut off by water
+      // on four sides); they are counted only when such a region turns up.
+      let diag: Map<number, number> | null = null;
+      const diagonals = (): Map<number, number> => {
+        if (diag) return diag;
+        const d = new Map<number, number>();
+        for (let c = 0; c + W < N; c++) {
+          const x = c % W;
+          for (const o of [x < W - 1 ? c + W + 1 : -1, x > 0 ? c + W - 1 : -1]) {
+            const a = label[c], b = o >= 0 ? label[o] : -1;
+            if (a === b || a < 0 || b < 0) continue;
+            d.set(a * 1048576 + b, (d.get(a * 1048576 + b) ?? 0) + 1);
+            d.set(b * 1048576 + a, (d.get(b * 1048576 + a) ?? 0) + 1);
+          }
+        }
+        return (diag = d);
+      };
       const small = ids.filter((id) => id !== CENTRE && m.get(id)!.length < minCells && !(keepInner && medianDist(m.get(id)!) < INNER_R))
         .sort((a, b) => m.get(a)!.length - m.get(b)!.length || a - b);
       let merged = false;
       for (const s of small) {
         const sc = m.get(s)!.length;
         let best = -1, bestLen = 0, bestFit = false;
+        const touches = ids.some((o) => o !== s && border.has(s * 1048576 + o));
+        const contact = touches ? border : diagonals();
         for (const o of ids) {
           if (o === s) continue;
-          const bl = border.get(s * 1048576 + o) ?? 0;
+          const bl = contact.get(s * 1048576 + o) ?? 0;
           if (!bl) continue;
           const fit = o !== CENTRE && m.get(o)!.length + sc <= MAX_CELLS;
           if (best < 0 || (fit && !bestFit) || (fit === bestFit && bl > bestLen)) { best = o; bestLen = bl; bestFit = fit; }
@@ -481,18 +506,32 @@ export function buildDistricts(
     }
   }
 
-  // Terraces take at least TERRACE_MIN_KM2 (x k^2): the flattest villas become terraces (lowest
-  // mean slope first, then the draw that made them villas, then index).
+  // Terrace land within [TERRACE_MIN_KM2, TERRACE_MAX_KM2] (x k^2): the flattest villas become
+  // terraces, then the steepest terraces become villas (by mean slope, then the type draw, then index).
   {
     const k = Math.min(1, size / 15000);
-    let terrace = 0;
-    for (let i = 1; i < D; i++) if (types[i] === 'terrace') terrace += areas[i];
+    const lo = TERRACE_MIN_KM2 * 1e6 * k * k, hi = TERRACE_MAX_KM2 * 1e6 * k * k;
+    let terrace = 0, villa = 0;
+    for (let i = 1; i < D; i++) {
+      if (types[i] === 'terrace') terrace += areas[i];
+      if (types[i] === 'villa') villa += areas[i];
+    }
+    const villaMin = VILLA_MIN_KM2 * 1e6 * k * k;
     const flattest = [...Array(D).keys()].filter((i) => types[i] === 'villa')
       .sort((a, b) => slopes[a] - slopes[b] || u2s[b] - u2s[a] || a - b);
     for (const i of flattest.slice(0, -1)) {
-      if (terrace >= TERRACE_MIN_KM2 * 1e6 * k * k) break;
+      if (terrace >= lo) break;
+      if (villa - areas[i] < villaMin) continue;
       types[i] = 'terrace'; lean[i] = 'housing';
-      terrace += areas[i];
+      terrace += areas[i]; villa -= areas[i];
+    }
+    const steepest = [...Array(D).keys()].filter((i) => types[i] === 'terrace')
+      .sort((a, b) => slopes[b] - slopes[a] || u2s[a] - u2s[b] || a - b);
+    for (const i of steepest) {
+      if (terrace <= hi) break;
+      if (terrace - areas[i] < lo) continue;
+      types[i] = 'villa'; lean[i] = 'housing';
+      terrace -= areas[i]; villa += areas[i];
     }
   }
 
