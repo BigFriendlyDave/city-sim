@@ -6,7 +6,7 @@ import type { Vec2 } from '../core/geom';
 import { slopeAt } from './terrain';
 import { segDist2 } from './plotgeom';
 import {
-  HOUSING, PARK_MARGIN, PARK_MIN_AREA, PARK_RAYS, PARK_STEP, PARK_TRIES, PCELL, RIVER_PARK_EXTENT, RIVER_PARK_MIN_EXTENT,
+  HOUSING, PARK_MARGIN, STATION_FORECOURT, PARK_MIN_AREA, PARK_RAYS, PARK_STEP, PARK_TRIES, PCELL, RIVER_PARK_EXTENT, RIVER_PARK_MIN_EXTENT,
   RIVER_PARK_MIN_RUN, RIVER_PARK_STEP, RIVER_PARK_BODY, RIVER_PARK_HEADING_SPAN, RIVER_PARK_BANK_OFFSET,
   RIVER_PARK_MARCH_STEP, RIVER_PARK_FOLD, RIVER_PARK_FREQ, TAU,
 } from './plotspec';
@@ -25,6 +25,7 @@ export function placeOpenSpaces(w: PlotWorld): void {
   const PN = Math.ceil(size / PCELL);
   const pfree = new Uint8Array(PN * PN); // 0 unknown, 1 free, 2 not free
   const openMask = new Uint8Array(PN * PN);
+  const stations = ctx.rail.nodes.filter((n) => n.station);
 
   const parkFree = (x: number, y: number): boolean => {
     if (!(x >= 0 && y >= 0 && x < size && y < size)) return false;
@@ -34,6 +35,8 @@ export function placeOpenSpaces(w: PlotWorld): void {
     if (v === 0) {
       const cx = (i + 0.5) * PCELL, cy = (j + 0.5) * PCELL;
       let ok = !w.natural(cx, cy);
+      // a station's forecourt stays clear: its building stands within STATION_FORECOURT of the platform
+      if (ok) for (const n of stations) if ((cx - n.x) * (cx - n.x) + (cy - n.y) * (cy - n.y) < STATION_FORECOURT * STATION_FORECOURT) { ok = false; break; }
       if (ok) {
         w.segsIn(cx - 25, cy - 25, cx + 25, cy + 25, (m) => {
           const e = roads.edges[w.sEdge[m]];

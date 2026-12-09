@@ -37,6 +37,8 @@ export const PCELL = 8;
 export const PARK_RAYS = 32;
 export const PARK_STEP = 6;
 export const PARK_MARGIN = 6;
+/** Parks keep this far from a station node, leaving room for its building (m). */
+export const STATION_FORECOURT = 60;
 export const PARK_MIN_AREA = 20000;
 export const PARK_TRIES = 18;
 /** No plot footprint comes this close (m) to the riverside-park tributary's centreline. */

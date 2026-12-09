@@ -7,6 +7,7 @@ import { placeCentre, buildCentreGrid } from '../../src/gen/centre';
 import { buildMainRoads } from '../../src/gen/mainroads';
 import { buildMotorways } from '../../src/gen/motorways';
 import { buildRail } from '../../src/gen/rail';
+import { stationChainages } from '../../src/gen/rail/stations';
 import { runPipeline } from '../../src/gen/city';
 import type { Pipeline } from '../../src/gen/city';
 import { dcos, dsin } from '../../src/core/dmath';
@@ -83,24 +84,71 @@ function linePath(rail: Built['rail'], line: RailLine): LinePath {
   return { line, pts, at };
 }
 
-/** The link between the termini: the chain of edges no line runs, from one terminus to the other (null if none). */
-function linkPath(rail: Built['rail']): Vec2[] | null {
+/** The connector: the chain of edges no line runs, between two junction nodes on lines (null if none). */
+function connectorPath(rail: Built['rail']): { pts: Vec2[]; ends: [number, number] } | null {
   const free = rail.edges.filter((e) => e.lineIds.length === 0);
   if (!free.length) return null;
-  const [t0, t1] = rail.nodes.filter((n) => n.station?.terminus).map((n) => n.id);
+  const deg = new Map<number, number>();
+  for (const e of free) for (const n of [e.a, e.b]) deg.set(n, (deg.get(n) ?? 0) + 1);
+  const ends = [...deg].filter(([, d]) => d === 1).map(([n]) => n).sort((x, y) => x - y);
+  if (ends.length !== 2) throw new Error(`connector has ${ends.length} ends`);
   const pts: Vec2[] = [];
   const used = new Set<number>();
-  let at = t0;
-  while (at !== t1) {
+  let at = ends[0];
+  while (at !== ends[1]) {
     const e = free.find((x) => !used.has(x.id) && (x.a === at || x.b === at));
-    if (!e) throw new Error(`link breaks off at node ${at}`);
+    if (!e) throw new Error(`connector breaks off at node ${at}`);
     used.add(e.id);
     const seg = e.a === at ? e.pts : e.pts.slice().reverse();
     for (let j = pts.length ? 1 : 0; j < seg.length; j++) pts.push(seg[j]);
     at = e.a === at ? e.b : e.a;
   }
-  if (used.size !== free.length) throw new Error('edges with no line off the link');
-  return pts;
+  if (used.size !== free.length) throw new Error('edges with no line off the connector');
+  return { pts, ends: [ends[0], ends[1]] };
+}
+
+/** Tightest radius on the connector away from the turnouts at its ends (within 600 m x k), and everywhere. */
+function connectorRadii(pts: Vec2[], k: number): { mainline: number; all: number } {
+  const sm = samples(pts, 50);
+  const L = polylineLength(pts);
+  let mainline = Infinity, all = Infinity;
+  for (let i = 2; i < sm.length; i++) {
+    const r = circumradius(sm[i - 2].p, sm[i - 1].p, sm[i].p);
+    const s = sm[i - 1].s;
+    all = Math.min(all, r);
+    if (s - 50 > 600 * k && L - s - 50 > 600 * k) mainline = Math.min(mainline, r);
+  }
+  return { mainline, all };
+}
+
+/**
+ * The connector: junctions on a north-terminus line and a south-terminus line, each 1.5 km x k or more out.
+ * Small cities (k < 1) may fall back to junctions nearer the termini, or to one end at a terminus.
+ */
+function checkConnector(b: Built): Vec2[] {
+  const { rail } = b;
+  const k = Math.min(1, b.size / 15000);
+  const c = connectorPath(rail);
+  expect(c, 'connector').not.toBeNull();
+  const termOf: number[] = [];
+  for (const id of c!.ends) {
+    if (k < 1 && rail.nodes[id].station?.terminus) { termOf.push(id); continue; }
+    expect(rail.nodes[id].junction, `connector end ${id} is a junction`).toBe(true);
+    const l = rail.lines.find((x) => x.nodeIds.includes(id));
+    expect(l, `connector end ${id} on a line`).toBeDefined();
+    const lp = linePath(rail, l!);
+    if (k === 1) expect(lp.at.get(id)!, `connector junction ${id} from its terminus`).toBeGreaterThanOrEqual(1500 - 1);
+    termOf.push(l!.nodeIds[0]);
+  }
+  expect(new Set(termOf).size, 'connector joins lines of both termini').toBe(2);
+  // outside the grid (away from a terminus end)
+  const termini = rail.nodes.filter((n) => n.station?.terminus);
+  for (const { p } of samples(c!.pts, 10)) {
+    if (termini.some((n) => dist(n, p) <= 100)) continue;
+    expect(pointInPolygon(p, b.gridPolygon), 'connector inside grid').toBe(false);
+    expect(polyDist(p, b.gridPolygon), 'connector by grid').toBeGreaterThanOrEqual(40);
+  }
+  return c!.pts;
 }
 
 /** Radius of the circle through three points (Infinity when collinear). */
@@ -186,14 +234,17 @@ function riverRun({ rail, w }: Built, band: number): number {
   return best;
 }
 
-/** Longest stretch of an edge with consecutive points both within 30 m of the grid outline (m). */
+/** Longest stretch along any line (or the connector) with consecutive points both within 30 m of the grid outline (m). */
 function longestRingRun(b: Built): number {
+  const paths = b.rail.lines.map((l) => linePath(b.rail, l).pts);
+  const c = connectorPath(b.rail);
+  if (c) paths.push(c.pts);
   let best = 0;
-  for (const e of b.rail.edges) {
+  for (const pts of paths) {
     let run = 0;
-    for (let i = 1; i < e.pts.length; i++) {
-      const near = polyDist(e.pts[i - 1], b.gridPolygon) <= 30 && polyDist(e.pts[i], b.gridPolygon) <= 30;
-      run = near ? run + dist(e.pts[i - 1], e.pts[i]) : 0;
+    for (let i = 1; i < pts.length; i++) {
+      const near = polyDist(pts[i - 1], b.gridPolygon) <= 30 && polyDist(pts[i], b.gridPolygon) <= 30;
+      run = near ? run + dist(pts[i - 1], pts[i]) : 0;
       best = Math.max(best, run);
     }
   }
@@ -309,7 +360,7 @@ function checkModel(b: Built): void {
     expect(rail.nodes[l.nodeIds[0]].station?.terminus).toBe(true);
     linePath(rail, l); // every consecutive pair is an edge carrying the line
   });
-  linkPath(rail); // edges carrying no line form the link between the termini
+  checkConnector(b); // edges carrying no line form the connector between the termini' lines
   for (const e of rail.edges) {
     expect(e.tunnel).toBe(false);
     for (const id of e.lineIds) {
@@ -319,13 +370,16 @@ function checkModel(b: Built): void {
     }
   }
   for (const n of rail.nodes) if (n.station) expect(n.station.underground).toBe(false);
-  // a branch shares its trunk's nodes up to the junction
+  // lines share nodes only as a common prefix from their terminus, ending at a junction
   for (const l of rail.lines) {
-    const j = l.nodeIds.findIndex((id) => rail.nodes[id].junction);
-    if (j < 0) continue;
-    const other = rail.lines.find((o) => o !== l && o.nodeIds.indexOf(l.nodeIds[j]) === j);
-    expect(other, `line ${l.id} junction`).toBeDefined();
-    expect(other!.nodeIds.slice(0, j + 1)).toEqual(l.nodeIds.slice(0, j + 1));
+    for (const o of rail.lines) {
+      if (o === l) continue;
+      let p = 0;
+      while (p < l.nodeIds.length && p < o.nodeIds.length && l.nodeIds[p] === o.nodeIds[p]) p++;
+      if (p > 1) expect(rail.nodes[l.nodeIds[p - 1]].junction, `${l.id}/${o.id} part at a junction`).toBe(true);
+      const shared = l.nodeIds.filter((id) => o.nodeIds.includes(id)).length;
+      expect(shared, `${l.id}/${o.id} share only a prefix`).toBe(p);
+    }
   }
   // stations never on a bridge, never within 200 m of a junction
   const junctions = rail.nodes.filter((n) => n.junction);
@@ -348,13 +402,29 @@ describe('rail (full size)', () => {
           expect(r.mainline, `${l.id} mainline`).toBeGreaterThanOrEqual(380);
           expect(r.all, `${l.id} overall`).toBeGreaterThanOrEqual(190);
         }
-        // the link between the termini is all terminus approach
-        const link = linkPath(B[seed].rail);
-        expect(link).not.toBeNull();
-        let r = Infinity;
-        const sm = samples(link!, 50);
-        for (let i = 2; i < sm.length; i++) r = Math.min(r, circumradius(sm[i - 2].p, sm[i - 1].p, sm[i].p));
-        expect(r, 'link').toBeGreaterThanOrEqual(190);
+        // the connector: mainline radius away from its turnouts
+        const r = connectorRadii(checkConnector(B[seed]), 1);
+        expect(r.mainline, 'connector mainline').toBeGreaterThanOrEqual(380);
+        expect(r.all, 'connector overall').toBeGreaterThanOrEqual(190);
+      });
+
+      it('the connector crosses the river square-on on a bridge', () => {
+        const { rail, w } = B[seed];
+        const pts = checkConnector(B[seed]);
+        expect(w.side(pts[0]), 'connector ends on both banks').not.toBe(w.side(pts[pts.length - 1]));
+        const cl = w.bodies.find((x) => x.kind === 'river')!.centreline;
+        const free = rail.edges.filter((e) => e.lineIds.length === 0 && e.bridge && w.side(e.pts[0]) !== w.side(e.pts[e.pts.length - 1]));
+        expect(free.length).toBeGreaterThan(0);
+        for (const e of free) {
+          const a = e.pts[0], c = e.pts[e.pts.length - 1];
+          const m = { x: (a.x + c.x) / 2, y: (a.y + c.y) / 2 };
+          let i = 0;
+          for (let j = 1; j < cl.length - 1; j++) if (dist(cl[j], m) < dist(cl[i], m)) i = j;
+          const t = { x: cl[Math.min(cl.length - 1, i + 1)].x - cl[Math.max(0, i - 1)].x, y: cl[Math.min(cl.length - 1, i + 1)].y - cl[Math.max(0, i - 1)].y };
+          const d = { x: c.x - a.x, y: c.y - a.y };
+          const sin = Math.abs(t.x * d.y - t.y * d.x) / (Math.hypot(t.x, t.y) * Math.hypot(d.x, d.y));
+          expect(sin, `connector bridge ${e.id} angle`).toBeGreaterThanOrEqual(Math.sin(60 * Math.PI / 180));
+        }
       });
 
       it('6-9 line ends at the map edge, 50-80 stations, spacing 1-1.5 km', () => {
@@ -399,6 +469,17 @@ describe('rail (full size)', () => {
     });
   }
 
+  it('50-80 stations and 6-9 line ends on seeds 1-10, 21 and 28', () => {
+    const low: string[] = [];
+    for (const seed of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 21, 28]) {
+      const b = B[seed] ?? build(seed, 15000);
+      const stations = b.rail.nodes.filter((n) => n.station).length;
+      const ends = edgeEnds(b).length;
+      if (stations < 50 || stations > 80 || ends < 6 || ends > 9) low.push(`seed ${seed}: ${stations} stations, ${ends} ends`);
+    }
+    expect(low).toEqual([]);
+  }, 600000);
+
   it('holds for seeds 4 and 5', () => {
     for (const seed of [4, 5]) {
       const b = build(seed, 15000);
@@ -422,6 +503,7 @@ describe('rail in small cities', () => {
         const p = runPipeline(seed, { size, until: 'transfers' }) as Required<Pipeline>;
         const b: Built = { size, w: p.w, g: p.g, gridPolygon: p.gridPolygon, rail: p.rail };
         expect(edgeEnds(b).length).toBeGreaterThanOrEqual(2);
+        expect(connected(b.rail), 'connected').toBe(true);
         checkModel(b);
         const termini = p.rail.nodes.filter((n) => n.station?.terminus);
         const wet = termini.filter((n) => p.w.isWater(n.x, n.y)).map((n) => `${n.id} ${n.x.toFixed(0)},${n.y.toFixed(0)}`);
@@ -430,4 +512,46 @@ describe('rail in small cities', () => {
       });
     }
   }
+});
+
+describe('rail at size 6000', () => {
+  for (const seed of [1, 2, 3, 4]) {
+    it(`connected, with 2+ lines and a connector (seed ${seed})`, () => {
+      const b = build(seed, 6000);
+      expect(edgeEnds(b).length).toBeGreaterThanOrEqual(2);
+      expect(connected(b.rail), 'connected').toBe(true);
+      checkModel(b);
+    }, 60000);
+  }
+});
+
+describe('stationChainages', () => {
+  const sp = { min: 1000, max: 1500, ideal: 1200 };
+  const gaps = (prev: number, st: number[]): number[] => st.map((s, i) => s - (i ? st[i - 1] : prev));
+
+  it('spaces stations within min..max and ends at the far end', () => {
+    const st = stationChainages(10000, 0, [], sp);
+    expect(st[st.length - 1]).toBe(10000);
+    for (const g of gaps(0, st)) { expect(g).toBeGreaterThanOrEqual(1000); expect(g).toBeLessThanOrEqual(1500); }
+  });
+
+  it('counts the gap from the previous station before the piece', () => {
+    const st = stationChainages(5000, -900, [], sp);
+    expect(st[0]).toBeGreaterThanOrEqual(100);
+    expect(st[0]).toBeLessThanOrEqual(600);
+  });
+
+  it('never places a station in a banned interval', () => {
+    const banned: [number, number][] = [[1100, 1400], [5000, 5600]];
+    const st = stationChainages(9000, 0, banned, sp);
+    for (const s of st) for (const [a, c] of banned) expect(s >= a && s <= c, `station at ${s}`).toBe(false);
+  });
+
+  it('a long banned stretch still leaves stations beyond it', () => {
+    const st = stationChainages(12000, 0, [[1500, 7500]], sp);
+    expect(st.some((s) => s > 7500)).toBe(true);
+    expect(st[st.length - 1]).toBe(12000);
+    const after = st.filter((s) => s > 7500);
+    for (const g of gaps(after[0], after).slice(1)) expect(g).toBeLessThanOrEqual(1500);
+  });
 });
