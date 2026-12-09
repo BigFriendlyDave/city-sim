@@ -26,6 +26,14 @@ const INNER_MAX_CELLS = 1000; // 2.5 km2
 const INNER_PIECE = 800; // 2 km2
 /** Share of a district's cells that must lie near river/rail for the industrial draw. */
 const NEAR_SHARE = 0.3;
+/**
+ * Least terrace area at full size (km2, scaled by k^2), reached by turning the flattest villas into
+ * terraces (the steepest villa always stays). Each middle-ring district's villa/terrace draw is an
+ * independent coin (0.8 villa on slopes), so terrace land ranged from 22 to 41 km2 over seeds 1-6.
+ * Terraces hold about 2,100 plots/km2 against about 370 for villas, so that coin alone swung the
+ * full-size plot count by 30-40k and dropped seeds below the 150,000-plot floor.
+ */
+const TERRACE_MIN_KM2 = 38;
 const KMEANS_ITERS = 10;
 const NEAR_R = 600;
 const POLY_TOL = 10;
@@ -399,6 +407,7 @@ export function buildDistricts(
   const innerCells: number[] = [];
   const nearFrac: number[] = [];
   const u2s: number[] = [];
+  const slopes: number[] = [];
   for (let i = 0; i < D; i++) {
     const cells = cellLists[i];
     let slope = 0;
@@ -416,6 +425,7 @@ export function buildDistricts(
     for (const c of cells) if ((cx(c) - centre.x) ** 2 + (cy(c) - centre.y) ** 2 < 9e6) inner++;
     innerCells.push(inner);
     slope /= cells.length;
+    slopes.push(slope);
     dCentre.push(d);
     areas.push(cells.length * CELL_AREA);
     const u1 = rng.next(), u2 = rng.next(), u3 = rng.next();
@@ -468,6 +478,21 @@ export function buildDistricts(
       if (innerTen >= 0.5 * innerTotal) break;
       types[i] = 'tenement'; lean[i] = u2s[i] < 0.3 ? 'business' : 'housing';
       innerTen += innerCells[i];
+    }
+  }
+
+  // Terraces take at least TERRACE_MIN_KM2 (x k^2): the flattest villas become terraces (lowest
+  // mean slope first, then the draw that made them villas, then index).
+  {
+    const k = Math.min(1, size / 15000);
+    let terrace = 0;
+    for (let i = 1; i < D; i++) if (types[i] === 'terrace') terrace += areas[i];
+    const flattest = [...Array(D).keys()].filter((i) => types[i] === 'villa')
+      .sort((a, b) => slopes[a] - slopes[b] || u2s[b] - u2s[a] || a - b);
+    for (const i of flattest.slice(0, -1)) {
+      if (terrace >= TERRACE_MIN_KM2 * 1e6 * k * k) break;
+      types[i] = 'terrace'; lean[i] = 'housing';
+      terrace += areas[i];
     }
   }
 

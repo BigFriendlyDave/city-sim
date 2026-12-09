@@ -215,8 +215,22 @@ describe('water', () => {
   }
 });
 
+/** Every point of the grid quad on a 25 m lattice (interior and outline) is dry. */
+function expectGridDry(w: ReturnType<typeof generateWater>, gridPolygon: Vec2[]): void {
+  const [a, b, , d] = gridPolygon;
+  const nu = Math.ceil(dist(a, b) / 25), nv = Math.ceil(dist(a, d) / 25);
+  let wet = 0;
+  for (let i = 0; i <= nu; i++) {
+    for (let j = 0; j <= nv; j++) {
+      const x = a.x + ((b.x - a.x) * i) / nu + ((d.x - a.x) * j) / nv, y = a.y + ((b.y - a.y) * i) / nu + ((d.y - a.y) * j) / nv;
+      if (w.isWater(x, y) || w.side({ x, y }) !== 1) wet++;
+    }
+  }
+  expect(wet, 'grid lattice points in water or south of the river').toBe(0);
+}
+
 describe('main river meanders', () => {
-  for (const seed of [1, 2, 3]) {
+  for (const seed of [1, 2, 3, 4, 5, 6]) {
     it(`seed ${seed} at full size meanders, keeps the grid dry and the docks on the river`, () => {
       const t = generateTerrain(seed, SIZE);
       const w = generateWater(seed, t);
@@ -240,13 +254,8 @@ describe('main river meanders', () => {
         expect(d.polygon.every((p) => p.x < 0.35 * SIZE)).toBe(true);
         expect(touches(d.polygon, river.polygon)).toBe(true);
       }
-      const { gridPolygon } = placeCentre(seed, t, w);
-      for (let i = 0; i < 4; i++) {
-        const a = gridPolygon[i], b = gridPolygon[(i + 1) % 4];
-        const n = Math.ceil(dist(a, b) / 25);
-        for (let k = 0; k <= n; k++) expect(w.isWater(a.x + ((b.x - a.x) * k) / n, a.y + ((b.y - a.y) * k) / n)).toBe(false);
-      }
-      const c = placeCentre(seed, t, w).centre;
+      const { centre: c, gridPolygon } = placeCentre(seed, t, w);
+      expectGridDry(w, gridPolygon);
       expect(w.side(c)).toBe(1);
     }, 60000);
   }

@@ -4,17 +4,22 @@ import type { Plot } from '../model/types';
 // Dwellings and business units per plot, calibrated to the resident target.
 //
 // Houses (terrace, semi, detached, villa) always hold one dwelling. Calibration moves only three
-// levers: tenement floors (3-5, bias applied to a per-plot draw), flats block size (6-24) and
-// tower size (60-120). Each plot keeps a fixed uniform draw per lever, so a lever shifts every
+// levers: tenement floors (3-5, bias applied to a per-plot draw), flats block size (4-24) and
+// tower size (40-120). Each plot keeps a fixed uniform draw per lever, so a lever shifts every
 // plot of its type smoothly and the result is a pure function of (plots, lever state).
+//
+// The flats and tower floors were 6 and 60 until generator version 2. With 150,000+ plots, most of
+// them single-dwelling houses, every lever sat at its floor on several full-size seeds and
+// residents still landed at 757-778k, out of reach of the 725k target and close to the 800k cap.
+// Four-in-a-block cottage flats and 40-flat slab towers give the calibration room to come down.
 
 export const PEOPLE_PER_DWELLING = 2.1;
 export const TARGET_RESIDENTS = 725_000;
 const TOLERANCE = 0.05;
 const MAX_PASSES = 10;
 
-const FLATS_MIN = 6, FLATS_MAX = 24;
-const TOWER_MIN = 60, TOWER_MAX = 120;
+const FLATS_MIN = 4, FLATS_MAX = 24;
+const TOWER_MIN = 40, TOWER_MAX = 120;
 const FLOORS_MIN = 3, FLOORS_MAX = 5;
 
 /**

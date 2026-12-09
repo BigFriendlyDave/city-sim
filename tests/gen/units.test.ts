@@ -29,15 +29,15 @@ describe('units (size 6000, seed 1)', () => {
   it('houses hold exactly one dwelling', () => {
     for (const t of ['terrace', 'semi', 'detached', 'villa']) for (const q of byType(p.plots, t)) expect(q.dwellings).toBe(1);
   });
-  it('towers hold 60-120, flats 6-24 with "Flat n" labels', () => {
-    for (const q of byType(p.plots, 'tower')) { expect(q.dwellings).toBeGreaterThanOrEqual(60); expect(q.dwellings).toBeLessThanOrEqual(120); }
+  it('towers hold 40-120, flats 4-24 with "Flat n" labels', () => {
+    for (const q of byType(p.plots, 'tower')) { expect(q.dwellings).toBeGreaterThanOrEqual(40); expect(q.dwellings).toBeLessThanOrEqual(120); }
     for (const q of [...byType(p.plots, 'flats'), ...byType(p.plots, 'tower')]) {
       const su = subUnits(q);
       expect(su.length).toBe(q.dwellings);
       expect(su[0]).toBe('Flat 1');
       expect(su[su.length - 1]).toBe(`Flat ${q.dwellings}`);
     }
-    for (const q of byType(p.plots, 'flats')) { expect(q.dwellings).toBeGreaterThanOrEqual(6); expect(q.dwellings).toBeLessThanOrEqual(24); }
+    for (const q of byType(p.plots, 'flats')) { expect(q.dwellings).toBeGreaterThanOrEqual(4); expect(q.dwellings).toBeLessThanOrEqual(24); }
   });
   it('shop_with_flats: one business unit, 2-6 flats; other types have no sub-units', () => {
     const s = byType(p.plots, 'shop_with_flats');
@@ -63,35 +63,38 @@ describe('units (size 6000, seed 1)', () => {
   });
 });
 
+// Slow: six full-size cities, each built once and shared by every assertion on that seed.
 describe('calibration at full size', () => {
-  for (const seed of [1, 2, 3]) {
-    it(`seed ${seed}: calibration moves residents closer to 725k than the uncalibrated start`, () => {
-      const q = run(seed, 15000);
-      const resid = (): number => q.plots.reduce((a, x) => a + x.dwellings, 0) * 2.1;
-      const plots = q.plots.map((x) => ({ ...x, address: { ...x.address } }));
-      assignUnits(seed, plots, 725_000, 1, 0);
-      const before = plots.reduce((a, x) => a + x.dwellings, 0) * 2.1;
-      const after = resid();
-      console.log(`seed ${seed}: residents before calibration ${Math.round(before)}, after ${Math.round(after)}`);
-      expect(Math.abs(after - 725_000)).toBeLessThan(Math.abs(before - 725_000));
-      expect(after).toBeGreaterThanOrEqual(650_000);
-      expect(after).toBeLessThanOrEqual(800_000);
-    });
-  }
-  for (const seed of [1, 2, 3]) {
-    it(`seed ${seed}: residents within 650k-800k, levers stay in range`, () => {
-      const q = run(seed, 15000);
-      const dw = q.plots.reduce((a, x) => a + x.dwellings, 0);
-      const residents = dw * 2.1;
-      console.log(`seed ${seed}: dwellings ${dw}, residents ${Math.round(residents)}`);
+  const cache = new Map<number, Required<Pipeline>>();
+  const city = (seed: number): Required<Pipeline> => {
+    if (!cache.has(seed)) cache.set(seed, run(seed, 15000));
+    return cache.get(seed)!;
+  };
+  const residentsOf = (plots: Plot[]): number => plots.reduce((a, x) => a + x.dwellings, 0) * 2.1;
+  for (const seed of [1, 2, 3, 4, 5, 6]) {
+    it(`seed ${seed}: residents in band for seeds 1-6 (650k-800k), plots >= 150,000, levers in range`, () => {
+      const q = city(seed);
+      const residents = residentsOf(q.plots);
+      console.log(`seed ${seed}: plots ${q.plots.length}, dwellings ${Math.round(residents / 2.1)}, residents ${Math.round(residents)}`);
       expect(residents).toBeGreaterThanOrEqual(650_000);
       expect(residents).toBeLessThanOrEqual(800_000);
+      expect(q.plots.length).toBeGreaterThanOrEqual(150_000);
       for (const x of q.plots) {
         if (['terrace', 'semi', 'detached', 'villa'].includes(x.type)) expect(x.dwellings).toBe(1);
         if (x.type === 'tenement') { expect(x.dwellings).toBeGreaterThanOrEqual(6); expect(x.dwellings).toBeLessThanOrEqual(15); }
-        if (x.type === 'flats') { expect(x.dwellings).toBeGreaterThanOrEqual(6); expect(x.dwellings).toBeLessThanOrEqual(24); }
-        if (x.type === 'tower') { expect(x.dwellings).toBeGreaterThanOrEqual(60); expect(x.dwellings).toBeLessThanOrEqual(120); }
+        if (x.type === 'flats') { expect(x.dwellings).toBeGreaterThanOrEqual(4); expect(x.dwellings).toBeLessThanOrEqual(24); }
+        if (x.type === 'tower') { expect(x.dwellings).toBeGreaterThanOrEqual(40); expect(x.dwellings).toBeLessThanOrEqual(120); }
       }
-    });
+    }, 120_000);
+    if (seed <= 3) {
+      it(`seed ${seed}: calibration moves residents closer to 725k than the uncalibrated start`, () => {
+        const q = city(seed);
+        const plots = q.plots.map((x) => ({ ...x, address: { ...x.address } }));
+        assignUnits(seed, plots, 725_000, 1, 0);
+        const before = residentsOf(plots), after = residentsOf(q.plots);
+        console.log(`seed ${seed}: residents before calibration ${Math.round(before)}, after ${Math.round(after)}`);
+        expect(Math.abs(after - 725_000)).toBeLessThan(Math.abs(before - 725_000));
+      }, 120_000);
+    }
   }
-}, 120_000);
+}, 600_000);
