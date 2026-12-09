@@ -1,3 +1,4 @@
+import { pointAtChainage, polylineLength } from '../core/geom';
 import type { Vec2 } from '../core/geom';
 import { formatAddress } from '../gen/addressing';
 import { normaliseStreetName } from '../gen/names';
@@ -50,6 +51,10 @@ export class SearchIndex {
     for (const d of city.districts) {
       const k = norm(d.name);
       if (k) out.push({ key: k, label: d.name, at: districtCentroid(d), districtId: d.id });
+    }
+    for (const wb of city.water) {
+      const k = wb.name ? norm(wb.name) : '';
+      if (k && wb.centreline.length > 1) out.push({ key: k, label: wb.name!, at: pointAtChainage(wb.centreline, polylineLength(wb.centreline) / 2).pt });
     }
     for (const s of city.streets) {
       const k = norm(s.name);

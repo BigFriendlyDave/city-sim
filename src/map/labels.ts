@@ -1,7 +1,8 @@
 import type { Camera } from './camera';
-import { bbox, dist, pointAtChainage } from '../core/geom';
+import { bbox, dist, pointAtChainage, polylineLength } from '../core/geom';
 import type { Vec2 } from '../core/geom';
 import { SpatialGrid } from '../core/spatial';
+import { COLORS } from './style';
 import type { City, District, Plot, Street } from '../model/types';
 
 /** Label visibility by zoom level (Camera.zoomLevel). */
@@ -9,6 +10,12 @@ export const DISTRICT_MAX_Z = 4;
 export const MAIN_MIN_Z = 3;
 export const LOCAL_MIN_Z = 5;
 export const NUMBER_MIN_Z = 8;
+/** Zoom levels from which the main river and the tributaries are named. */
+export const RIVER_MIN_Z = 2;
+export const TRIBUTARY_MIN_Z = 4;
+/** Gap between repeats of a water name along its body (m), and half the span used to read the local heading (m). */
+const WATER_LABEL_GAP = 2500;
+const WATER_LABEL_HALF = 80;
 
 const MAX_NUMBERS = 1500;
 const STRAIGHT_COS = 0.966; // ~15 degrees from the run's first direction
@@ -34,8 +41,10 @@ export function districtCentroid(d: District): Vec2 {
 
 interface StreetAnchor { street: Street; x: number; y: number; angle: number; runLen: number; main: boolean }
 interface DistrictAnchor { name: string; x: number; y: number }
+interface WaterAnchor { name: string; x: number; y: number; angle: number; minZ: number; length: number }
 interface LabelData {
   districts: DistrictAnchor[];
+  water: WaterAnchor[];
   streets: SpatialGrid<StreetAnchor>;
   streetIndex: Map<string, Street>;
   plots: SpatialGrid<Plot> | null;
@@ -64,6 +73,27 @@ function longestRun(line: Vec2[]): { s0: number; s1: number } | null {
   return best.s1 > best.s0 ? best : null;
 }
 
+/** Label anchors along each named river: one per WATER_LABEL_GAP, heading read from the line either side, never upside down. */
+function waterAnchors(city: City): WaterAnchor[] {
+  const out: WaterAnchor[] = [];
+  for (const wb of city.water) {
+    if (!wb.name || wb.centreline.length < 2 || (wb.kind !== 'river' && wb.kind !== 'tributary')) continue;
+    const L = polylineLength(wb.centreline);
+    const n = Math.max(1, Math.round(L / WATER_LABEL_GAP));
+    for (let k = 0; k < n; k++) {
+      const s = (L * (k + 0.5)) / n;
+      const pt = pointAtChainage(wb.centreline, s).pt;
+      const a = pointAtChainage(wb.centreline, Math.max(0, s - WATER_LABEL_HALF)).pt, b = pointAtChainage(wb.centreline, Math.min(L, s + WATER_LABEL_HALF)).pt;
+      let angle = Math.atan2(b.y - a.y, b.x - a.x);
+      if (angle > Math.PI / 2) angle -= Math.PI;
+      else if (angle <= -Math.PI / 2) angle += Math.PI;
+      out.push({ name: wb.name, x: pt.x, y: pt.y, angle, minZ: wb.kind === 'river' ? RIVER_MIN_Z : TRIBUTARY_MIN_Z, length: L });
+    }
+  }
+  // longest bodies first so the main river wins collisions
+  return out.sort((p, q) => q.length - p.length || (p.name < q.name ? -1 : p.name > q.name ? 1 : 0) || p.x - q.x);
+}
+
 const cache = new WeakMap<City, LabelData>();
 
 function dataFor(city: City): LabelData {
@@ -85,7 +115,7 @@ function dataFor(city: City): LabelData {
     streets.insert(anchor, { minX: pt.x, minY: pt.y, maxX: pt.x, maxY: pt.y });
   }
   const districts = city.districts.map((dd) => ({ name: dd.name, ...districtCentroid(dd) }));
-  d = { districts, streets, streetIndex, plots: null, anchors: new Map() };
+  d = { districts, water: waterAnchors(city), streets, streetIndex, plots: null, anchors: new Map() };
   cache.set(city, d);
   return d;
 }
@@ -171,6 +201,25 @@ export function drawLabels(ctx: CanvasRenderingContext2D, city: City, cam: Camer
       ctx.save();
       ctx.translate(s.x, s.y);
       halo(ctx, text, '#4a5a6e');
+      ctx.restore();
+    }
+  }
+
+  if (z >= RIVER_MIN_Z) {
+    ctx.font = `italic 13px ${FONT}`;
+    for (const a of data.water) {
+      if (z < a.minZ || a.x < view.minX || a.x > view.maxX || a.y < view.minY || a.y > view.maxY) continue;
+      const s = cam.toScreen(a.x, a.y);
+      const w = textWidth(ctx, a.name);
+      const c = Math.abs(Math.cos(a.angle)), sn = Math.abs(Math.sin(a.angle));
+      const hw = (w * c + 13 * sn) / 2 + 2, hh = (w * sn + 13 * c) / 2 + 2;
+      const box = { x0: s.x - hw, y0: s.y - hh, x1: s.x + hw, y1: s.y + hh };
+      if (!placed.free(box)) continue;
+      placed.add(box);
+      ctx.save();
+      ctx.translate(s.x, s.y);
+      ctx.rotate(a.angle);
+      halo(ctx, a.name, COLORS.waterText);
       ctx.restore();
     }
   }

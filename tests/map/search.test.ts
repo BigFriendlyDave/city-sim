@@ -4,6 +4,7 @@ import { formatAddress } from '../../src/gen/addressing';
 import { subUnits } from '../../src/gen/units';
 import { SearchIndex } from '../../src/map/search';
 import { districtCentroid } from '../../src/map/labels';
+import { projectToPolyline } from '../../src/core/geom';
 import type { City, Plot } from '../../src/model/types';
 
 let city: City;
@@ -114,6 +115,16 @@ describe('SearchIndex', () => {
     });
     expect(n).toBeGreaterThan(1000);
     expect(bad.slice(0, 10)).toEqual([]);
+  });
+
+  it('finds the north-west tributary by name, at a point on its centreline', () => {
+    const trib = city.water.find((w) => w.id === 'tributary-nw')!;
+    expect(trib.name).toBeTruthy();
+    const r = idx.search(trib.name!);
+    expect(r.length).toBe(1);
+    expect(r[0].label).toBe(trib.name);
+    const d = projectToPolyline(trib.centreline, r[0].at).dist;
+    expect(d).toBeLessThan(50);
   });
 
   it('respects the limit', () => {

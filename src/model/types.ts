@@ -19,7 +19,7 @@ export interface GNode { id: number; x: number; y: number }
 export interface GEdge { id: number; a: number; b: number; pts: Vec2[] /* includes endpoints */; cls: RoadClass; width: number; bridge: boolean; streetId?: string }
 export interface Graph { nodes: GNode[]; edges: GEdge[] }
 export type WaterKind = 'river' | 'tributary' | 'canal' | 'dock';
-export interface WaterBody { id: string; kind: WaterKind; centreline: Vec2[]; width: number[] /* per vertex */; polygon: Vec2[] }
+export interface WaterBody { id: string; kind: WaterKind; centreline: Vec2[]; width: number[] /* per vertex */; polygon: Vec2[]; name?: string }
 export interface WaterNode { id: number; x: number; y: number; kind: 'landing' | 'lock' | 'junction' | 'end' }
 export interface WaterEdge { id: number; a: number; b: number; pts: Vec2[]; kind: 'river' | 'canal' }
 export interface RailNode { id: number; x: number; y: number; station?: { name: string; terminus: boolean } }

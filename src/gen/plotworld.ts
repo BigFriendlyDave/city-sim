@@ -8,7 +8,7 @@ import { slopeAt } from './terrain';
 import { Line, mergeIntervals, pointQuadDist2, polyBox, polyQuadOverlap, quadBox, quadCentre, quadSegDist2 } from './plotgeom';
 import type { Box } from './plotgeom';
 import {
-  ABUTMENT, CLS_RANK, CORNER_R, DEEP, GRID_CELL, MAX_SLOPE, RCELL, SPEC,
+  ABUTMENT, CLS_RANK, CORNER_R, DEEP, GRID_CELL, MAX_SLOPE, RCELL, RIVER_CLEAR, SPEC,
 } from './plotspec';
 import type { PlotCtx, SInfo } from './plotspec';
 import type { BuildingType, District, OpenSpace, Plot, ShoppingArea } from '../model/types';
@@ -70,6 +70,9 @@ export class PlotWorld {
   private readonly openPolys: Vec2[][] = [];
   private readonly stemHash = new Map<string, number>();
   private readonly fr = [0, 0, 0, 0];
+  /** Segments of the riverside-park tributary, and the 40 m cells within RIVER_CLEAR of them (candidate segment ids per cell). */
+  private readonly riverSegs: number[][] = [];
+  private readonly riverCells = new Map<number, number[]>();
 
   constructor(readonly seed: number, readonly ctx: PlotCtx) {
     const { size, roads } = ctx;
@@ -91,6 +94,7 @@ export class PlotWorld {
       }
     }
     this.buildSegGrid();
+    this.buildRiverClear();
     this.infos = this.buildInfos();
     for (const si of this.infos) this.infoById.set(si.st.id, si);
     this.buildJunctions();
@@ -230,10 +234,42 @@ export class PlotWorld {
     return false;
   }
 
-  /** Exact: the footprint meets water, rail corridor or an open space. */
+  /** Index the north-west tributary's segments so no plot comes within RIVER_CLEAR of its centreline. */
+  private buildRiverClear(): void {
+    const body = this.ctx.water?.find((b) => b.id === 'tributary-nw');
+    if (!body) return;
+    const { CN } = this;
+    for (let i = 1; i < body.centreline.length; i++) {
+      const a = body.centreline[i - 1], b = body.centreline[i];
+      const id = this.riverSegs.length;
+      this.riverSegs.push([a.x, a.y, b.x, b.y]);
+      const i0 = Math.max(0, Math.floor((Math.min(a.x, b.x) - RIVER_CLEAR) / CLEAN)), i1 = Math.min(CN - 1, Math.floor((Math.max(a.x, b.x) + RIVER_CLEAR) / CLEAN));
+      const j0 = Math.max(0, Math.floor((Math.min(a.y, b.y) - RIVER_CLEAR) / CLEAN)), j1 = Math.min(CN - 1, Math.floor((Math.max(a.y, b.y) + RIVER_CLEAR) / CLEAN));
+      for (let j = j0; j <= j1; j++) {
+        for (let k = i0; k <= i1; k++) {
+          const l = this.riverCells.get(j * CN + k);
+          if (l) l.push(id); else this.riverCells.set(j * CN + k, [id]);
+        }
+      }
+    }
+  }
+
+  private riverHit(q: Vec2[], box: Box): boolean {
+    if (this.riverCells.size === 0) return false;
+    const { CN } = this;
+    for (let j = Math.max(0, Math.floor(box.minY / CLEAN)); j <= Math.min(CN - 1, Math.floor(box.maxY / CLEAN)); j++) {
+      for (let i = Math.max(0, Math.floor(box.minX / CLEAN)); i <= Math.min(CN - 1, Math.floor(box.maxX / CLEAN)); i++) {
+        const l = this.riverCells.get(j * CN + i);
+        if (l) for (const id of l) { const g = this.riverSegs[id]; if (quadSegDist2(q, g[0], g[1], g[2], g[3]) < RIVER_CLEAR * RIVER_CLEAR) return true; }
+      }
+    }
+    return false;
+  }
+
+  /** Exact: the footprint meets water, rail corridor, an open space or the riverside clearance. */
   blockedQuad(q: Vec2[]): boolean {
     const box = quadBox(q), CN = this.CN;
-    if (this.openHit(q, box)) return true;
+    if (this.openHit(q, box) || this.riverHit(q, box)) return true;
     const i1 = Math.floor(box.maxX / CLEAN), j1 = Math.floor(box.maxY / CLEAN);
     let all = i1 < CN && j1 < CN && box.minX >= 0 && box.minY >= 0;
     for (let j = Math.floor(box.minY / CLEAN); all && j <= j1; j++) {

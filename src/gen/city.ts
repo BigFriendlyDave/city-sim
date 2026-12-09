@@ -1,5 +1,6 @@
 import { GENERATOR_VERSION } from '../model/types';
 import type { City, District, OpenSpace, Plot, ShoppingArea, Street, Terrain, Transfer } from '../model/types';
+import { pointAtChainage, polylineLength } from '../core/geom';
 import type { Vec2 } from '../core/geom';
 import { generateTerrain } from './terrain';
 import { generateWater } from './water';
@@ -12,7 +13,7 @@ import { buildRail } from './rail';
 import { buildDistricts } from './districts';
 import { buildLocalStreets } from './streets';
 import { assembleStreets } from './streetnet';
-import { nameDistricts, nameStations, nameStreets } from './names';
+import { nameDistricts, nameRivers, nameStations, nameStreets, riverStem } from './names';
 import type { Landmark } from './names';
 import { buildPlots } from './plots';
 import { assignAddresses } from './addressing';
@@ -116,6 +117,12 @@ export function runPipeline(seed: number, opts: RunOptions = {}): Partial<Pipeli
       for (const wb of p.w!.bodies) {
         if (wb.kind === 'canal' && wb.centreline.length) landmarks.push({ kind: 'canal', at: wb.centreline[Math.floor(wb.centreline.length / 2)], name: 'Canal' });
       }
+      nameRivers(seed, p.w!.bodies);
+      for (const wb of p.w!.bodies) {
+        if (wb.kind === 'tributary' && wb.name && wb.centreline.length) {
+          landmarks.push({ kind: 'river', at: pointAtChainage(wb.centreline, polylineLength(wb.centreline) / 2).pt, name: `${riverStem(wb.name)}side` });
+        }
+      }
       p.landmarks = landmarks;
       nameStreets(seed, p.streets!, p.districts!, p.t!, landmarks, p.g!);
     },
@@ -123,6 +130,7 @@ export function runPipeline(seed: number, opts: RunOptions = {}): Partial<Pipeli
       const res = buildPlots(seed, {
         size, terrain: p.t!, roads: p.g!, streets: p.streets!, districts: p.districts!, districtAt: p.districtAt!,
         isWater: p.w!.isWater, corridor: p.rail!.corridor, rail: p.rail!, centre: p.centre!, gridAngle: p.gridAngle!,
+        water: p.w!.bodies,
       });
       p.plots = res.plots; p.openSpaces = res.openSpaces; p.shopping = res.shopping;
     },

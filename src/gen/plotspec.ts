@@ -2,7 +2,7 @@ import type { Vec2 } from '../core/geom';
 import type { RoadGraph } from './roadgraph';
 import type { Line } from './plotgeom';
 import type {
-  BuildingType, District, DistrictType, OpenSpace, Plot, RailNode, RoadClass, ShoppingArea, Street, Terrain,
+  BuildingType, District, DistrictType, OpenSpace, Plot, RailNode, RoadClass, ShoppingArea, Street, Terrain, WaterBody,
 } from '../model/types';
 
 // Tables, constants and shared types for plot placement.
@@ -18,6 +18,8 @@ export interface PlotCtx {
   isWater(x: number, y: number): boolean;
   corridor(x: number, y: number): boolean;
   rail: { nodes: RailNode[] };
+  /** Water bodies; the named north-west tributary gets a riverside park. Optional so callers without water still work. */
+  water?: WaterBody[];
   centre: Vec2;
   /** Rotation of the centre street grid (placeCentre's gridAngle). */
   gridAngle: number;
@@ -37,6 +39,15 @@ export const PARK_STEP = 6;
 export const PARK_MARGIN = 6;
 export const PARK_MIN_AREA = 20000;
 export const PARK_TRIES = 18;
+/** No plot footprint comes this close (m) to the riverside-park tributary's centreline. */
+export const RIVER_CLEAR = 40;
+/** Riverside park: sampling step along the tributary (m), and how far from each bank the strip reaches (m). */
+export const RIVER_PARK_STEP = 25;
+export const RIVER_PARK_EXTENT: [number, number] = [60, 150];
+/** Shortest run of the strip kept as a park (m of tributary); shorter runs would fall under PARK_MIN_AREA. */
+export const RIVER_PARK_MIN_RUN = 300;
+/** A strip clipped narrower than this (m) by other water, rail or a bend is dropped there. */
+export const RIVER_PARK_MIN_EXTENT = 15;
 /** A plot of a lesser street keeps this far from a junction (m), plus a hair. */
 export const CORNER_R = 15.5;
 /** Gap kept beside a bridge (m). */

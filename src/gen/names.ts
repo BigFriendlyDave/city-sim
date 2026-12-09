@@ -2,7 +2,7 @@ import { dist, polylineLength, pointAtChainage } from '../core/geom';
 import type { Vec2 } from '../core/geom';
 import { makeRng, deriveSeed } from '../core/rng';
 import type { Rng } from '../core/rng';
-import type { District, DistrictType, RailNode, Street, Terrain } from '../model/types';
+import type { District, DistrictType, RailNode, Street, Terrain, WaterBody } from '../model/types';
 import { relabelEdges } from './streetnet';
 import { heightAt } from './terrain';
 import type { RoadGraph } from './roadgraph';
@@ -141,6 +141,43 @@ export function nameStations(nodes: RailNode[], districts: District[], districtA
     used.add(name);
     n.station.name = name;
   }
+}
+
+// ---- rivers ----
+
+/** Scottish-style river stems. Never a real Glasgow-area river (Clyde, Kelvin, Cart, Leven, Forth, Tay, Tweed). */
+export const RIVER_STEMS: readonly string[] = [
+  'Annan', 'Esk', 'Nith', 'Teviot', 'Ettrick', 'Spey', 'Deveron', 'Ythan', 'Ugie', 'Findhorn', 'Nairn', 'Lossie',
+  'Conon', 'Garry', 'Tummel', 'Isla', 'Almond', 'Earn', 'Ericht', 'Lyon', 'Fillan', 'Orchy', 'Etive', 'Lochy',
+  'Moriston', 'Oykel', 'Brora', 'Helmsdale', 'Naver', 'Thurso', 'Lunan', 'Eden', 'Leader', 'Gala', 'Yarrow',
+  'Ale', 'Jed', 'Blackadder', 'Biel', 'Girvan', 'Stinchar', 'Doon', 'Ayr', 'Irvine', 'Fruin', 'Endrick', 'Teith',
+  'Allan', 'Bervie', 'Cowie', 'Muick', 'Gairn', 'Feugh', 'Bogie', 'Urie', 'Carron',
+].filter((s) => !REAL_GLASGOW.includes(s.toLowerCase()));
+const RIVER_FORMS: readonly ((stem: string) => string)[] = [(s) => `River ${s}`, (s) => `${s} Water`, (s) => `White ${s}`];
+/** Body ids that get names, in drawing order. */
+const NAMED_RIVERS = ['river', 'tributary-nw', 'tributary-s'];
+
+/** The stem inside a river name ("River Esk", "Esk Water", "White Esk" -> "Esk"). */
+export function riverStem(name: string): string {
+  return name.replace(/^River /, '').replace(/^White /, '').replace(/ Water$/, '');
+}
+
+/**
+ * Name the main river and the two tributaries: three distinct stems, three distinct forms
+ * ("River <Stem>", "<Stem> Water", "White <Stem>"). Sets `name` on bodies with ids river,
+ * tributary-nw and tributary-s; any other body is left alone.
+ */
+export function nameRivers(seed: number, bodies: WaterBody[]): void {
+  const rng = makeRng(deriveSeed(seed, 'river-names'));
+  const stems = RIVER_STEMS.slice();
+  const forms = RIVER_FORMS.slice();
+  for (let i = forms.length - 1; i > 0; i--) { const j = rng.int(0, i); const f = forms[i]; forms[i] = forms[j]; forms[j] = f; }
+  NAMED_RIVERS.forEach((id, k) => {
+    const body = bodies.find((b) => b.id === id);
+    const j = rng.int(0, stems.length - 1);
+    const stem = stems.splice(j, 1)[0];
+    if (body) body.name = forms[k % forms.length](stem);
+  });
 }
 
 // ---- streets ----
@@ -321,6 +358,8 @@ export function nameStreets(
       [GENERIC_STEM[lm.kind], lm.kind === 'station' ? 'Road' : lm.kind === 'canal' ? 'Street' : chooseWord(s, infos[best], rng)],
       [dropSuffix(lm.name), chooseWord(s, infos[best], rng)],
     ];
+    // a river's streets take its stem first ("Eskside Road"), the generic "Riverside" only as a fallback
+    if (lm.kind === 'river') tries.reverse();
     for (const [stem, word] of tries) if (stem && assign(best, stem, word)) break;
   }
 

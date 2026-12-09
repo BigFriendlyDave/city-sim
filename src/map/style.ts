@@ -1,5 +1,6 @@
 export const COLORS = {
   water: '#a9cbe6',
+  waterText: '#4a7fa8',
   park: '#c8e0b4',
   land: '#f2efe6',
   outside: '#e4e0d3',

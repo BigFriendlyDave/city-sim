@@ -1,13 +1,17 @@
 import { makeRng, deriveSeed } from '../core/rng';
 import type { Rng } from '../core/rng';
 import { dcos, dsin } from '../core/dmath';
-import { dist, pointInPolygon, polygonArea } from '../core/geom';
+import { dist, pointAtChainage, pointInPolygon, polygonArea, polylineLength, projectToPolyline } from '../core/geom';
 import type { Vec2 } from '../core/geom';
 import { slopeAt } from './terrain';
 import { segDist2 } from './plotgeom';
-import { HOUSING, PARK_MARGIN, PARK_MIN_AREA, PARK_RAYS, PARK_STEP, PARK_TRIES, PCELL, TAU } from './plotspec';
+import {
+  HOUSING, PARK_MARGIN, PARK_MIN_AREA, PARK_RAYS, PARK_STEP, PARK_TRIES, PCELL, RIVER_PARK_EXTENT, RIVER_PARK_MIN_EXTENT,
+  RIVER_PARK_MIN_RUN, RIVER_PARK_STEP, TAU,
+} from './plotspec';
+import { riverStem } from './names';
 import type { PlotWorld } from './plotworld';
-import type { District, OpenSpace } from '../model/types';
+import type { District, OpenSpace, WaterBody } from '../model/types';
 
 /**
  * Parks and playing fields: star-shaped blobs grown by ray marching on an 8 m free-ground raster
@@ -131,6 +135,79 @@ export function placeOpenSpaces(w: PlotWorld): void {
     }
     return best;
   };
+
+  const districtAtPoint = (p: Vec2): District | undefined => w.dById.get(districtAt(p.x, p.y));
+  const trib = ctx.water?.find((b) => b.id === 'tributary-nw' && b.name);
+  if (trib) riversidePark(trib);
+
+  /**
+   * A park strip along each bank of the tributary, 60-150 m wide (noise-perturbed), in built-up
+   * districts other than edge-of-map estates. Roads are not avoided (they cross the strip), but
+   * other water, rail corridor and the map edge cut it short, and sample positions where the
+   * strip would fold over itself on the inside of a bend are dropped. Runs shorter than
+   * RIVER_PARK_MIN_RUN, or under PARK_MIN_AREA, are not kept.
+   */
+  function riversidePark(body: WaterBody): void {
+    const line = body.centreline;
+    const L = polylineLength(line);
+    const r = makeRng(deriveSeed(w.base, 'riverpark'));
+    const cum: number[] = [0];
+    for (let i = 1; i < line.length; i++) cum.push(cum[i - 1] + dist(line[i - 1], line[i]));
+    const halfWidth = (s: number): number => {
+      let i = 1;
+      while (i < line.length - 1 && cum[i] < s) i++;
+      const f = cum[i] === cum[i - 1] ? 0 : Math.min(1, Math.max(0, (s - cum[i - 1]) / (cum[i] - cum[i - 1])));
+      return (body.width[i - 1] + (body.width[i] - body.width[i - 1]) * f) / 2;
+    };
+    const [extLo, extHi] = RIVER_PARK_EXTENT;
+    const name = `${riverStem(body.name!)} Park`;
+    const n = Math.floor(L / RIVER_PARK_STEP) + 1;
+    /** Ground already inside an earlier strip (the two banks of a tight meander can reach each other). */
+    const taken = (x: number, y: number): boolean => openMask[Math.floor(y / PCELL) * PN + Math.floor(x / PCELL)] === 1;
+    for (const side of [1, -1]) {
+      const ph1 = r.range(0, TAU), ph2 = r.range(0, TAU);
+      const inner: Vec2[] = [], outer: Vec2[] = [];
+      const flush = (): void => {
+        if (outer.length * RIVER_PARK_STEP >= RIVER_PARK_MIN_RUN) {
+          const poly = outer.concat(inner.slice().reverse());
+          if (Math.abs(polygonArea(poly)) >= PARK_MIN_AREA) {
+            stampOpen(poly);
+            w.registerOpen(poly, w.openSpaces.length);
+            w.openSpaces.push({ id: `park-${w.openSpaces.length}`, kind: 'park', polygon: poly, name });
+          }
+        }
+        inner.length = 0; outer.length = 0;
+      };
+      for (let k = 0; k < n; k++) {
+        const s = Math.min(L, k * RIVER_PARK_STEP);
+        const c = pointAtChainage(line, s).pt;
+        const a = pointAtChainage(line, Math.max(0, s - 6)).pt, b = pointAtChainage(line, Math.min(L, s + 6)).pt;
+        const tl = dist(a, b) || 1;
+        const nx = (-(b.y - a.y) / tl) * side, ny = ((b.x - a.x) / tl) * side;
+        const hw = halfWidth(s);
+        // districts do not cover water, so ask on the bank (or the centreline, where a district does reach it)
+        const d = districtAtPoint({ x: c.x + nx * (hw + 4), y: c.y + ny * (hw + 4) }) ?? districtAtPoint(c);
+        let ext = 0;
+        if (d?.type !== 'estate') {
+          const want = extLo + (extHi - extLo) * (0.5 + 0.5 * (0.6 * dsin(s * 0.0032 + ph1) + 0.4 * dsin(s * 0.0075 + ph2)));
+          // march outward from just past the bank; stop at other water, rail, the map edge, or where the strip folds over itself
+          for (let m = 4; m <= want; m += 8) {
+            const q = { x: c.x + nx * (hw + m), y: c.y + ny * (hw + m) };
+            if (!(q.x >= 0 && q.y >= 0 && q.x < size && q.y < size) || w.natural(q.x, q.y) || taken(q.x, q.y)) break;
+            if (projectToPolyline(line, q).dist < (hw + m) * 0.85) break;
+            ext = m;
+          }
+          if (ext >= RIVER_PARK_MIN_EXTENT && !taken(c.x + nx * hw, c.y + ny * hw)) {
+            inner.push({ x: c.x + nx * hw, y: c.y + ny * hw });
+            outer.push({ x: c.x + nx * (hw + ext), y: c.y + ny * (hw + ext) });
+            continue;
+          }
+        }
+        flush();
+      }
+      flush();
+    }
+  }
 
   for (const d of ctx.districts) {
     const r = makeRng(deriveSeed(w.base, `park${d.id}`));

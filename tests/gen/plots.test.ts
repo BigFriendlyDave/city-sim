@@ -3,7 +3,7 @@ import { buildToNames } from './helpers';
 import { buildPlots } from '../../src/gen/plots';
 import type { PlotResult } from '../../src/gen/plots';
 import { SpatialGrid } from '../../src/core/spatial';
-import { convexOverlap, dist, pointAtChainage, pointInPolygon, polygonArea, projectToPolyline } from '../../src/core/geom';
+import { convexOverlap, dist, pointAtChainage, pointInPolygon, polygonArea, polylineLength, projectToPolyline } from '../../src/core/geom';
 import type { Vec2 } from '../../src/core/geom';
 import type { BuildingType, Plot, RoadClass } from '../../src/model/types';
 
@@ -15,7 +15,7 @@ function build(seed: number, size: number) {
   const t0 = performance.now();
   const res = buildPlots(seed, {
     size, terrain: b.t, roads: b.g, streets: b.streets, districts: b.districts, districtAt: b.districtAt,
-    isWater: b.w.isWater, corridor: b.rail.corridor, rail: b.rail, centre: b.centre, gridAngle: b.gridAngle,
+    isWater: b.w.isWater, corridor: b.rail.corridor, rail: b.rail, centre: b.centre, gridAngle: b.gridAngle, water: b.w.bodies,
   });
   return { ...b, ...res, ms: performance.now() - t0 };
 }
@@ -315,3 +315,39 @@ describe('buildPlots full size seed 1', () => {
   }, 60000);
   checkStructure(B, 4);
 }, 60000);
+
+describe('riverside park', () => {
+  it('follows the north-west tributary (seed 1, size 6000)', () => {
+    const B = build(1, 6000);
+    const trib = B.w.bodies.find((x) => x.id === 'tributary-nw')!;
+    expect(trib.name).toBeTruthy();
+    const stem = trib.name!.replace(/^River |^White | Water$/g, '');
+    const parks = B.openSpaces.filter((o) => o.kind === 'park' && o.name === `${stem} Park`);
+    expect(parks.length).toBeGreaterThanOrEqual(1);
+    const L = polylineLength(trib.centreline);
+    let inside = 0, covered = 0;
+    for (let s = 0; s <= L; s += 50) {
+      const p = pointAtChainage(trib.centreline, s).pt;
+      const d = B.districts.find((x) => x.id === B.districtAt(p.x, p.y));
+      if (!d || d.type === 'estate') continue;
+      inside++;
+      if (parks.some((o) => pointInPolygon(p, o.polygon) || polylineDist(p, o.polygon) <= 20)) covered++;
+    }
+    expect(inside).toBeGreaterThan(10);
+    expect(covered / inside).toBeGreaterThanOrEqual(0.6);
+    for (const pl of B.plots) {
+      for (const v of pl.footprint) expect(projectToPolyline(trib.centreline, v).dist).toBeGreaterThanOrEqual(40);
+    }
+  }, 120000);
+});
+
+function polylineDist(p: Vec2, poly: Vec2[]): number {
+  let best = Infinity;
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i], b = poly[(i + 1) % poly.length];
+    const dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy;
+    const k = l2 === 0 ? 0 : Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2));
+    best = Math.min(best, dist(p, { x: a.x + dx * k, y: a.y + dy * k }));
+  }
+  return best;
+}
