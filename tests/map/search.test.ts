@@ -4,7 +4,7 @@ import { formatAddress } from '../../src/gen/addressing';
 import { subUnits } from '../../src/gen/units';
 import { SearchIndex } from '../../src/map/search';
 import { districtCentroid } from '../../src/map/labels';
-import { projectToPolyline } from '../../src/core/geom';
+import { dist, projectToPolyline } from '../../src/core/geom';
 import type { City, Plot } from '../../src/model/types';
 
 let city: City;
@@ -129,5 +129,28 @@ describe('SearchIndex', () => {
 
   it('respects the limit', () => {
     expect(idx.search('1', 3).length).toBeLessThanOrEqual(3);
+  });
+});
+
+describe('SearchIndex stations', () => {
+  // seed 4 at size 4000 is the smallest seed/size here with a low-level tunnel line
+  const railCity = generateCity(4, { size: 4000 });
+  const railIdx = new SearchIndex(railCity);
+
+  it('finds an underground station by name, at the station node', () => {
+    const n = railCity.rail.nodes.find((x) => x.station?.underground)!;
+    expect(n).toBeTruthy();
+    const r = railIdx.search(n.station!.name.toLowerCase()).filter((x) => x.stationId === n.id);
+    expect(r).toHaveLength(1);
+    expect(r[0].label).toBe(`${n.station!.name} Station`);
+    expect(dist(r[0].at, n)).toBeLessThan(1);
+  });
+
+  it('finds every station by name', () => {
+    for (const n of railCity.rail.nodes) {
+      if (!n.station) continue;
+      const r = railIdx.search(n.station.name, 20);
+      expect(r.some((x) => x.stationId === n.id), n.station.name).toBe(true);
+    }
   });
 });

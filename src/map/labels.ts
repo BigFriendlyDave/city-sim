@@ -2,8 +2,9 @@ import type { Camera } from './camera';
 import { bbox, dist, pointAtChainage, polylineLength } from '../core/geom';
 import type { Vec2 } from '../core/geom';
 import { SpatialGrid } from '../core/spatial';
-import { COLORS } from './style';
-import type { City, District, Plot, Street } from '../model/types';
+import { COLORS, STATION_MIN_Z, STATION_NAME_MIN_Z, STATION_R_PX, UNDERGROUND_MIN_Z } from './style';
+import { stationEntrance } from './picking';
+import type { City, District, Plot, RailNode, Street } from '../model/types';
 
 /** Label visibility by zoom level (Camera.zoomLevel). */
 export const DISTRICT_MAX_Z = 4;
@@ -120,6 +121,46 @@ function dataFor(city: City): LabelData {
   return d;
 }
 
+/** Marker for one station: surface = filled disc, underground = ring plus a square entrance glyph at street level. */
+function drawStationMarker(ctx: CanvasRenderingContext2D, cam: Camera, n: RailNode, entrance: Vec2 | null): void {
+  const s = cam.toScreen(n.x, n.y);
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(s.x, s.y, STATION_R_PX, 0, Math.PI * 2);
+  if (n.station!.underground) {
+    ctx.fillStyle = COLORS.stationFill;
+    ctx.strokeStyle = COLORS.station;
+    ctx.fill();
+    ctx.stroke();
+    if (entrance) {
+      const e = cam.toScreen(entrance.x, entrance.y);
+      ctx.setLineDash([3, 2]);
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(s.x, s.y);
+      ctx.lineTo(e.x, e.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = COLORS.station;
+      ctx.strokeStyle = COLORS.stationFill;
+      ctx.lineWidth = 1.5;
+      ctx.fillRect(e.x - 4, e.y - 4, 8, 8);
+      ctx.strokeRect(e.x - 4, e.y - 4, 8, 8);
+      ctx.fillStyle = COLORS.stationFill;
+      ctx.beginPath();
+      ctx.moveTo(e.x - 2, e.y - 1.5);
+      ctx.lineTo(e.x + 2, e.y - 1.5);
+      ctx.lineTo(e.x, e.y + 1.5);
+      ctx.fill();
+    }
+  } else {
+    ctx.fillStyle = COLORS.station;
+    ctx.strokeStyle = COLORS.stationFill;
+    ctx.fill();
+    ctx.stroke();
+  }
+}
+
 interface Box { x0: number; y0: number; x1: number; y1: number }
 const overlaps = (a: Box, b: Box): boolean => a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
 
@@ -203,6 +244,28 @@ export function drawLabels(ctx: CanvasRenderingContext2D, city: City, cam: Camer
       halo(ctx, text, '#4a5a6e');
       ctx.restore();
     }
+  }
+
+  if (z >= STATION_MIN_Z) {
+    const stations = city.rail.nodes.filter((n) => n.station && z >= (n.station.underground ? UNDERGROUND_MIN_Z : STATION_MIN_Z)
+      && n.x >= view.minX && n.x <= view.maxX && n.y >= view.minY && n.y <= view.maxY);
+    ctx.font = `600 11px ${FONT}`;
+    ctx.textAlign = 'left';
+    for (const n of stations) {
+      const ent = n.station!.underground ? stationEntrance(city, n) : null;
+      drawStationMarker(ctx, cam, n, ent);
+      if (z < STATION_NAME_MIN_Z) continue;
+      const s = cam.toScreen(n.x, n.y);
+      const w = textWidth(ctx, n.station!.name);
+      const box = { x0: s.x + STATION_R_PX + 2, y0: s.y - 8, x1: s.x + STATION_R_PX + 6 + w, y1: s.y + 8 };
+      if (!placed.free(box)) continue;
+      placed.add(box);
+      ctx.save();
+      ctx.translate(s.x + STATION_R_PX + 4, s.y);
+      halo(ctx, n.station!.name, COLORS.stationText);
+      ctx.restore();
+    }
+    ctx.textAlign = 'center';
   }
 
   if (z >= RIVER_MIN_Z) {

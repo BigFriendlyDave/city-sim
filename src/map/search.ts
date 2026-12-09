@@ -6,9 +6,9 @@ import { subUnits } from '../gen/units';
 import type { City, Plot } from '../model/types';
 import { districtCentroid } from './labels';
 
-export interface SearchResult { label: string; at: Vec2; plotId?: string; streetId?: string; districtId?: number }
+export interface SearchResult { label: string; at: Vec2; plotId?: string; streetId?: string; districtId?: number; stationId?: number }
 
-interface Entry { key: string; label: string; at: Vec2; plot?: Plot; streetId?: string; districtId?: number }
+interface Entry { key: string; label: string; at: Vec2; plot?: Plot; streetId?: string; districtId?: number; stationId?: number }
 
 const SCAN_CAP = 5000;
 const cmpEntry = (a: Entry, b: Entry): number => (a.key < b.key ? -1 : a.key > b.key ? 1 : a.label < b.label ? -1 : a.label > b.label ? 1 : 0);
@@ -55,6 +55,10 @@ export class SearchIndex {
     for (const wb of city.water) {
       const k = wb.name ? norm(wb.name) : '';
       if (k && wb.centreline.length > 1) out.push({ key: k, label: wb.name!, at: pointAtChainage(wb.centreline, polylineLength(wb.centreline) / 2).pt });
+    }
+    for (const n of city.rail.nodes) {
+      const k = n.station ? norm(n.station.name) : '';
+      if (k) out.push({ key: k, label: `${n.station!.name} Station`, at: { x: n.x, y: n.y }, stationId: n.id });
     }
     for (const s of city.streets) {
       const k = norm(s.name);
@@ -108,13 +112,14 @@ export class SearchIndex {
         out.push({ label, at: en.at, plotId: en.plot.id });
         return;
       }
-      const id = en.plot ? `p${en.plot.id}` : en.streetId !== undefined ? `s${en.streetId}` : `d${en.districtId}`;
+      const id = en.plot ? `p${en.plot.id}` : en.streetId !== undefined ? `s${en.streetId}` : en.stationId !== undefined ? `t${en.stationId}` : `d${en.districtId}`;
       if (seen.has(id + en.key)) return;
       seen.add(id + en.key);
       const r: SearchResult = { label: en.label, at: en.at };
       if (en.plot) r.plotId = en.plot.id;
       if (en.streetId !== undefined) r.streetId = en.streetId;
       if (en.districtId !== undefined) r.districtId = en.districtId;
+      if (en.stationId !== undefined) r.stationId = en.stationId;
       out.push(r);
     };
     // exact matches first, then prefix matches in key order

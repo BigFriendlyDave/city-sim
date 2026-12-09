@@ -1,6 +1,7 @@
 import { formatAddress } from '../gen/addressing';
 import { subUnits } from '../gen/units';
-import type { City, Plot } from '../model/types';
+import type { City, Plot, RailNode } from '../model/types';
+import { stationInfo } from './picking';
 import type { SearchResult } from './search';
 
 export const SUBUNIT_COLLAPSE_OVER = 6;
@@ -15,6 +16,7 @@ export interface UI {
   setSeed(text: string): void;
   setStats(city: City | null): void;
   showPlot(plot: Plot | null, city: City | null): void;
+  showStation(node: RailNode | null, city: City | null): void;
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, id?: string, cls?: string): HTMLElementTagNameMap[K] {
@@ -36,7 +38,7 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
   btn.textContent = 'New city';
   const search = el('input', 'search');
   search.type = 'search';
-  search.placeholder = 'Search address, street or district';
+  search.placeholder = 'Search address, street, district or station';
   search.autocomplete = 'off';
   search.setAttribute('aria-label', 'Search');
   const drop = el('div', 'results');
@@ -90,6 +92,27 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
       if (!city) { stats.textContent = 'Generating…'; return; }
       const s = city.stats;
       stats.textContent = `${Math.round(s.residents).toLocaleString('en-GB')} residents · ${s.dwellings.toLocaleString('en-GB')} dwellings · ${s.plots.toLocaleString('en-GB')} plots · generated in ${(s.genMs / 1000).toFixed(1)} s`;
+    },
+    showStation(node, city) {
+      panel.textContent = '';
+      if (!node?.station || !city) { panel.hidden = true; return; }
+      panel.hidden = false;
+      const info = stationInfo(city, node);
+      const h = el('h2');
+      h.textContent = `${info.name} Station`;
+      panel.append(h);
+      const rows: [string, string][] = [
+        ['Type', info.underground ? 'Underground' : 'Surface'],
+        ['Served by', `${info.lineIds.length === 1 ? 'Line' : 'Lines'} ${info.lineIds.join(', ')}`],
+      ];
+      if (info.street) rows.push(['Entrance', info.street]);
+      const dl = el('dl');
+      for (const [k, v] of rows) {
+        const dt = el('dt'); dt.textContent = k;
+        const dd = el('dd'); dd.textContent = v;
+        dl.append(dt, dd);
+      }
+      panel.append(dl);
     },
     showPlot(plot, city) {
       panel.textContent = '';
