@@ -183,6 +183,11 @@ function rasterise(polys: Vec2[][], size: number): { isWater(x: number, y: numbe
 
 interface Mark { s: number; pt: Vec2; id?: number; kind?: WaterNode['kind'] }
 
+/** Marks sorted by chainage, ties kept in the order given. */
+function sortMarks(marks: Mark[]): Mark[] {
+  return marks.map((m, i) => ({ m, i })).sort((a, b) => a.m.s - b.m.s || a.i - b.i).map((x) => x.m);
+}
+
 /** Split a polyline into graph edges at the marks (sorted by s), creating nodes as needed. */
 function addChain(nodes: WaterNode[], edges: WaterEdge[], pts: Vec2[], marks: Mark[], kind: 'river' | 'canal'): void {
   const cum: number[] = [0];
@@ -389,7 +394,7 @@ function routeCanal(
     found.sort((p, q) => q.size - p.size || Math.abs(p.dl) - Math.abs(q.dl) || p.dl - q.dl);
     // Clean routes (every pass clear of the rest) from the levels tried; the median by length is taken, so
     // the canal is neither the leanest nor the most sprawling the band allows.
-    const clean: { canal: Vec2[]; len: number; poundLen: number }[] = [];
+    const clean: { canal: Vec2[]; len: number; poundLen: number; idx: number }[] = [];
     for (const f of found.slice(0, CANAL_LEVELS_TRIED)) {
       const pound = poundFrom(f.start, f.goal, band, f.heuristic);
       if (!pound) continue;
@@ -397,9 +402,9 @@ function routeCanal(
       const flight = flightFrom(pound[pound.length - 1], endHeading(pound));
       if (!flight) continue;
       const canal = pound.concat(flight.slice(1));
-      if (selfClear(canal, CANAL_SELF_GAP)) clean.push({ canal, len: polylineLength(canal), poundLen: polylineLength(pound) });
+      if (selfClear(canal, CANAL_SELF_GAP)) clean.push({ canal, len: polylineLength(canal), poundLen: polylineLength(pound), idx: clean.length });
     }
-    clean.sort((a, b) => a.len - b.len);
+    clean.sort((a, b) => a.len - b.len || a.idx - b.idx);
     if (clean.length) {
       const pick = clean[clean.length >> 1];
       return { pts: pick.canal, pound: { length: pick.poundLen, band } };
@@ -667,12 +672,12 @@ export function generateWater(seed: number, t: Terrain): Water {
   const sJ = rcum[jIdx];
   const rLand = landingMarks(rTotal, RIVER_LANDING_STEP, [sJ]);
   rLand.forEach((m) => { m.pt = pointAtChainage(riverPts, m.s).pt; });
-  const rMarks: Mark[] = [
+  const rMarks = sortMarks([
     { s: 0, pt: riverPts[0], kind: 'end' as const },
     ...rLand,
     { s: sJ, pt: riverPts[jIdx], kind: 'junction' as const },
     { s: rTotal, pt: riverPts[riverPts.length - 1], kind: 'end' as const },
-  ].sort((a, b) => a.s - b.s);
+  ]);
   addChain(nodes, edges, riverPts, rMarks, 'river');
   const junctionId = nodes.findIndex((n) => n.kind === 'junction');
 
@@ -715,12 +720,12 @@ export function generateWater(seed: number, t: Terrain): Water {
   }
   const cLand = landingMarks(cTotal, CANAL_LANDING_STEP, lockIdx.map((i) => ccum[i]));
   cLand.forEach((m) => { m.pt = pointAtChainage(canalPts, m.s).pt; });
-  const cMarks: Mark[] = [
+  const cMarks = sortMarks([
     { s: 0, pt: canalPts[0], kind: 'end' as const },
     ...lockIdx.map((i): Mark => ({ s: ccum[i], pt: canalPts[i], kind: 'lock' })),
     ...cLand,
     { s: cTotal, pt: canalPts[canalPts.length - 1], id: junctionId },
-  ].sort((a, b) => a.s - b.s);
+  ]);
   addChain(nodes, edges, canalPts, cMarks, 'canal');
 
   const raster = rasterise(bodies.map((b) => b.polygon), size);

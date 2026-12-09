@@ -264,9 +264,9 @@ export function planNetwork(ctx: CostCtx, rng: Rng, centre: Vec2, gridPolygon: V
     specs.slice(1).reduce((best, sp) => (up(sp) > up(best) ? sp : best)).term = 0;
   }
   for (const term of [0, 1]) {
-    const mine = specs.filter((sp) => sp.term === term)
-      .map((sp) => ({ sp, want: relOf(term, datan2(sp.goal.y - termini[term].y, sp.goal.x - termini[term].x) / DEG) }))
-      .sort((a, b) => a.want - b.want || a.sp.bearing - b.sp.bearing);
+    const mine = specs.map((sp, idx) => ({ sp, idx })).filter(({ sp }) => sp.term === term)
+      .map(({ sp, idx }) => ({ sp, idx, want: relOf(term, datan2(sp.goal.y - termini[term].y, sp.goal.x - termini[term].x) / DEG) }))
+      .sort((a, b) => a.want - b.want || a.sp.bearing - b.sp.bearing || a.idx - b.idx);
     let prev = -Infinity;
     for (const m of mine) {
       m.sp.slot = Math.min(FAN, Math.max(-FAN, m.want, prev + FAN_SEP));
