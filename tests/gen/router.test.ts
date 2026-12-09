@@ -98,6 +98,42 @@ describe('routeCurved', () => {
     expect(minRadius(p)).toBeGreaterThanOrEqual(150 * 0.95);
   });
 
+  it('never returns null for fixed headings in free space (sweep)', () => {
+    const bad: string[] = [];
+    for (const R of [150, 200, 300, 400]) {
+      for (const D of [1000, 2000, 3000, 6000]) {
+        for (let i = 0; i < 12; i++) {
+          const bearing = (i * 2 * Math.PI) / 12 + 0.1;
+          const sh = bearing + ((i % 5) - 2) * 0.3;
+          const eh = bearing + (((i * 3) % 5) - 2) * 0.3;
+          const goal = { x: D * dcos(bearing), y: D * dsin(bearing) };
+          const p = routeCurved({ x: 0, y: 0 }, goal, { minRadius: R, startHeading: sh, endHeading: eh, cost: free });
+          const tag = `R${R} D${D} i${i}`;
+          if (!p) { bad.push(tag + ' null'); continue; }
+          if (minRadius(p, 25) < R * 0.99) bad.push(`${tag} radius ${minRadius(p, 25)}`);
+          if (dist(p[0], { x: 0, y: 0 }) > 1e-6 || dist(p[p.length - 1], goal) > 1e-6) bad.push(tag + ' ends');
+          const n = p.length;
+          const wrap = (x: number) => { const m = ((x % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI); return Math.min(m, 2 * Math.PI - m); };
+          const lead = wrap(Math.atan2(p[1].y - p[0].y, p[1].x - p[0].x) - sh);
+          const trail = wrap(Math.atan2(p[n - 1].y - p[n - 2].y, p[n - 1].x - p[n - 2].x) - eh);
+          const near = (x: number) => x < 0.02;
+          if (!near(lead) || !near(trail)) bad.push(`${tag} tangent ${lead} ${trail}`);
+        }
+      }
+    }
+    expect(bad).toEqual([]);
+  });
+
+  it('fails fast on an unreachable 15 km goal', () => {
+    const cost = sampled((q) => (Math.abs(q.x - 7000) < 30 ? Infinity : 1));
+    let calls = 0;
+    const t0 = performance.now();
+    const r = routeCurved({ x: 0, y: 0 }, { x: 15000, y: 0 }, { minRadius: 400, cost: (a, b) => { calls++; return cost(a, b); } });
+    expect(r).toBeNull();
+    expect(performance.now() - t0).toBeLessThan(200);
+    expect(calls).toBeLessThan(150_000);
+  });
+
   it('calls cost a bounded number of times', () => {
     let calls = 0;
     routeCurved({ x: 0, y: 0 }, { x: 15000, y: 0 }, { minRadius: 400, cost: (a, b) => { calls++; return dist(a, b); } });

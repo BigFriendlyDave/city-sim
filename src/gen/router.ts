@@ -5,8 +5,12 @@ import type { Vec2 } from '../core/geom';
 const DEFAULT_STEP = 100;
 /** Default number of heading states. */
 const DEFAULT_HEADINGS = 32;
-/** Default safety cap on expanded search states. */
-const DEFAULT_MAX_EXPAND = 400_000;
+/** Default cap on expanded search states: this many per move-length of straight-line distance... */
+const EXPAND_PER_MOVE = 400;
+/** ...but never fewer than this. */
+const MIN_MAX_EXPAND = 50_000;
+/** A final connector may be at most this factor longer than the straight line (plus two moves). */
+const CONNECTOR_DETOUR = 1.5;
 /** Spacing of the returned path, metres. */
 const OUTPUT_SPACING = 25;
 /** Default sampling interval of `minRadius`, metres. */
@@ -27,10 +31,22 @@ export interface RouteOpts {
   headings?: number; // heading states, default 32
   startHeading?: number; // radians; undefined = free
   endHeading?: number; // radians; undefined = free
-  cost(a: Vec2, b: Vec2): number; // >= distance; Infinity = forbidden
-  maxExpand?: number; // safety cap; default 400_000
+  /**
+   * Cost of travelling a -> b, >= distance; Infinity = forbidden. It is called with the endpoints of
+   * straight moves of about `step` metres (and final connector legs), not with the smoothed path: the
+   * arc fillets deviate from those chords by up to ~2-7 m, so callers should buffer forbidden zones.
+   */
+  cost(a: Vec2, b: Vec2): number;
+  /** Safety cap on expanded states; default max(50000, 400 * distance / moveLength) (a 15 km goal: 60000). */
+  maxExpand?: number;
 }
 
+/*
+ * Limits. Every search move has length L = max(step, 2R tan(bin/2)) (about 100 m for R <= 400, 197 m for
+ * R = 1000). A goal closer than about 2L with fixed start/end headings may be unreachable (null).
+ * Worst case (unreachable goal) costs about 3 cost() calls per expanded state, up to maxExpand states:
+ * ~100k calls (~0.15 s with a trivial cost) for a 15 km goal at the default cap.
+ */
 const len = (a: Vec2, b: Vec2): number => Math.sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y));
 
 /** Signed smallest difference a - b, in (-PI, PI]. */
@@ -83,8 +99,27 @@ export function minRadius(pts: Vec2[], sample = RADIUS_SAMPLE): number {
   return best;
 }
 
+/** Remove vertices (and repeats) where the path does not turn, so fillets see whole straight runs. */
+function dropCollinear(v: Vec2[]): Vec2[] {
+  const out: Vec2[] = [v[0]];
+  for (let i = 1; i < v.length; i++) {
+    if (len(out[out.length - 1], v[i]) < EPS) continue;
+    while (out.length >= 2 && i < v.length) {
+      const a = out[out.length - 2];
+      const b = out[out.length - 1];
+      const cr = (b.x - a.x) * (v[i].y - b.y) - (b.y - a.y) * (v[i].x - b.x);
+      const dt = (b.x - a.x) * (v[i].x - b.x) + (b.y - a.y) * (v[i].y - b.y);
+      if (Math.abs(cr) < 1e-9 * len(a, b) * len(b, v[i]) && dt > 0) out.pop();
+      else break;
+    }
+    out.push(v[i]);
+  }
+  return out;
+}
+
 /** Replace each corner of a polyline with a tangent circular arc of radius R. */
-function fillet(v: Vec2[], R: number): Vec2[] {
+function fillet(raw: Vec2[], R: number): Vec2[] {
+  const v = dropCollinear(raw);
   const out: Vec2[] = [v[0]];
   for (let i = 1; i < v.length - 1; i++) {
     const a = v[i - 1];
@@ -131,8 +166,7 @@ export function routeCurved(start: Vec2, goal: Vec2, opts: RouteOpts): Vec2[] | 
   const R = opts.minRadius;
   const step = opts.step ?? DEFAULT_STEP;
   const H = opts.headings ?? DEFAULT_HEADINGS;
-  const maxExpand = opts.maxExpand ?? DEFAULT_MAX_EXPAND;
-  const cost = opts.cost;
+    const cost = opts.cost;
   const bin = TWO_PI / H;
   const halfTan = dsin(bin / 2) / dcos(bin / 2);
   const L = Math.max(step, 2 * R * halfTan);
@@ -140,6 +174,7 @@ export function routeCurved(start: Vec2, goal: Vec2, opts: RouteOpts): Vec2[] | 
   const fit = (l: number): number => 2 * datan2(l, 2 * R) + 1e-9;
   const kmax = Math.max(1, Math.floor(fit(L) / bin));
   const cell = step * CELL_FRACTION;
+  const maxExpand = opts.maxExpand ?? Math.max(MIN_MAX_EXPAND, Math.floor((EXPAND_PER_MOVE * len(start, goal)) / L));
 
   // heading bins are aligned to startHeading so the first move leaves exactly along it
   const base = opts.startHeading ?? 0;
@@ -153,17 +188,10 @@ export function routeCurved(start: Vec2, goal: Vec2, opts: RouteOpts): Vec2[] | 
   const hasStart = opts.startHeading !== undefined;
   const hasEnd = opts.endHeading !== undefined;
   const S: Vec2 = hasStart ? { x: start.x + L * dcos(base), y: start.y + L * dsin(base) } : start;
-  const T: Vec2 = hasEnd
-    ? { x: goal.x - L * dcos(opts.endHeading as number), y: goal.y - L * dsin(opts.endHeading as number) }
-    : goal;
+  const T: Vec2 = goal;
   let extra = 0;
   if (hasStart) {
     const c = cost(start, S);
-    if (!(c < Infinity)) return null;
-    extra += c;
-  }
-  if (hasEnd) {
-    const c = cost(T, goal);
     if (!(c < Infinity)) return null;
     extra += c;
   }
@@ -236,7 +264,7 @@ export function routeCurved(start: Vec2, goal: Vec2, opts: RouteOpts): Vec2[] | 
   const seed = (h: number): void => {
     const id = addState(S.x, S.y, h, 0, -1);
     best.set(keyOf(S.x, S.y, h), 0);
-    push(len(S, T), id);
+    push(len(S, T) + extra, id);
   };
   if (hasStart) seed(0);
   else for (let h = 0; h < H; h++) seed(h);
@@ -250,8 +278,8 @@ export function routeCurved(start: Vec2, goal: Vec2, opts: RouteOpts): Vec2[] | 
       for (let s = pparent[id]; s >= 0; s = pparent[s]) verts.push({ x: px[s], y: py[s] });
       verts.reverse();
       if (hasStart) verts.unshift({ x: start.x, y: start.y });
-      if (len(verts[verts.length - 1], T) > EPS) verts.push({ x: T.x, y: T.y });
-      if (hasEnd) verts.push({ x: goal.x, y: goal.y });
+      verts.push({ x: px[id], y: py[id] });
+      if (len(verts[verts.length - 1], goal) > EPS) verts.push({ x: goal.x, y: goal.y });
       return resample(fillet(verts, R), OUTPUT_SPACING);
     }
     const x = px[id];
@@ -265,21 +293,49 @@ export function routeCurved(start: Vec2, goal: Vec2, opts: RouteOpts): Vec2[] | 
     const free = pparent[id] < 0 && !hasStart; // no incoming direction to respect
     const hAng = base + h * bin;
 
-    // try to finish: one last move onto T that respects the turn limits at both ends
-    const dT = len({ x, y }, T);
-    if (dT <= L + EPS) {
-      let ok = true;
-      if (dT < EPS) {
-        ok = !hasEnd || Math.abs(angleDiff(hAng, endAngle)) <= fit(L);
-      } else {
-        const dir = datan2(T.y - y, T.x - x);
-        const lim = fit(Math.min(dT, L));
-        if (!free && Math.abs(angleDiff(dir, hAng)) > lim) ok = false;
-        if (ok && hasEnd && Math.abs(angleDiff(endAngle, dir)) > lim) ok = false;
+    if (hasEnd) {
+      // constructive finish: carry on along the heading to a point W on the line back from the goal along
+      // endHeading, turn there by one fillet, and run straight into the goal along endHeading
+      const ex = dcos(endAngle);
+      const ey = dsin(endAngle);
+      const dx = goal.x - x;
+      const dy = goal.y - y;
+      const det = ux[h] * ey - uy[h] * ex;
+      let wx = NaN;
+      let wy = NaN;
+      let a = 0;
+      let s = 0;
+      if (Math.abs(det) > EPS) {
+        a = (dx * ey - dy * ex) / det;
+        s = (ux[h] * dy - uy[h] * dx) / det;
+        wx = goal.x - s * ex;
+        wy = goal.y - s * ey;
+      } else if (Math.abs(ux[h] * dy - uy[h] * dx) < 1e-6 && ux[h] * dx + uy[h] * dy > 0) {
+        a = len({ x, y }, goal);
+        wx = goal.x;
+        wy = goal.y;
       }
-      if (ok) {
-        const c = dT < EPS ? 0 : cost({ x, y }, T);
-        if (c < Infinity) push(g + c + extra, addState(T.x, T.y, h, g + c, id, true));
+      if (wx === wx && a >= 0 && s >= -EPS && a + s <= CONNECTOR_DETOUR * len({ x, y }, goal) + 2 * L) {
+        const turn = Math.abs(angleDiff(endAngle, hAng));
+        const t = R * (dsin(turn / 2) / dcos(turn / 2));
+        // the corner may use half of the (merged) segment behind it, the whole last leg
+        const behind = pparent[id] >= 0 || hasStart ? (L + a) / 2 : a;
+        if (turn < PI - 0.1 && (turn < 1e-6 || (t <= behind && t + OUTPUT_SPACING <= s))) {
+          const c1 = a < EPS ? 0 : cost({ x, y }, { x: wx, y: wy });
+          const c2 = c1 < Infinity && s > EPS ? cost({ x: wx, y: wy }, goal) : 0;
+          if (c1 + c2 < Infinity) push(g + c1 + c2, addState(wx, wy, h, g + c1 + c2, id, true));
+        }
+      }
+    } else {
+      // free end: one last move onto the goal, turning at most what a fillet allows
+      const dT = len({ x, y }, T);
+      if (dT <= L + EPS) {
+        let ok = true;
+        if (dT >= EPS && !free) ok = Math.abs(angleDiff(datan2(T.y - y, T.x - x), hAng)) <= fit(Math.min(dT, L));
+        if (ok) {
+          const c = dT < EPS ? 0 : cost({ x, y }, T);
+          if (c < Infinity) push(g + c, addState(T.x, T.y, h, g + c, id, true));
+        }
       }
     }
 
