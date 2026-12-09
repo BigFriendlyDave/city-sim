@@ -127,7 +127,7 @@ export function buildDistricts(
   const barrier = new Uint8Array(N);
   const mark = (c: number): void => { barrier[c] = 1; };
   for (const e of roads.edges) {
-    if (e.cls !== 'main' && e.cls !== 'motorway') continue;
+    if ((e.cls !== 'main' && e.cls !== 'motorway') || roads.isRemoved(e.id)) continue;
     for (let i = 0; i + 1 < e.pts.length; i++) traverse(e.pts[i].x, e.pts[i].y, e.pts[i + 1].x, e.pts[i + 1].y, W, mark);
   }
   for (const e of rail.edges) {
@@ -384,7 +384,7 @@ export function buildDistricts(
   const nearEdge = (p: Vec2): boolean => p.x < 100 || p.y < 100 || p.x > size - 100 || p.y > size - 100;
   // Business parks sit at radial main-road ends on the boundary (motorway contact alone does not count).
   for (const e of roads.edges) {
-    if (e.cls === 'main') {
+    if (e.cls === 'main' && !roads.isRemoved(e.id)) {
       const a = e.pts[0], b = e.pts[e.pts.length - 1];
       if (nearEdge(a)) mark2(a);
       if (nearEdge(b)) mark2(b);

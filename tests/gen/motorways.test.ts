@@ -2,7 +2,11 @@ import { describe, it, expect, beforeAll } from 'vitest';
 import { buildToDistricts, buildToNames, checkMotorwayClearance, graphHash, improperCrossings } from './helpers';
 import { buildPlots } from '../../src/gen/plots';
 import { RoadGraph } from '../../src/gen/roadgraph';
-import { chooseInterchanges } from '../../src/gen/motorways';
+import { buildMotorways, chooseInterchanges, CONN_FAR } from '../../src/gen/motorways';
+import { generateTerrain } from '../../src/gen/terrain';
+import { generateWater } from '../../src/gen/water';
+import { placeCentre, buildCentreGrid } from '../../src/gen/centre';
+import { buildMainRoads } from '../../src/gen/mainroads';
 import { minRadius } from '../../src/gen/router';
 import { runPipeline, type Pipeline } from '../../src/gen/city';
 import { STREET_WORDS } from '../../src/gen/names';
@@ -99,7 +103,44 @@ function checkRouteBasics(b: B): void {
   // width and class; the routes cover every motorway edge
   const all = new Set(motorRoutes.flat());
   for (const id of all) { expect(g.edges[id].cls).toBe('motorway'); expect(g.edges[id].width).toBe(24); }
-  for (const e of g.edges) if (e.cls === 'motorway' && !g.isRemoved(e.id)) expect(all.has(e.id)).toBe(true);
+  for (const e of g.edges) if (e.cls === 'motorway') expect(all.has(e.id), `motorway edge ${e.id} in a route${g.isRemoved(e.id) ? ' (removed)' : ''}`).toBe(true);
+}
+
+/** Terrain to buildMotorways alone (no later stage), with the removed-edge count and edge count just before it. */
+function motorStage(seed: number, size: number, hooks: { failSpurConnectors?: boolean } = {}) {
+  const t = generateTerrain(seed, size), w = generateWater(seed, t);
+  const pc = placeCentre(seed, t, w);
+  const g = new RoadGraph(size);
+  buildCentreGrid(seed, t, pc.centre, pc.gridAngle, g, w.isWater);
+  buildMainRoads(seed, t, w, pc.centre, g, pc.gridPolygon);
+  const removed = (): number => g.edges.filter((e) => g.isRemoved(e.id)).length;
+  const r0 = removed(), n0 = g.edges.length;
+  const m = buildMotorways(seed, t, w, pc.centre, pc.gridPolygon, g, hooks);
+  return { g, m, size, n0, newlyRemoved: removed() - r0 };
+}
+
+/**
+ * After buildMotorways: no edge it added or split is left removed (nothing was added then taken away), unless
+ * `allowRemoved`; the routes cover every live motorway edge; each connector is live, at most CONN_FAR long, and
+ * no main edge the stage made ends in a stub (a degree-1 node off the map edge: a connector left by a dropped spur).
+ */
+function checkMotorStage(r: ReturnType<typeof motorStage>, allowRemoved = false): void {
+  const { g, m, size, n0 } = r;
+  if (!allowRemoved) expect(r.newlyRemoved, `removed edges after buildMotorways (${m.dropped.join('; ')})`).toBe(0);
+  const inRoutes = new Set(m.routes.flat());
+  for (const e of g.edges) if (e.cls === 'motorway' && !g.isRemoved(e.id)) expect(inRoutes.has(e.id), `motorway edge ${e.id} in a route`).toBe(true);
+  for (const ids of m.connectors) {
+    expect(ids.length).toBeGreaterThan(0);
+    for (const id of ids) { expect(g.isRemoved(id)).toBe(false); expect(g.edges[id].cls).toBe('main'); }
+    expect(ids.reduce((n, id) => n + polylineLength(g.edges[id].pts), 0)).toBeLessThanOrEqual(CONN_FAR + 1);
+  }
+  const stubs: string[] = [];
+  for (let id = n0; id < g.edges.length; id++) {
+    const e = g.edges[id];
+    if (e.cls !== 'main' || g.isRemoved(id)) continue;
+    for (const n of [e.a, e.b]) if (g.degree(n) === 1 && boundaryDist(g.nodes[n], size) > 1) stubs.push(`edge ${id} node ${n}`);
+  }
+  expect(stubs, 'main stubs left by the motorway stage').toEqual([]);
 }
 
 /** Grid sides (0 north, 1 east, 2 south, 3 west) the inner motorway runs beside, 300-1000 m off the grid. */
@@ -332,6 +373,13 @@ describe('motorways, full size seeds 1-6', () => {
   it('limited access, grade separation, connectivity', () => {
     for (const seed of FULL) { checkAccess(built.get(seed)!); console.log(`GAPS seed ${seed}: ${gapLog.splice(0).join(' | ')}`); }
   }, 120000);
+  it('no edge added then removed; connectors live and ≤ CONN_FAR; no inner interchange gap left open', () => {
+    for (const seed of FULL) {
+      const r = motorStage(seed, 15000);
+      checkMotorStage(r);
+      expect(r.m.dropped.filter((d) => d.startsWith('inner: interchange gap')), `seed ${seed}`).toEqual([]);
+    }
+  }, 120000);
   it('adds under 0.5 s', async () => {
     const { buildMotorways } = await import('../../src/gen/motorways');
     const { generateTerrain } = await import('../../src/gen/terrain');
@@ -358,8 +406,22 @@ describe('motorways, size 6000 seeds 1-8', () => {
       checkRouteBasics(b);
       checkAccess(b);
       gapLog.splice(0);
+      checkMotorStage(motorStage(seed, 6000));
     }, 60000);
   }
+});
+
+describe('motorways: a spur dropped after it was added', () => {
+  it('takes its connectors with it (forced: every spur\'s connectors fail)', () => {
+    for (const [seed, size] of [[1, 6000], [2, 15000]]) {
+      const r = motorStage(seed, size, { failSpurConnectors: true });
+      expect(r.m.dropped.some((d) => /^spur .* interchange gap not closed$/.test(d)), r.m.dropped.join('; ')).toBe(true);
+      expect(r.newlyRemoved).toBeGreaterThan(0);
+      checkMotorStage(r, true);
+      // every removed edge is a motorway or a main road the stage made (a connector)
+      for (const e of r.g.edges) if (r.g.isRemoved(e.id)) expect(e.cls === 'motorway' || (e.cls === 'main' && e.id >= r.n0), `removed ${e.cls} ${e.id}`).toBe(true);
+    }
+  }, 120000);
 });
 
 describe('motorways determinism', () => {

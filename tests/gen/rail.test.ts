@@ -341,17 +341,21 @@ function check(b: Built, full: boolean): void {
     if (wet) continue;
     if (isDryGapBridge(re.pts, L, w.isWater)) continue;
     railBridges++;
-    expect(L).toBeLessThanOrEqual(80.5);
     const rb = boxOf(re.pts, 1);
-    let hit = false;
-    for (let k = 0; k < rail.edges.length && !hit; k++) {
+    let hits = 0;
+    for (let k = 0; k < rail.edges.length; k++) {
       if (!overlap(rb, boxes[k]) || rail.edges[k].tunnel) continue;
       const ra = rail.edges[k];
+      let hit = false;
       for (let i = 1; i < re.pts.length && !hit; i++) {
         for (let j = 1; j < ra.pts.length && !hit; j++) hit = !!segIntersect(re.pts[i - 1], re.pts[i], ra.pts[j - 1], ra.pts[j]);
       }
+      if (hit) hits++;
     }
-    expect(hit).toBe(true);
+    expect(hits).toBeGreaterThan(0);
+    // BRIDGE_MAX (80 m); one bridge over two tracks by a junction may be longer where 80 m cannot span both
+    // formations (rail.ts markSpans), but never past two spans
+    expect(L, `road bridge ${re.id} over ${hits} rail edges`).toBeLessThanOrEqual(hits >= 2 ? 160.5 : 80.5);
   }
   if (full) expect(railBridges).toBeGreaterThan(0);
 
@@ -689,14 +693,18 @@ describe('rail at size 6000', () => {
   }
 });
 
-describe('low-level lines at size 6000, seeds 1-12', () => {
+describe('low-level lines at size 6000, seeds 1-20', () => {
   // at least one line from size 6000 up: if the strict rules lay none, the k < 1 last resort does
-  for (let seed = 1; seed <= 12; seed++) {
+  for (let seed = 1; seed <= 20; seed++) {
     it(`seed ${seed} has a low-level line`, () => {
       const b = build(seed, 6000);
       expect(b.rail.lines.filter((l) => l.kind === 'lowlevel').length).toBeGreaterThanOrEqual(1);
       checkLowLevel(b);
     }, 60000);
+  }
+  // the whole network passes check() at seeds 13-20 (branch turnouts that braided with their trunk at 15, 17, 18)
+  for (let seed = 13; seed <= 20; seed++) {
+    it(`seed ${seed}: network check`, () => check(build(seed, 6000), false), 60000);
   }
   it('seed 99 needs the last resort, and passes under its rules', () => {
     const b = build(99, 6000);

@@ -58,6 +58,7 @@ export function buildRail(
 
   const roadMask = new Mask(size), motorMask = new Mask(size);
   for (const e of roads.edges) {
+    if (roads.isRemoved(e.id)) continue;
     if (e.cls === 'main' || e.cls === 'motorway') roadMask.stamp(e.pts, ROAD_NEAR);
     if (e.cls === 'motorway') motorMask.stamp(e.pts, STATION_MOTORWAY_CLEAR);
   }

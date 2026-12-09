@@ -531,6 +531,8 @@ export function planNetwork(ctx: CostCtx, rng: Rng, centre: Vec2, gridPolygon: V
           const rest = route(arc[arc.length - 1], goal, { radius: MAIN_RADIUS, startHeading: h0 + sg * TURNOUT_ANGLE, gridFree: 0, railFree: 0 });
           if (!rest) continue;
           const made: Piece = { pts: arc.concat(rest.slice(1)), terminus: tp.terminus, parent: ti, sJ: s, bearing, line: '' };
+          // a turnout off a trunk curving the same way can braid with it just past the junction
+          if (crossesTrack(made.pts)) continue;
           junctions[ti].push(s);
           pieces.push(made);
           junctions.push([]);

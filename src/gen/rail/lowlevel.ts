@@ -55,6 +55,8 @@ const JUNCTION_STEP = 200;
 const HALF_TRIES = 8;
 /** ...and LATER_TRIES for a second line (one line is enough). */
 const LATER_TRIES = 2;
+/** ...and RELAXED_TRIES per half of a last-resort line (see PORTAL_CROSS_RELAXED). */
+const RELAXED_TRIES = 24;
 /** Reachability flood cell (m). */
 const FLOOD_CELL = 20;
 /** After a try, other junctions on that piece and side within this distance (m, x k) are not tried. */
@@ -263,8 +265,11 @@ export function planLowLevel(ctx: CostCtx, rng: Rng, net: Network, roads: RoadGr
     return { pts, portal, end };
   };
 
-  /** The half leaving V on heading h0 (into tunnel) to a junction, not on the piece of `not`; null if none routes. */
-  const routeHalf = (V: Vec2, h0: number, not: LineEnd | null, maxTries: number): Half | null => {
+  /**
+   * The half leaving V on heading h0 (into tunnel) to a junction, not on the piece of `not`, that `accept` takes
+   * (the second half must not cross the first); null if none routes.
+   */
+  const routeHalf = (V: Vec2, h0: number, not: LineEnd | null, maxTries: number, accept: (h: Half) => boolean = () => true): Half | null => {
     interface Cand { pi: number; s: number; sg: number; P: Vec2; h: number; arc: Vec2[]; D: number; score: number }
     const cands: Cand[] = [];
     net.pieces.forEach((pc, pi) => {
@@ -335,7 +340,7 @@ export function planLowLevel(ctx: CostCtx, rng: Rng, net: Network, roads: RoadGr
         // MAIN_RADIUS from the end of the easement, or from nearer the portal
         if (surfaceRadiusOk(pts, cum, portal)) {
           const half = finish({ piece: c.pi, s: c.s }, D, pts, cum, portal);
-          if (half) return half;
+          if (half && accept(half)) return half;
           continue;
         }
         tight = true;
@@ -352,7 +357,7 @@ export function planLowLevel(ctx: CostCtx, rng: Rng, net: Network, roads: RoadGr
           const cum2 = cumulative(pts2);
           if (!surfaceRadiusOk(pts2, cum2, portal)) continue;
           const half = finish({ piece: c.pi, s: c.s }, D, pts2, cum2, portal);
-          if (half) return half;
+          if (half && accept(half)) return half;
         }
       }
     }
@@ -374,11 +379,11 @@ export function planLowLevel(ctx: CostCtx, rng: Rng, net: Network, roads: RoadGr
       const V = { x: grid.c.x + grid.u.x * lv.x + grid.v.x * lv.y, y: grid.c.y + grid.u.y * lv.x + grid.v.y * lv.y };
       if (isWater(V.x, V.y) || water.side(V) !== 1) continue;
       const hu = datan2(grid.u.y, grid.u.x);
-      const maxTries = plans.length ? LATER_TRIES : HALF_TRIES;
+      const maxTries = plans.length ? LATER_TRIES : relax > 0 ? RELAXED_TRIES : HALF_TRIES;
       const east = routeHalf(V, hu, null, maxTries);
       if (!east) continue;
-      const west = routeHalf(V, hu + PI, east.end, maxTries);
-      if (!west || crosses(east.pts, west.pts)) continue;
+      const west = routeHalf(V, hu + PI, east.end, maxTries, (h) => !crosses(east.pts, h.pts));
+      if (!west) continue;
       // one polyline, west junction to east junction
       const wPts = west.pts.slice().reverse();
       const sV = cumulative(west.pts)[west.pts.length - 1];
@@ -395,6 +400,10 @@ export function planLowLevel(ctx: CostCtx, rng: Rng, net: Network, roads: RoadGr
         const before = stations.length;
         for (const s of [sV + j * spacing, sV - j * spacing]) if (stations.length < UG_STATIONS[1] && okStation(s)) stations.push(s);
         if (stations.length === before) break;
+      }
+      // last resort: a second station anywhere further along the tunnel than the spacing
+      for (let d = spacing; relax > 0 && stations.length < UG_STATIONS[0] && d < portals[1] - portals[0]; d += 10) {
+        for (const s of [sV + d, sV - d]) if (stations.length < UG_STATIONS[0] && okStation(s)) stations.push(s);
       }
       if (stations.length < UG_STATIONS[0]) continue;
       stations.sort((a, b) => a - b);

@@ -37,7 +37,7 @@ const CLUSTER_SNAP = 1.2;
 const BRANCH_SNAP = 3;
 /** Connector roads (class main) from a motorway to the nearest main road where no crossing serves (m). */
 const CONN_MAX = 600;
-const CONN_FAR = 2000;
+export const CONN_FAR = 2000;
 const CONN_STEP = 50;
 /** Spurs (and inner motorway ends that follow a radial) run this far (m) beside their main radial. */
 const BESIDE = 350;
@@ -247,15 +247,15 @@ function connectorTo(g: RoadGraph, p: Vec2, dir: Vec2, isWater: (x: number, y: n
 
 /**
  * Close every gap over IC_MAX along a motorway (already in the graph, traced as pts) with connector
- * interchanges; returns the new interchange chainages and whether every gap is now closed. With `dry`, only
+ * interchanges; returns the new interchange chainages, whether every gap is now closed and each connector's edge ids. With `dry`, only
  * finds where they would go (the motorway need not be in the graph yet). ics: interchange chainages (ascending); the ends are interchanges if startIc/endIc,
  * else city-boundary ends (no minimum spacing there). New interchanges keep IC_MIN from the others
  * and BRANCH_CLEAR from any crossing.
  */
 function addConnectors(
   g: RoadGraph, pts: Vec2[], ics: number[], cr: Crossing[], isWater: (x: number, y: number) => boolean, dry = false,
-): { added: number[]; closed: boolean } {
-  const added: number[] = [];
+): { added: number[]; closed: boolean; ids: number[][] } {
+  const added: number[] = [], ids: number[][] = [];
   let closed = true;
   const L = polylineLength(pts);
   const marks = [{ s: 0, ic: ics.length > 0 && ics[0] < 1 }];
@@ -277,7 +277,11 @@ function addConnectors(
           const { pt, dir } = pointAtChainage(pts, sc);
           const q = connectorTo(g, pt, dir, isWater, pass ? CONN_FAR : CONN_MAX);
           if (!q) continue;
-          if (!dry && !g.addPolyline([pt, q], 'main', MAIN_WIDTH, { snap: BRANCH_SNAP }).length) continue;
+          if (!dry) {
+            const e = g.addPolyline([pt, q], 'main', MAIN_WIDTH, { snap: BRANCH_SNAP });
+            if (!e.length) continue;
+            ids.push(e);
+          }
           placed = sc;
           added.push(sc);
           break;
@@ -287,19 +291,19 @@ function addConnectors(
       a = { s: placed, ic: true };
     }
   }
-  return { added, closed };
+  return { added, closed, ids };
 }
 
 /**
  * A motorway with no interchange onto the main network (small cities, where no main road crosses
  * it cleanly and it is shorter than IC_MAX) gets one connector interchange: the chainage nearest
  * the middle, BRANCH_CLEAR from any crossing, preferring IC_MIN from the fixed branch points.
- * Returns true when one was added.
+ * Returns the connector's edge ids, or null when none was added.
  */
 function forceConnector(
   g: RoadGraph, pts: Vec2[], fixed: number[], cr: Crossing[], isWater: (x: number, y: number) => boolean,
   gaps = [IC_MIN, BRANCH_CLEAR, 0],
-): boolean {
+): number[] | null {
   const L = polylineLength(pts);
   for (const gap of gaps) {
     for (let o = 0; o <= L / 2; o += CONN_STEP) {
@@ -309,11 +313,13 @@ function forceConnector(
         if (cr.some((c) => Math.abs(c.s - sc) < BRANCH_CLEAR) || fixed.some((f) => Math.abs(f - sc) < gap + IC_EPS)) continue;
         const { pt, dir } = pointAtChainage(pts, sc);
         const q = connectorTo(g, pt, dir, isWater);
-        if (q && g.addPolyline([pt, q], 'main', MAIN_WIDTH, { snap: BRANCH_SNAP }).length) return true;
+        if (!q) continue;
+        const ids = g.addPolyline([pt, q], 'main', MAIN_WIDTH, { snap: BRANCH_SNAP });
+        if (ids.length) return ids;
       }
     }
   }
-  return false;
+  return null;
 }
 
 /**
@@ -418,14 +424,18 @@ function bearingGap(a: number, b: number): number {
  *   left without a node and the motorway is carried over it on a bridge piece (RoadGraph
  *   addPolyline gradeSeparated). Railways are built later: buildRail's road-over-rail spans then
  *   bridge the motorway over each railway. Water crossings are bridged here (markCrossings).
- * A spur that cannot be routed, or whose gaps between interchanges cannot be closed, is dropped; a motorway left
- * with no way onto the main network gets a forced connector or is removed. Each drop is noted in `dropped`.
- * Returns per motorway (inner first) its edge ids, through splits (ids are invalid after compact()).
+ * A spur that cannot be routed, or whose gaps between interchanges a dry run of its connectors cannot close, is
+ * dropped before it is added; should the real connectors still fail, the spur and its connectors are removed. A
+ * motorway left with no way onto the main network gets a forced connector, or every motorway and connector is
+ * removed. Each drop, and an inner gap left open, is noted in `dropped`. Returns per motorway (inner first) its
+ * edge ids, and the connector main roads' edge ids, through splits (ids are invalid after compact()).
+ * `hooks.failSpurConnectors` (tests only) treats every spur's real connectors as failed, forcing that removal.
  * `centre` is unused (the grid outline places everything); it keeps the stage signature uniform.
  */
 export function buildMotorways(
   seed: number, t: Terrain, water: Water, centre: Vec2, gridPolygon: Vec2[], roads: RoadGraph,
-): { routes: number[][]; dropped: string[] } {
+  hooks: { failSpurConnectors?: boolean } = {},
+): { routes: number[][]; connectors: number[][]; dropped: string[] } {
   void centre;
   const size = t.size;
   const k = Math.min(1, size / 15000);
@@ -686,7 +696,7 @@ export function buildMotorways(
   }
   if (!inner) {
     dropped.push('inner: no route');
-    return { routes: [], dropped };
+    return { routes: [], connectors: [], dropped };
   }
   motorMask.stamp(inner, MOTOR_CLEAR);
   const innerCum = cumulative(inner);
@@ -694,8 +704,8 @@ export function buildMotorways(
   const crIn = crossings(roads, inner, isWater);
 
   // ---- spurs ----
-  // Main radials' boundary ends, with their bearings from the grid centre; candidates keep SPUR_SEP (+ margin)
-  // from the inner motorway's ends.
+  // Main radials' boundary ends, with their bearings from the grid centre; candidates keep INNER_END_SEP
+  // (+ SPUR_SEP_MARGIN) from the inner motorway's ends (endSep), and SPUR_SEP (+ margin) from each other (sepPlan).
   const innerEnds = [brg(inner[0]), brg(inner[inner.length - 1])];
   const cands = spurCands(innerEnds, usedEnds, SPUR_SEP_MARGIN);
   // The seed picks one set of SPURS[0..1] candidates pairwise sepPlan apart (fewer when none fits).
@@ -806,7 +816,14 @@ export function buildMotorways(
   const routes: number[][] = [];
   routes.push(roads.addPolyline(inner, 'motorway', MOTORWAY_WIDTH, { snap: CLUSTER_SNAP, gradeSeparated: { junctions: picked.filter((c) => !c.fixed).map((c) => c.pt) } }));
   let innerIcs = picked.map((c) => c.s);
-  innerIcs = innerIcs.concat(addConnectors(roads, inner, innerIcs, crIn, isWater).added).sort((a, b) => a - b);
+  const connectors: number[][] = [];
+  const innerConn = (): void => {
+    const conn = addConnectors(roads, inner!, innerIcs, crIn, isWater);
+    connectors.push(...conn.ids);
+    innerIcs = innerIcs.concat(conn.added).sort((a, b) => a - b);
+    if (!conn.closed) dropped.push('inner: interchange gap not closed');
+  };
+  innerConn();
 
   let lost = false;
   const placedSpurs: { pts: Vec2[]; ics: number[]; cr: Crossing[] }[] = [];
@@ -816,20 +833,29 @@ export function buildMotorways(
     const cr = crossings(roads, pts, isWater).filter((c) => c.s > BRANCH_CLEAR);
     const rc = [{ s: 0, fixed: true, pt: start }].concat(cr.filter((c) => c.ok).map((c) => ({ s: c.s, fixed: false, pt: c.pt })));
     const rp = chooseInterchanges(rc).map((i) => rc[i]);
+    const notMotor = (c: Crossing): boolean => c.s > BRANCH_CLEAR && roads.edges[c.eid].cls !== 'motorway';
+    // a gap over IC_MAX that no connector would close: drop the spur before anything is added
+    if (!addConnectors(roads, pts, rp.map((c) => c.s), cr.filter(notMotor), isWater, true).closed) {
+      dropped.push(`spur at ${(brg(pts[pts.length - 1]) / DEG).toFixed(0)} deg: interchange gap not closed`);
+      lost = true;
+      innerIcs = innerIcs.filter((s) => s !== sp.s);
+      continue;
+    }
     const ids = roads.addPolyline(pts, 'motorway', MOTORWAY_WIDTH, { snap: BRANCH_SNAP, gradeSeparated: { junctions: rp.filter((c) => !c.fixed).map((c) => c.pt) } });
-    const conn = addConnectors(roads, pts, rp.map((c) => c.s), crossings(roads, pts, isWater).filter((c) => c.s > BRANCH_CLEAR && roads.edges[c.eid].cls !== 'motorway'), isWater);
-    if (!conn.closed) {
-      // a gap over IC_MAX that no connector closes: drop the spur
-      roads.removeEdges(roads.lineage(ids));
+    const conn = addConnectors(roads, pts, rp.map((c) => c.s), crossings(roads, pts, isWater).filter(notMotor), isWater);
+    if (!conn.closed || hooks.failSpurConnectors) {
+      // the dry run closed every gap but the real one did not: remove the spur and its connectors
+      roads.removeEdges(roads.lineage([...ids, ...conn.ids.flat()]));
       innerIcs = innerIcs.filter((s) => s !== sp.s);
       dropped.push(`spur at ${(brg(pts[pts.length - 1]) / DEG).toFixed(0)} deg: interchange gap not closed`);
       lost = true;
       continue;
     }
     routes.push(ids);
+    connectors.push(...conn.ids);
     placedSpurs.push({ pts, ics: rp.map((c) => c.s).concat(conn.added).sort((a, b) => a - b), cr });
   }
-  if (lost) innerIcs = innerIcs.concat(addConnectors(roads, inner, innerIcs, crIn, isWater).added).sort((a, b) => a - b);
+  if (lost) innerConn();
 
   // Every motorway must reach the main network: the inner through an interchange of its own or a spur's.
   const reach = (): boolean => {
@@ -842,13 +868,17 @@ export function buildMotorways(
     const all = [{ pts: inner, ics: innerIcs, cr: crIn }, ...placedSpurs];
     let done = false;
     for (const gap of [IC_MIN, BRANCH_CLEAR, 0]) {
-      for (const r of all) if (!done && forceConnector(roads, r.pts, r.ics, r.cr, isWater, [gap])) done = true;
+      for (const r of all) {
+        if (done) break;
+        const f = forceConnector(roads, r.pts, r.ics, r.cr, isWater, [gap]);
+        if (f) { connectors.push(f); done = true; }
+      }
       if (done) break;
     }
     if (!done || !reach()) {
       dropped.push('motorways: no connector onto the main network; removed');
-      for (const r of routes) roads.removeEdges(roads.lineage(r));
-      return { routes: [], dropped };
+      roads.removeEdges(roads.lineage([...routes.flat(), ...connectors.flat()]));
+      return { routes: [], connectors: [], dropped };
     }
   }
 
@@ -857,5 +887,5 @@ export function buildMotorways(
   const nearWater = (x: number, y: number): boolean =>
     isWater(x, y) || isWater(x + B, y) || isWater(x - B, y) || isWater(x, y + B) || isWater(x, y - B);
   roads.markCrossings(waterBarrier(nearWater), (e) => e.cls === 'motorway');
-  return { routes: routes.map((ids) => roads.lineage(ids)), dropped };
+  return { routes: routes.map((ids) => roads.lineage(ids)), connectors: connectors.map((ids) => roads.lineage(ids)), dropped };
 }
