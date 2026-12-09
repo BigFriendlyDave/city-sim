@@ -72,7 +72,7 @@ export function placeCentre(seed: number, t: Terrain, water: Water): { centre: V
       for (let a = -hu - 30; a <= hu + 30; a += 50) {
         for (let b = -hv - 30; b <= hv + 30; b += 50) {
           const p = at(c, u, v, a, b);
-          if (p.x < 0 || p.y < 0 || p.x > size || p.y > size || water.isWater(p.x, p.y)) wet++;
+          if (p.x < 0 || p.y < 0 || p.x > size || p.y > size || water.isWater(p.x, p.y) || water.side(p) !== 1) wet++;
         }
       }
       for (let a = -hu; a <= hu; a += 110) {

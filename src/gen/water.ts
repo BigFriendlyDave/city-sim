@@ -4,6 +4,7 @@ import { norm, perp, dist, pointAtChainage, polylineLength } from '../core/geom'
 import type { Vec2 } from '../core/geom';
 import { heightAt } from './terrain';
 import { buildRiverSide } from './riverside';
+import { meanderLine } from './meander';
 import type { Terrain, WaterBody, WaterNode, WaterEdge } from '../model/types';
 
 const STEP = 50; // centreline sampling, metres
@@ -12,6 +13,13 @@ const LOCK_DROP = 6; // metres of level change that forces a lock
 const MIN_LOCK_DROP = 4;
 const CANAL_LANDING_STEP = 800;
 const RIVER_LANDING_STEP = 1000;
+/** Arc length / valley length of the main river, drawn per seed from this range. */
+export const RIVER_SINUOSITY: [number, number] = [1.3, 1.6];
+const SINUOSITY_MARGIN = 0.03;
+/** Bends tighten within this distance (x k) of the city centre. */
+export const CENTRE_TIGHT_R = 2500;
+/** Docks need the river to head this close to due west (cosine) where they meet it. */
+const DOCK_MIN_COS = 0.85;
 
 export interface Water {
   bodies: WaterBody[];
@@ -131,24 +139,49 @@ export function generateWater(seed: number, t: Terrain): Water {
   const noise = makeNoise(deriveSeed(seed, 'water'));
   const fbm = noise.fbm;
 
-  // ---- River: centreline runs east -> west (the direction of flow).
-  const riverY = (x: number): number => {
+  // ---- River: the valley axis runs east -> west (the direction of flow); the river meanders about it.
+  const axisY = (x: number): number => {
     const f = Math.min(t.w - 1, Math.max(0, x / t.cell));
     const i = Math.min(t.w - 2, Math.floor(f));
     const base = lerp(t.riverLineY[i], t.riverLineY[i + 1], f - i);
     return base + 80 * fbm(x / 1800 + 0.31, 0.77, 3);
   };
-  const riverPts: Vec2[] = [];
-  const riverW: number[] = [];
+  const axis: Vec2[] = [];
   const nr = Math.ceil(size / STEP);
   for (let i = 0; i <= nr; i++) {
     const x = Math.max(0, size - i * STEP);
-    riverPts.push({ x, y: riverY(x) });
-    riverW.push(riverWidth(x / size));
+    axis.push({ x, y: axisY(x) });
   }
   const widthAt = (x: number): number => riverWidth(Math.min(1, Math.max(0, x / size)));
+  const rngR = makeRng(deriveSeed(seed, 'water.river'));
+  // drawn from the inside of the range: the self-approach check can trim the result slightly
+  const targetSin = rngR.range(RIVER_SINUOSITY[0] + SINUOSITY_MARGIN, RIVER_SINUOSITY[1] - SINUOSITY_MARGIN);
+  const axisCum: number[] = [0];
+  for (let i = 1; i < axis.length; i++) axisCum.push(axisCum[i - 1] + dist(axis[i - 1], axis[i]));
+  const riverPts = meanderLine(
+    axis,
+    (s) => {
+      let i = 0;
+      while (i < axis.length - 1 && axisCum[i + 1] < s) i++;
+      return widthAt(axis[i].x);
+    },
+    rngR,
+    { sinuosity: targetSin, tightNear: { x: size / 2, y: axisY(size / 2) - 800 * k }, tightR: CENTRE_TIGHT_R * k },
+  );
+  const riverW = riverPts.map((p) => widthAt(p.x));
   const river: WaterBody = { id: 'river', kind: 'river', centreline: riverPts, width: riverW, polygon: buffer(riverPts, riverW) };
   const bodies: WaterBody[] = [river];
+  const rs = buildRiverSide(size, river);
+
+  /** Nearest centreline vertex to p (brute force; only used while the tributaries are traced). */
+  const nearestRiver = (p: Vec2): { i: number; d: number } => {
+    let bi = 0, bd = Infinity;
+    for (let i = 0; i < riverPts.length; i++) {
+      const d = (riverPts[i].x - p.x) * (riverPts[i].x - p.x) + (riverPts[i].y - p.y) * (riverPts[i].y - p.y);
+      if (d < bd) { bd = d; bi = i; }
+    }
+    return { i: bi, d: Math.sqrt(bd) };
+  };
 
   // ---- Tributaries: gradient descent with noise towards the river.
   const rngT = makeRng(deriveSeed(seed, 'water.tributaries'));
@@ -157,24 +190,26 @@ export function generateWater(seed: number, t: Terrain): Water {
     const north = ti === 0;
     const sx = rngT.range(0.62, 0.88) * size;
     const off = rngT.range(2400, 3400) * k;
-    const ry = riverY(sx);
-    const toward = north ? 1 : -1; // y direction heading to the river
+    const ry = axisY(sx);
     let p: Vec2 = { x: sx, y: north ? ry - off : ry + off };
+    // start on the right bank and at least `off` from the river, whichever way the bends lie
+    for (let g = 0; g < 100 && (rs.side(p) !== (north ? 1 : -1) || rs.dist(p) < off); g++) p = { x: p.x, y: p.y + (north ? -50 : 50) };
     const pts: Vec2[] = [p];
+    let end: Vec2 | null = null;
     for (let it = 0; it < 2000; it++) {
-      const ryHere = riverY(p.x);
-      if (Math.abs(p.y - ryHere) <= widthAt(p.x) / 2) break;
+      const nr0 = nearestRiver(p);
+      if (nr0.d <= riverW[nr0.i] / 2) { end = riverPts[nr0.i]; break; }
       const e = 25;
       const gx = heightAt(t, p.x + e, p.y) - heightAt(t, p.x - e, p.y);
       const gy = heightAt(t, p.x, p.y + e) - heightAt(t, p.x, p.y - e);
       const dn = norm({ x: -gx, y: -gy });
       const nx = fbm(p.x / 700 + 0.37 + ti * 5, p.y / 700 + 0.11, 2);
-      const d = norm({ x: dn.x * 0.7 + nx * 0.4, y: dn.y * 0.7 + toward * 0.9 });
-      const nxp = { x: Math.min(size - 100, Math.max(0.45 * size, p.x + d.x * 60)), y: p.y + d.y * 60 };
-      p = nxp;
+      const toRiver = norm({ x: riverPts[nr0.i].x - p.x, y: riverPts[nr0.i].y - p.y });
+      const d = norm({ x: dn.x * 0.7 + nx * 0.4 + toRiver.x * 0.9, y: dn.y * 0.7 + toRiver.y * 0.9 });
+      p = { x: Math.min(size - 100, Math.max(0.45 * size, p.x + d.x * 60)), y: p.y + d.y * 60 };
       pts.push(p);
     }
-    pts.push({ x: p.x, y: riverY(p.x) });
+    pts.push(end ?? { x: p.x, y: axisY(p.x) });
     const wid = pts.map((_, i) => lerp(8, 24, i / (pts.length - 1)));
     bodies.push({ id: `tributary-${ti}`, kind: 'tributary', centreline: pts, width: wid, polygon: buffer(pts, wid) });
   }
@@ -184,21 +219,49 @@ export function generateWater(seed: number, t: Terrain): Water {
   const nDock = rngD.int(2, 4);
   const dk = Math.max(k, 0.4);
   const dockGap = Math.min(700 * k, (0.27 * size) / (nDock + 1));
+  // Where the river heads close to due west, a basin cut due north from the north bank is square to
+  // the bank. A position qualifies if the whole basin (at its largest) stays on the north side and
+  // clear of the river's other bends.
+  const dockMouth = (x: number): number | null => {
+    let best: number | null = null;
+    for (let i = 1; i < riverPts.length; i++) {
+      const a = riverPts[i - 1], b = riverPts[i];
+      if (!((a.x - x) * (b.x - x) <= 0 && a.x > b.x)) continue;
+      const l = dist(a, b);
+      if ((a.x - b.x) / l < DOCK_MIN_COS) continue;
+      const yc = a.y + ((x - a.x) / (b.x - a.x)) * (b.y - a.y);
+      if (best === null || yc < best) best = yc;
+    }
+    if (best === null) return null;
+    const yStart = best - widthAt(x) / 2 + 40;
+    const maxLen = 600 * dk, maxWid = 140 * dk;
+    for (let d = 100; d <= maxLen + 25; d += 25) {
+      const q = { x, y: yStart - Math.min(d, maxLen) };
+      // this bank must stay the nearest part of the river along the basin
+      const need = Math.min(0.8 * (best - q.y), widthAt(x) / 2 + maxWid / 2 + 20);
+      if (rs.side(q) !== 1 || rs.dist(q) < need) return null;
+    }
+    return best;
+  };
+  const validXs: number[] = [];
+  for (let x = Math.ceil((0.05 * size) / 25) * 25; x <= 0.32 * size; x += 25) if (dockMouth(x) !== null) validXs.push(x);
   const dockXs: number[] = [];
-  for (let tries = 0; dockXs.length < nDock && tries < 200; tries++) {
-    const x = rngD.range(0.05, 0.32) * size;
+  for (let tries = 0; dockXs.length < nDock && tries < 200 && validXs.length; tries++) {
+    const x = rngD.pick(validXs);
     if (dockXs.every((o) => Math.abs(o - x) >= dockGap)) dockXs.push(x);
   }
-  if (dockXs.length < nDock) {
-    // fallback: evenly spaced positions across the allowed range
-    dockXs.length = 0;
-    for (let i = 0; i < nDock; i++) dockXs.push((0.05 + (0.27 * (i + 0.5)) / nDock) * size);
+  // fallback: greedy over the valid positions with the spacing relaxed
+  for (let gap = dockGap / 2; dockXs.length < nDock && gap >= 25; gap /= 2) {
+    for (const x of validXs) {
+      if (dockXs.length >= nDock) break;
+      if (dockXs.every((o) => Math.abs(o - x) >= gap)) dockXs.push(x);
+    }
   }
   dockXs.sort((a, b) => a - b);
   dockXs.forEach((x, i) => {
     const len = rngD.range(300, 600) * dk;
     const wid = rngD.range(80, 140) * dk;
-    const yStart = riverY(x) - widthAt(x) / 2 + 40; // inside the river so the basin touches it
+    const yStart = dockMouth(x)! - widthAt(x) / 2 + 40; // inside the river so the basin touches it
     const cl = [{ x, y: yStart }, { x, y: yStart - len }];
     bodies.push({ id: `dock-${i}`, kind: 'dock', centreline: cl, width: [wid, wid], polygon: buffer(cl, [wid, wid]) });
   });
@@ -245,7 +308,13 @@ export function generateWater(seed: number, t: Terrain): Water {
   });
   const canalPts: Vec2[] = ysm.map((y, c) => ({ x: xE - c * STEP, y }));
   // lock flight: straight-ish descent to the river vertex nearest xW - 0.02 size
-  const jIdx = Math.min(riverPts.length - 1, Math.round((size - (xW - 0.02 * size)) / STEP));
+  // junction: the northmost river vertex within 150 m of the target x, so the flight meets the north bank
+  const xJ = xW - 0.02 * size;
+  let jIdx = 0, jBest = Infinity;
+  for (let i = 0; i < riverPts.length; i++) {
+    const c = Math.abs(riverPts[i].x - xJ) <= 150 ? riverPts[i].y : 1e9 + Math.abs(riverPts[i].x - xJ);
+    if (c < jBest) { jBest = c; jIdx = i; }
+  }
   const junction = riverPts[jIdx];
   const from = canalPts[canalPts.length - 1];
   const nd = Math.max(2, Math.ceil(dist(from, junction) / STEP));
@@ -305,6 +374,5 @@ export function generateWater(seed: number, t: Terrain): Water {
   addChain(nodes, edges, canalPts, cMarks, 'canal');
 
   const raster = rasterise(bodies.map((b) => b.polygon), size);
-  const rs = buildRiverSide(size, river);
   return { bodies, graph: { nodes, edges }, isWater: raster.isWater, side: rs.side, riverDist: rs.dist };
 }

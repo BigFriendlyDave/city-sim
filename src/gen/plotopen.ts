@@ -51,6 +51,15 @@ export function placeOpenSpaces(w: PlotWorld): void {
         if (pointInPolygon({ x: (i + 0.5) * PCELL, y: (j + 0.5) * PCELL }, poly)) openMask[j * PN + i] = 1;
       }
     }
+    // cells the outline passes through are taken too, so no later outline vertex can land inside this space
+    for (let k = 0; k < poly.length; k++) {
+      const p = poly[k], q = poly[(k + 1) % poly.length];
+      const n = Math.max(1, Math.ceil(dist(p, q) / (PCELL / 4)));
+      for (let m = 0; m <= n; m++) {
+        const i = Math.floor((p.x + ((q.x - p.x) * m) / n) / PCELL), j = Math.floor((p.y + ((q.y - p.y) * m) / n) / PCELL);
+        if (i >= 0 && j >= 0 && i < PN && j < PN) openMask[j * PN + i] = 1;
+      }
+    }
   };
   const free = (x: number, y: number): boolean =>
     parkFree(x, y) && openMask[Math.floor(y / PCELL) * PN + Math.floor(x / PCELL)] === 0;

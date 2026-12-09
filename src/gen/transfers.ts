@@ -65,6 +65,17 @@ function crossesProtected(roads: RoadGraph, a: Pt, b: Pt): boolean {
   return false;
 }
 
+/** True if the straight link a-b would cross an existing footpath (and so split it at a new node). */
+function crossesFootpath(roads: RoadGraph, a: Pt, b: Pt): boolean {
+  const box = { minX: Math.min(a.x, b.x) - 1, minY: Math.min(a.y, b.y) - 1, maxX: Math.max(a.x, b.x) + 1, maxY: Math.max(a.y, b.y) + 1 };
+  for (const id of roads.edgesIn(box)) {
+    const e = roads.edges[id];
+    if (e.cls !== 'footpath') continue;
+    for (let i = 1; i < e.pts.length; i++) if (segIntersect(a, b, e.pts[i - 1], e.pts[i])) return true;
+  }
+  return false;
+}
+
 function nearMotorway(roads: RoadGraph, p: Pt, r: number, bridges = false): boolean {
   for (const id of roads.edgesIn({ minX: p.x - r, minY: p.y - r, maxX: p.x + r, maxY: p.y + r })) {
     const e = roads.edges[id];
@@ -163,6 +174,8 @@ function chooseNode(
   const wet = waterBarrier(water.isWater);
   const seen = new Set<number>();
   let best: { id: number; crossed: Plot[] } | null = null;
+  // links that would cut an existing footpath in two are used only when nothing else qualifies
+  let split: { id: number; crossed: Plot[] } | null = null;
   let tried = 0;
   for (const r of radii) {
     for (const id of streetNodesNear(roads, comp, p, r)) {
@@ -172,20 +185,25 @@ function chooseNode(
       if (dist(p, q) < 2 || crossesProtected(roads, p, q) || wet(p, q)) continue;
       const crossed = plots.crossed(p, q, door);
       if (crossed.some(isProtected)) continue;
+      if (crossesFootpath(roads, p, q)) {
+        if (!split || crossed.length < split.crossed.length) split = { id, crossed };
+        if (++tried >= CANDIDATES) return best ?? split;
+        continue;
+      }
       if (!best || crossed.length < best.crossed.length) best = { id, crossed };
       if (!crossed.length) return best;
       if (++tried >= CANDIDATES) return best;
     }
     if (best) return best;
   }
-  return best;
+  return best ?? split;
 }
 
 /**
  * Footpath from p to a nearby street node (see chooseNode), converting any plots it must cross to
  * gap sites. Returns the node at p, or -1 when no street node qualifies.
  */
-function linkToStreet(roads: RoadGraph, comp: Uint8Array, p0: Pt, water: Water, plots: PlotIndex): number {
+function linkToStreet(roads: RoadGraph, comp: Uint8Array, p0: Pt, water: Water, plots: PlotIndex, radii: number[] = SEARCH_RADII): number {
   // A door under a motorway bridge piece must not snap onto it: nudge it clear.
   let p = p0;
   for (let r = 4; r <= 12 && nearMotorway(roads, p, 2.5, true); r += 4) {
@@ -195,7 +213,7 @@ function linkToStreet(roads: RoadGraph, comp: Uint8Array, p0: Pt, water: Water, 
     }
   }
   if (nearMotorway(roads, p, 2)) return -1;
-  const c = chooseNode(roads, comp, p, water, plots, SEARCH_RADII, p0);
+  const c = chooseNode(roads, comp, p, water, plots, radii, p0);
   if (!c) return -1;
   const q = roads.nodes[c.id];
   const ids = roads.addPolyline([p, { x: q.x, y: q.y }], 'footpath', PATH_W, { snap: 1.2, passUnder: UNDER_MOTORWAY });
@@ -205,17 +223,30 @@ function linkToStreet(roads: RoadGraph, comp: Uint8Array, p0: Pt, water: Water, 
   return dist(roads.nodes[first.a], p) <= dist(roads.nodes[first.b], p) ? first.a : first.b;
 }
 
-/** Nearest point on the river bank (dry) to a landing, searching outwards from the water node. */
-function bankPoint(water: Water, from: Pt): Pt | null {
+/** Search radii for the extra attempts after a first link has failed (the first attempt searches the full range). */
+const RETRY_RADII = [150, 300, 600];
+
+/** Largest sideways step of a station door when the station itself cannot be linked, metres (test limit 13). */
+const STATION_DOOR_NUDGE = 12;
+
+/** Bank points tried per landing before giving up. */
+const LANDING_BANK_TRIES = 12;
+
+/** Up to `max` dry points near a landing, nearest first, searching outwards from the water node. */
+function bankPoints(water: Water, from: Pt, max: number): Pt[] {
+  const out: Pt[] = [];
   for (let r = 6; r <= 400; r += 6) {
     for (let k = 0; k < 16; k++) {
       // 16 fixed unit directions without trig (rotating by 22.5 degrees via precomputed table)
       const d = DIRS[k];
       const q = { x: from.x + d.x * r, y: from.y + d.y * r };
-      if (!water.isWater(q.x, q.y) && !water.isWater(q.x + d.x * 8, q.y + d.y * 8)) return q;
+      if (!water.isWater(q.x, q.y) && !water.isWater(q.x + d.x * 8, q.y + d.y * 8)) {
+        out.push(q);
+        if (out.length >= max) return out;
+      }
     }
   }
-  return null;
+  return out;
 }
 const DIRS: Vec2[] = [
   [1, 0], [0.9238795325112867, 0.3826834323650898], [0.7071067811865476, 0.7071067811865476], [0.3826834323650898, 0.9238795325112867],
@@ -337,16 +368,26 @@ export function buildTransfers(
   const comp = centre >= 0 ? centreOfComponent(roads, centre) : new Uint8Array(roads.nodes.length);
   for (const n of rail.nodes) {
     if (!n.station) continue;
-    const door = linkToStreet(roads, comp, { x: n.x, y: n.y }, water, pi);
+    let door = linkToStreet(roads, comp, { x: n.x, y: n.y }, water, pi);
+    // a road bridge can run right over the station: step the door aside (still within the plot) and retry
+    for (let r = 6; door < 0 && r <= STATION_DOOR_NUDGE; r += 3) {
+      for (let k = 0; door < 0 && k < 16; k++) {
+        const q = { x: n.x + DIRS[k].x * r, y: n.y + DIRS[k].y * r };
+        if (!water.isWater(q.x, q.y)) door = linkToStreet(roads, comp, q, water, pi, RETRY_RADII);
+      }
+    }
     if (door >= 0) transfers.push({ id: `station-${n.id}`, kind: 'station_entrance', roadNode: door, railNode: n.id });
   }
 
   // ---- Landings.
   for (const w of waterGraph.nodes) {
     if (w.kind !== 'landing') continue;
-    const bank = bankPoint(water, { x: w.x, y: w.y });
-    if (!bank) continue;
-    const head = linkToStreet(roads, comp, bank, water, pi);
+    // the nearest bank point can sit under a motorway bridge or among protected plots: try a few more
+    // cheap attempts first; the nearest bank point alone gets the full-range search as a last resort
+    const banks = bankPoints(water, { x: w.x, y: w.y }, LANDING_BANK_TRIES);
+    let head = -1;
+    for (let bi = 0; bi < banks.length && head < 0; bi++) head = linkToStreet(roads, comp, banks[bi], water, pi, RETRY_RADII);
+    if (head < 0 && banks.length) head = linkToStreet(roads, comp, banks[0], water, pi);
     if (head >= 0) transfers.push({ id: `landing-${w.id}`, kind: 'landing', roadNode: head, waterNode: w.id });
   }
   if (out) out.converted = pi.converted;

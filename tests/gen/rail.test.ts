@@ -3,7 +3,7 @@ import { generateTerrain } from '../../src/gen/terrain';
 import { generateWater } from '../../src/gen/water';
 import type { Water } from '../../src/gen/water';
 import { RoadGraph } from '../../src/gen/roadgraph';
-import { placeCentre, buildCentreGrid, riverYAt } from '../../src/gen/centre';
+import { placeCentre, buildCentreGrid } from '../../src/gen/centre';
 import { buildMainRoads } from '../../src/gen/mainroads';
 import { buildMotorways } from '../../src/gen/motorways';
 import { buildRail } from '../../src/gen/rail';
@@ -108,6 +108,11 @@ function check(b: Built, full: boolean): void {
       const shared = [A.a, A.b].filter((n) => n === B.a || n === B.b);
       for (let p = 1; p < A.pts.length; p++) for (let q = 1; q < B.pts.length; q++) {
         const r = segIntersect(A.pts[p - 1], A.pts[p], B.pts[q - 1], B.pts[q]);
+        // consecutive edges of one dead-straight line are collinear: segIntersect then returns rounding noise
+        const da = { x: A.pts[p].x - A.pts[p - 1].x, y: A.pts[p].y - A.pts[p - 1].y };
+        const db = { x: B.pts[q].x - B.pts[q - 1].x, y: B.pts[q].y - B.pts[q - 1].y };
+        const cr = da.x * db.y - da.y * db.x;
+        if (cr * cr < 1e-12 * (da.x * da.x + da.y * da.y) * (db.x * db.x + db.y * db.y)) continue;
         if (r && !shared.some((n) => dist(r.pt, rail.nodes[n]) < 1)) throw new Error(`rail edges ${A.id} and ${B.id} cross`);
       }
     }
@@ -197,7 +202,7 @@ describe('rail (full size)', () => {
     expect(ends.length).toBeLessThanOrEqual(6);
   });
 
-  it('a line hugs the river within 800 m for 4 km or more', () => {
+  it('a line hugs the river within 1.6 km for 4 km or more', () => {
     expect(riverRun(b1)).toBeGreaterThanOrEqual(4000);
   });
 
@@ -205,16 +210,18 @@ describe('rail (full size)', () => {
     for (const seed of [2, 3]) expect(riverRun(build(seed, 15000))).toBeGreaterThanOrEqual(4000);
   }, 120000);
 
+  // 800 m beside the old straight river; the meander belt is about 800 m wide each way, so the band doubles
+  const HUG_BAND = 1600;
   function riverRun({ rail, w }: Built): number {
     let best = 0;
-    // chain edges that stay within 800 m of the river, in graph order
+    // chain edges that stay within the hug band of the river, in graph order
     let run = 0;
     for (const e of rail.edges) {
       const L = polylineLength(e.pts);
       let near = true;
       for (let s = 0; s <= L; s += 50) {
         const p = pointAtChainage(e.pts, s).pt;
-        if (Math.abs(p.y - riverYAt(w, p.x)) > 800) near = false;
+        if (w.riverDist(p) > HUG_BAND) near = false;
       }
       run = near ? run + L : 0;
       best = Math.max(best, run);
@@ -226,7 +233,7 @@ describe('rail (full size)', () => {
     const { rail, w } = b1;
     const crossing = rail.edges.filter((e) => {
       const a = e.pts[0], z = e.pts[e.pts.length - 1];
-      return e.bridge && (a.y < riverYAt(w, a.x)) !== (z.y < riverYAt(w, z.x));
+      return e.bridge && w.side(a) !== w.side(z);
     });
     expect(crossing.length).toBeGreaterThanOrEqual(1);
   });

@@ -13,15 +13,6 @@ import type { GEdge, Terrain } from '../../src/model/types';
 const SIZE = 15000;
 const DEG = 180 / 3.141592653589793;
 
-function riverYAt(w: Water, x: number): number {
-  const cl = w.bodies.find((b) => b.kind === 'river')!.centreline;
-  for (let i = 1; i < cl.length; i++) {
-    const a = cl[i - 1], b = cl[i];
-    if ((a.x - x) * (b.x - x) <= 0 && a.x !== b.x) return a.y + ((x - a.x) / (b.x - a.x)) * (b.y - a.y);
-  }
-  throw new Error('x outside river');
-}
-
 function segDist(p: Vec2, a: Vec2, b: Vec2): number {
   const dx = b.x - a.x, dy = b.y - a.y;
   const l2 = dx * dx + dy * dy;
@@ -86,7 +77,7 @@ function checkMainRoads(b: Built, size: number): void {
   let crossing = 0;
   for (const r of radials) {
     const pts = r.flatMap((id) => g.edges[id].pts);
-    const sides = new Set(pts.map((p) => Math.sign(p.y - riverYAt(w, Math.max(0, Math.min(size, p.x))))));
+    const sides = new Set(pts.map((p) => w.side(p)));
     if (sides.has(1) && sides.has(-1)) crossing++;
   }
   expect(crossing).toBeGreaterThanOrEqual(2);
@@ -121,10 +112,11 @@ function checkMainRoads(b: Built, size: number): void {
 describe('centre and main roads (seed 1, full size)', () => {
   const b = build(1, SIZE);
 
-  it('places the centre 500-1000 m north of the river, near the middle', () => {
-    const north = riverYAt(b.w, b.centre.x) - b.centre.y;
-    expect(north).toBeGreaterThanOrEqual(500);
-    expect(north).toBeLessThanOrEqual(1000);
+  it('places the centre on the north bank, 500-1000 m from the river, near the middle', () => {
+    expect(b.w.side(b.centre)).toBe(1);
+    const d = b.w.riverDist(b.centre);
+    expect(d).toBeGreaterThanOrEqual(500);
+    expect(d).toBeLessThanOrEqual(1000);
     expect(Math.abs(b.centre.x - SIZE / 2)).toBeLessThan(1500);
   });
 

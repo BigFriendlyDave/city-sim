@@ -12,8 +12,8 @@ import type { RailEdge, RailNode, Terrain } from '../model/types';
 const DEG = 3.141592653589793 / 180;
 /** Railways hate gradients: grade cost multiplier against the road march. */
 const GRADE_W = 3;
-/** River-hugging lines are pulled to within this distance of the river centreline (m). */
-const VALLEY_BAND = 400;
+/** River-hugging lines are pulled to within this distance of the river centreline (m): the meander belt, so they follow the valley and not each bend. */
+const VALLEY_BAND = 900;
 const VALLEY_PULL = 0.01;
 /** Formation half-width (m), and the wider throats at termini and stations. */
 const CORRIDOR_R = 12;

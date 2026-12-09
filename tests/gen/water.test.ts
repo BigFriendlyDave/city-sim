@@ -1,6 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import { generateTerrain, heightAt } from '../../src/gen/terrain';
 import { generateWater } from '../../src/gen/water';
+import { sinuosity } from '../../src/gen/meander';
+import { datan2 } from '../../src/core/dmath';
+import { placeCentre } from '../../src/gen/centre';
 import { dist, pointInPolygon, polylineLength, projectToPolyline, segIntersect } from '../../src/core/geom';
 import type { Vec2 } from '../../src/core/geom';
 import type { Terrain, WaterBody } from '../../src/model/types';
@@ -27,7 +30,8 @@ function check(seed: number, t: Terrain, size: number): void {
   expect(Math.max(...xs)).toBe(size);
   expect(river.width.length).toBe(river.centreline.length);
   river.centreline.forEach((p) => {
-    expect(Math.abs(p.y - t.riverLineY[Math.min(t.w - 1, Math.round(p.x / t.cell))])).toBeLessThanOrEqual(300);
+    // the meander belt lies within the flat valley floor
+    expect(Math.abs(p.y - t.riverLineY[Math.min(t.w - 1, Math.round(p.x / t.cell))])).toBeLessThanOrEqual(950);
   });
   river.centreline.forEach((p, i) => {
     if (p.x >= size / 3 && p.x <= (2 * size) / 3) {
@@ -56,9 +60,8 @@ function check(seed: number, t: Terrain, size: number): void {
   for (const d of docks) {
     for (const p of d.polygon) {
       expect(p.x).toBeLessThan(0.35 * size);
-      // north bank: smaller y than the river centre at that x
-      const cy = river.centreline.reduce((b, q) => (Math.abs(q.x - p.x) < Math.abs(b.x - p.x) ? q : b)).y;
-      expect(p.y).toBeLessThan(cy + 1e-6);
+      // basin lies on the north bank (the polygon corners at the mouth may sit in the river itself)
+      if (!w.isWater(p.x, p.y)) expect(w.side(p)).toBe(1);
     }
     expect(touches(d.polygon, river.polygon)).toBe(true);
   }
@@ -202,5 +205,51 @@ describe('water', () => {
   }, 30000);
   for (const seed of [2, 3]) {
     it(`seed ${seed} full size satisfies the spec`, () => { check(seed, generateTerrain(seed, SIZE), SIZE); }, 60000);
+  }
+});
+
+describe('main river meanders', () => {
+  for (const seed of [1, 2, 3]) {
+    it(`seed ${seed} at full size meanders, keeps the grid dry and the docks on the river`, () => {
+      const t = generateTerrain(seed, SIZE);
+      const w = generateWater(seed, t);
+      const river = w.bodies.find((b) => b.kind === 'river')!;
+      const cl = river.centreline;
+      const sin = sinuosity(cl);
+      expect(sin).toBeGreaterThanOrEqual(1.3);
+      expect(sin).toBeLessThanOrEqual(1.6);
+      let steep = 0;
+      for (let i = 1; i < cl.length; i++) {
+        // heading of the flow (towards the west) against due west
+        const h = datan2(cl[i].y - cl[i - 1].y, cl[i].x - cl[i - 1].x);
+        if (Math.PI - Math.abs(h) > Math.PI / 3) steep++;
+      }
+      expect(steep).toBeGreaterThanOrEqual(2);
+      // valley floor: the river never runs more than 8 m above the flat valley bed
+      for (const p of cl) expect(heightAt(t, p.x, p.y)).toBeLessThan(20 + 8);
+      // width still grows downstream (westwards)
+      for (let i = 1; i < cl.length; i++) if (cl[i].x < cl[i - 1].x - 200) expect(river.width[i]).toBeGreaterThanOrEqual(river.width[i - 1] - 1e-6);
+      for (const d of w.bodies.filter((b) => b.kind === 'dock')) {
+        expect(d.polygon.every((p) => p.x < 0.35 * SIZE)).toBe(true);
+        expect(touches(d.polygon, river.polygon)).toBe(true);
+      }
+      const { gridPolygon } = placeCentre(seed, t, w);
+      for (let i = 0; i < 4; i++) {
+        const a = gridPolygon[i], b = gridPolygon[(i + 1) % 4];
+        const n = Math.ceil(dist(a, b) / 25);
+        for (let k = 0; k <= n; k++) expect(w.isWater(a.x + ((b.x - a.x) * k) / n, a.y + ((b.y - a.y) * k) / n)).toBe(false);
+      }
+      const c = placeCentre(seed, t, w).centre;
+      expect(w.side(c)).toBe(1);
+    }, 60000);
+  }
+  for (const size of [3000, 4000]) {
+    it(`meanders without throwing at size ${size} for seeds 1-8`, () => {
+      for (let seed = 1; seed <= 8; seed++) {
+        const w = generateWater(seed, generateTerrain(seed, size));
+        const river = w.bodies.find((b) => b.kind === 'river')!;
+        expect(sinuosity(river.centreline)).toBeGreaterThanOrEqual(1.15);
+      }
+    }, 60000);
   }
 });

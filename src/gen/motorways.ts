@@ -3,7 +3,6 @@ import { dcos, dsin } from '../core/dmath';
 import { datan2 } from '../core/dmath';
 import { dist, norm, pointAtChainage, polylineLength, projectToPolyline, segIntersect, simplify } from '../core/geom';
 import type { Vec2 } from '../core/geom';
-import { riverYAt } from './centre';
 import { dryBoundaryPoint, rayExitSquare, traceRadial, waterBarrier } from './mainroads';
 import { cumulative } from './roadgraph';
 import type { RoadGraph } from './roadgraph';
@@ -333,7 +332,13 @@ export function buildMotorways(
   // Inner motorway waypoints: south of the river west of the grid, up the west side, round the
   // north-west corner (quarter arc of radius off about the grid corner), along the north side.
   const wX = G(-hu - off, 0).x;
-  const south = dry(clamp({ x: wX, y: riverYAt(water, wX) + off }), v);
+  // south bank at x = wX: walk south from the grid's latitude until past the river, then off beyond it
+  const southBank = (): Vec2 => {
+    let y = clamp({ x: wX, y: gc.y }).y;
+    for (let i = 0; i < 400 && (water.side({ x: wX, y }) !== -1 || isWater(wX, y)); i++) y = clamp({ x: wX, y: y + 50 }).y;
+    return clamp({ x: wX, y: y + off });
+  };
+  const south = dry(southBank(), v);
   const west = dry(G(-hu - off, 0), { x: -u.x, y: -u.y });
   const arc: Vec2[] = [];
   for (let i = 0; i <= 4; i++) {
