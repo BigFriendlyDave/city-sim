@@ -5,22 +5,13 @@ import type { Water } from '../../src/gen/water';
 import { RoadGraph } from '../../src/gen/roadgraph';
 import { placeCentre, buildCentreGrid } from '../../src/gen/centre';
 import { buildMainRoads } from '../../src/gen/mainroads';
-import { dist, polylineLength, pointAtChainage } from '../../src/core/geom';
+import { dist, polylineLength, pointAtChainage, pointInPolygon } from '../../src/core/geom';
 import type { Vec2 } from '../../src/core/geom';
 import { datan2 } from '../../src/core/dmath';
 import type { GEdge, Terrain } from '../../src/model/types';
 
 const SIZE = 15000;
 const DEG = 180 / 3.141592653589793;
-
-function riverYAt(w: Water, x: number): number {
-  const cl = w.bodies.find((b) => b.kind === 'river')!.centreline;
-  for (let i = 1; i < cl.length; i++) {
-    const a = cl[i - 1], b = cl[i];
-    if ((a.x - x) * (b.x - x) <= 0 && a.x !== b.x) return a.y + ((x - a.x) / (b.x - a.x)) * (b.y - a.y);
-  }
-  throw new Error('x outside river');
-}
 
 function segDist(p: Vec2, a: Vec2, b: Vec2): number {
   const dx = b.x - a.x, dy = b.y - a.y;
@@ -86,7 +77,7 @@ function checkMainRoads(b: Built, size: number): void {
   let crossing = 0;
   for (const r of radials) {
     const pts = r.flatMap((id) => g.edges[id].pts);
-    const sides = new Set(pts.map((p) => Math.sign(p.y - riverYAt(w, Math.max(0, Math.min(size, p.x))))));
+    const sides = new Set(pts.map((p) => w.side(p)));
     if (sides.has(1) && sides.has(-1)) crossing++;
   }
   expect(crossing).toBeGreaterThanOrEqual(2);
@@ -121,10 +112,11 @@ function checkMainRoads(b: Built, size: number): void {
 describe('centre and main roads (seed 1, full size)', () => {
   const b = build(1, SIZE);
 
-  it('places the centre 500-1000 m north of the river, near the middle', () => {
-    const north = riverYAt(b.w, b.centre.x) - b.centre.y;
-    expect(north).toBeGreaterThanOrEqual(500);
-    expect(north).toBeLessThanOrEqual(1000);
+  it('places the centre on the north bank, 500-1000 m from the river, near the middle', () => {
+    expect(b.w.side(b.centre)).toBe(1);
+    const d = b.w.riverDist(b.centre);
+    expect(d).toBeGreaterThanOrEqual(500);
+    expect(d).toBeLessThanOrEqual(1000);
     expect(Math.abs(b.centre.x - SIZE / 2)).toBeLessThan(1500);
   });
 
@@ -189,4 +181,27 @@ describe('small cities', () => {
       for (const e of b.g.edges) if (e.cls === 'main') expect(comp.has(e.a) && comp.has(e.b)).toBe(true);
     });
   }
+});
+
+describe('tributary crossings', () => {
+  it('roads crossing tributaries are bridged, even near confluences', () => {
+    const b = build(1, SIZE);
+    const tribs = b.w.bodies.filter((x) => x.kind === 'tributary');
+    expect(tribs.length).toBe(2);
+    const mouths = tribs.map((x) => x.centreline[x.centreline.length - 1]);
+    const wetTrib = (p: Vec2): boolean => b.w.isWater(p.x, p.y) && tribs.some((x) => pointInPolygon(p, x.polygon));
+    let crossings = 0, nearConfluence = 0;
+    for (const e of b.g.edges) {
+      const wet = samples(e, 5, 0).filter(wetTrib);
+      if (!wet.length) continue;
+      crossings++;
+      expect(e.bridge, `edge ${e.id} over tributary water`).toBe(true);
+      expect(b.w.isWater(e.pts[0].x, e.pts[0].y), `edge ${e.id} start in water`).toBe(false);
+      const last = e.pts[e.pts.length - 1];
+      expect(b.w.isWater(last.x, last.y), `edge ${e.id} end in water`).toBe(false);
+      if (wet.some((p) => mouths.some((m) => dist(p, m) <= 300))) nearConfluence++;
+    }
+    console.log(`tributary crossings: ${crossings} bridged edges, ${nearConfluence} within 300 m of a confluence`);
+    expect(crossings).toBeGreaterThan(0);
+  }, 30000);
 });

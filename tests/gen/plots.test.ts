@@ -3,7 +3,7 @@ import { buildToNames } from './helpers';
 import { buildPlots } from '../../src/gen/plots';
 import type { PlotResult } from '../../src/gen/plots';
 import { SpatialGrid } from '../../src/core/spatial';
-import { convexOverlap, dist, pointAtChainage, pointInPolygon, polygonArea, projectToPolyline } from '../../src/core/geom';
+import { convexOverlap, dist, pointAtChainage, pointInPolygon, polygonArea, polylineLength, projectToPolyline } from '../../src/core/geom';
 import type { Vec2 } from '../../src/core/geom';
 import type { BuildingType, Plot, RoadClass } from '../../src/model/types';
 
@@ -15,7 +15,7 @@ function build(seed: number, size: number) {
   const t0 = performance.now();
   const res = buildPlots(seed, {
     size, terrain: b.t, roads: b.g, streets: b.streets, districts: b.districts, districtAt: b.districtAt,
-    isWater: b.w.isWater, corridor: b.rail.corridor, rail: b.rail, centre: b.centre, gridAngle: b.gridAngle,
+    isWater: b.w.isWater, corridor: b.rail.corridor, rail: b.rail, centre: b.centre, gridAngle: b.gridAngle, water: b.w.bodies,
   });
   return { ...b, ...res, ms: performance.now() - t0 };
 }
@@ -251,12 +251,58 @@ function checkStructure(B: B, stride = 1) {
     expect(new Set(B.shopping.map((s) => s.id)).size).toBe(B.shopping.length);
   });
 
-  it('every station has a station plot within 80 m', () => {
+  it('every surface station has a station plot within 80 m; underground stations have none', () => {
     for (const n of B.rail.nodes) {
       if (!n.station) continue;
-      const hit = plots.some((p) => p.type === 'station' && p.address.name === n.station!.name && dist(centreOf(p), n) <= 80);
-      expect(hit, n.station.name).toBe(true);
+      const named = plots.filter((p) => p.type === 'station' && p.address.name === n.station!.name);
+      if (n.station.underground) expect(named, n.station.name).toEqual([]);
+      else expect(named.some((p) => dist(centreOf(p), n) <= 80), n.station.name).toBe(true);
     }
+  });
+
+  it('plots may sit over tunnels, never on a portal cutting', () => {
+    const tunnels = B.rail.edges.filter((e) => e.tunnel);
+    expect(tunnels.length).toBeGreaterThan(0);
+    const index = new SpatialGrid<Plot>(B.size, 50);
+    for (const p of plots) {
+      const xs = p.footprint.map((v) => v.x), ys = p.footprint.map((v) => v.y);
+      index.insert(p, { minX: Math.min(...xs), minY: Math.min(...ys), maxX: Math.max(...xs), maxY: Math.max(...ys) });
+    }
+    /** Distance from q to a footprint (0 inside it). */
+    const footDist = (q: Vec2, f: Vec2[]): number =>
+      pointInPolygon(q, f) ? 0 : Math.min(...f.map((v, i) => segDist(q, v, f[(i + 1) % f.length])));
+    const near = (q: Vec2, r: number): Plot[] => index.query({ minX: q.x - r, minY: q.y - r, maxX: q.x + r, maxY: q.y + r })
+      .filter((p) => footDist(q, p.footprint) < r);
+    // over a tunnel: some plot footprint within the 10 m buffer of a tunnel edge
+    let over = 0;
+    for (const e of tunnels) {
+      const L = polylineLength(e.pts);
+      for (let s = 0; s <= L; s += 10) over += near(pointAtChainage(e.pts, s).pt, 10).length;
+    }
+    expect(over).toBeGreaterThan(0);
+    // the cutting: no footprint within 20 m of the surface track within 150 m of a portal
+    const bad: string[] = [];
+    for (const l of B.rail.lines.filter((x) => x.kind === 'lowlevel')) {
+      // the line as one polyline, with the chainage of each portal
+      const pts: Vec2[] = [];
+      const portalAt: number[] = [];
+      for (let i = 1; i < l.nodeIds.length; i++) {
+        const a = l.nodeIds[i - 1], b = l.nodeIds[i];
+        const e = B.rail.edges.find((x) => ((x.a === a && x.b === b) || (x.a === b && x.b === a)) && x.lineIds.includes(l.id))!;
+        if (B.rail.nodes[a].portal) portalAt.push(polylineLength(pts.length ? pts : [e.pts[0]]));
+        const seg = e.a === a ? e.pts : e.pts.slice().reverse();
+        for (let j = pts.length ? 1 : 0; j < seg.length; j++) pts.push(seg[j]);
+      }
+      expect(portalAt.length).toBe(2);
+      const [p0, p1] = portalAt;
+      for (const s of [...Array(76).keys()].map((i) => i * 2)) {
+        for (const c of [p0 - s, p1 + s]) {
+          const q = pointAtChainage(pts, c).pt;
+          for (const p of near(q, 20)) bad.push(`${p.id} by ${l.id} at ${q.x.toFixed(0)},${q.y.toFixed(0)}`);
+        }
+      }
+    }
+    expect([...new Set(bad)]).toEqual([]);
   });
 
   it('parks: at least one per 2 housing districts, each 2 ha or more; open spaces are disjoint', () => {
@@ -315,3 +361,52 @@ describe('buildPlots full size seed 1', () => {
   }, 60000);
   checkStructure(B, 4);
 }, 60000);
+
+describe('riverside park', () => {
+  it('follows the north-west tributary (seed 1, size 6000)', () => {
+    const B = build(1, 6000);
+    const trib = B.w.bodies.find((x) => x.id === 'tributary-nw')!;
+    expect(trib.name).toBeTruthy();
+    const stem = trib.name!.replace(/^River |^White | Water$/g, '');
+    const parks = B.openSpaces.filter((o) => o.kind === 'park' && o.name === `${stem} Park`);
+    expect(parks.length).toBeGreaterThanOrEqual(1);
+    const L = polylineLength(trib.centreline);
+    // "built-up" as the generator judges it: the bank is not in an estate and is on the map
+    const builtUp = (q: Vec2): boolean => {
+      if (!(q.x >= 0 && q.y >= 0 && q.x < B.size && q.y < B.size)) return false;
+      const d = B.districts.find((x) => x.id === B.districtAt(q.x, q.y));
+      return d?.type !== 'estate';
+    };
+    const inPark = (q: Vec2, tol: number): boolean => parks.some((o) => pointInPolygon(q, o.polygon) || polylineDist(q, o.polygon) <= tol);
+    let inside = 0, covered = 0, wide = 0;
+    for (let s = 0; s <= L; s += 50) {
+      const p = pointAtChainage(trib.centreline, s).pt;
+      const a = pointAtChainage(trib.centreline, Math.max(0, s - 6)).pt, b = pointAtChainage(trib.centreline, Math.min(L, s + 6)).pt;
+      const tl = dist(a, b) || 1, nx = -(b.y - a.y) / tl, ny = (b.x - a.x) / tl;
+      const bank = (k: number): Vec2 => ({ x: p.x + nx * 19 * k, y: p.y + ny * 19 * k });
+      if (!builtUp(bank(1)) && !builtUp(bank(-1))) continue;
+      inside++;
+      if (inPark(p, 20)) covered++;
+      // a point well out from the bank (>= 60 m beyond the widest bank) lies inside the strip somewhere
+      for (const k of [1, -1]) if (pointInParkStrict({ x: p.x + nx * 80 * k, y: p.y + ny * 80 * k })) wide++;
+    }
+    function pointInParkStrict(q: Vec2): boolean { return parks.some((o) => pointInPolygon(q, o.polygon)); }
+    expect(inside).toBeGreaterThan(30);
+    expect(covered / inside).toBeGreaterThanOrEqual(0.6);
+    expect(wide).toBeGreaterThan(0);
+    for (const pl of B.plots) {
+      for (const v of pl.footprint) expect(projectToPolyline(trib.centreline, v).dist).toBeGreaterThanOrEqual(40);
+    }
+  }, 120000);
+});
+
+function polylineDist(p: Vec2, poly: Vec2[]): number {
+  let best = Infinity;
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i], b = poly[(i + 1) % poly.length];
+    const dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy;
+    const k = l2 === 0 ? 0 : Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2));
+    best = Math.min(best, dist(p, { x: a.x + dx * k, y: a.y + dy * k }));
+  }
+  return best;
+}

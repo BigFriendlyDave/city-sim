@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { generateCity } from '../../src/gen/city';
 import { TileCache } from '../../src/map/tiles';
+import { COLORS } from '../../src/map/style';
 import type { City } from '../../src/model/types';
 
 const calls: string[] = [];
@@ -9,10 +10,21 @@ class StubCtx {
   createImageData(w: number, h: number) { return { data: new Uint8ClampedArray(w * h * 4), width: w, height: h }; }
 }
 const pts: [number, number][] = [];
-for (const m of ['moveTo', 'lineTo']) {
-  (StubCtx.prototype as any)[m] = function (x: number, y: number) { calls.push(m); pts.push([x, y]); };
-}
-for (const m of ['fillRect', 'beginPath', 'closePath', 'fill', 'stroke', 'setLineDash', 'drawImage', 'putImageData']) {
+/** Every stroke with the style it was drawn in: segments in tile pixels. */
+interface Stroke { colour: string; width: number; dash: number[]; segs: [number, number, number, number][] }
+const strokes: Stroke[] = [];
+let path: [number, number, number, number][] = [];
+let dash: number[] = [];
+let cur: [number, number] = [0, 0];
+(StubCtx.prototype as any).moveTo = function (x: number, y: number) { calls.push('moveTo'); pts.push([x, y]); cur = [x, y]; };
+(StubCtx.prototype as any).lineTo = function (x: number, y: number) { calls.push('lineTo'); pts.push([x, y]); path.push([cur[0], cur[1], x, y]); cur = [x, y]; };
+(StubCtx.prototype as any).beginPath = function () { calls.push('beginPath'); path = []; };
+(StubCtx.prototype as any).setLineDash = function (d: number[]) { calls.push('setLineDash'); dash = d; };
+(StubCtx.prototype as any).stroke = function () {
+  calls.push('stroke');
+  strokes.push({ colour: this.strokeStyle, width: this.lineWidth, dash, segs: path.slice() });
+};
+for (const m of ['fillRect', 'closePath', 'fill', 'drawImage', 'putImageData']) {
   (StubCtx.prototype as any)[m] = function () { calls.push(m); };
 }
 class StubCanvas {
@@ -86,5 +98,61 @@ describe('TileCache', () => {
     cache.renderPending(100);
     StubCanvas.prototype.getContext = orig;
     expect(cache.tileCount).toBe(0);
+  });
+
+  describe('tunnels', () => {
+    const distToSeg = (px: number, py: number, [ax, ay, bx, by]: [number, number, number, number]): number => {
+      const dx = bx - ax, dy = by - ay;
+      const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy || 1)));
+      return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+    };
+    /** Strokes of one tile in the given colour, as a stand-in for sampling pixels. */
+    const tileStrokes = (c: City, z: number, tx: number, ty: number, colour: string): Stroke[] => {
+      const cache = new TileCache(c);
+      cache.get(z, tx, ty);
+      strokes.length = 0;
+      cache.renderPending(1000);
+      return strokes.filter((s) => s.colour === colour);
+    };
+    const railCity = () => generateCity(4, { size: 4000 });
+
+    it('draws tunnel edges in the tunnel colour at z5, and surface rail in the rail colour', () => {
+      const c = railCity();
+      const z = 5, span = c.size / (1 << z), k = 256 / span;
+      const e = c.rail.edges.find((x) => x.tunnel)!;
+      expect(e).toBeTruthy();
+      const a = e.pts[0], b = e.pts[1];
+      const m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      const tx = Math.floor(m.x / span), ty = Math.floor(m.y / span);
+      const px = (m.x - tx * span) * k, py = (m.y - ty * span) * k;
+      const hit = tileStrokes(c, z, tx, ty, COLORS.railTunnel);
+      // a 3x3 neighbourhood of the midpoint is within 1.5 px of some tunnel segment
+      expect(hit.some((s) => s.segs.some((g) => distToSeg(px, py, g) <= 1.5))).toBe(true);
+      expect(hit.every((s) => s.dash.length > 0 && s.width <= 2.5)).toBe(true);
+      // surface rail strokes never include a tunnel edge's midpoint
+      expect(tileStrokes(c, z, tx, ty, COLORS.rail).some((s) => s.segs.some((g) => distToSeg(px, py, g) <= 1.5))).toBe(false);
+    });
+
+    it('does not draw tunnels below z2', () => {
+      const c = railCity();
+      expect(tileStrokes(c, 1, 0, 0, COLORS.railTunnel)).toHaveLength(0);
+      expect(tileStrokes(c, 1, 1, 1, COLORS.railTunnel)).toHaveLength(0);
+    });
+
+    it('draws a short tick across the track at each portal', () => {
+      const c = railCity();
+      const z = 5, span = c.size / (1 << z), k = 256 / span;
+      const p = c.rail.nodes.find((n) => n.portal)!;
+      const e = c.rail.edges.find((x) => x.a === p.id || x.b === p.id)!;
+      const [o, q] = e.a === p.id ? [e.pts[0], e.pts[1]] : [e.pts[e.pts.length - 1], e.pts[e.pts.length - 2]];
+      const dl = Math.hypot(q.x - o.x, q.y - o.y), dx = (q.x - o.x) / dl, dy = (q.y - o.y) / dl;
+      const tx = Math.floor(p.x / span), ty = Math.floor(p.y / span);
+      const px = (p.x - tx * span) * k, py = (p.y - ty * span) * k;
+      const ticks = tileStrokes(c, z, tx, ty, COLORS.rail).flatMap((s) => s.segs).filter((g) => {
+        const l = Math.hypot(g[2] - g[0], g[3] - g[1]);
+        return l >= 3 && l <= 24 && distToSeg(px, py, g) <= 1.5 && Math.abs(((g[2] - g[0]) * dx + (g[3] - g[1]) * dy) / l) < 0.2;
+      });
+      expect(ticks.length).toBeGreaterThan(0);
+    });
   });
 });

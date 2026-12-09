@@ -4,6 +4,10 @@ import { dcos, dsin, dexp } from '../core/dmath';
 import type { Terrain } from '../model/types';
 
 const CELL = 25;
+/** Half-width of the flat valley floor: the meander belt of the main river stays on it (metres). */
+const FLOOR_HALF_WIDTH = 950;
+/** Distance over which the valley side rises from the floor to its full height. */
+const FLOOR_RAMP = 1650;
 const DEG = 3.141592653589793 / 180;
 
 const smoothstep = (a: number, b: number, v: number): number => {
@@ -32,7 +36,7 @@ export function generateTerrain(seed: number, size: number): Terrain {
     const x = rng.range(0, size);
     const y = rng.range(0, size);
     const col = Math.min(w - 1, Math.max(0, Math.round(x / CELL)));
-    if (Math.abs(y - riverLineY[col]) <= 400) continue;
+    if (Math.abs(y - riverLineY[col]) <= FLOOR_HALF_WIDTH + 400) continue;
     drumlins.push({
       x, y,
       len: rng.range(600, 1200),
@@ -46,8 +50,11 @@ export function generateTerrain(seed: number, size: number): Terrain {
     const y = j * CELL;
     for (let i = 0; i < w; i++) {
       const x = i * CELL;
-      const base = 20 + 90 * smoothstep(0, 4000, Math.abs(y - riverLineY[i]));
-      const rolling = 25 * fbm(x / 1500 + 0.37, y / 1500 + 0.71, 4);
+      const off = Math.abs(y - riverLineY[i]);
+      const base = 20 + 90 * smoothstep(FLOOR_HALF_WIDTH, FLOOR_HALF_WIDTH + FLOOR_RAMP, off);
+      // flat valley floor so the meander belt sits in low ground; rolling relief fades in beside it
+      const floor = smoothstep(FLOOR_HALF_WIDTH, FLOOR_HALF_WIDTH + FLOOR_RAMP, off);
+      const rolling = 25 * fbm(x / 1500 + 0.37, y / 1500 + 0.71, 4) * floor;
       height[j * w + i] = base + rolling;
     }
   }

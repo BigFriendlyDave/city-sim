@@ -95,6 +95,18 @@ try {
   assert((await page.textContent('#stats')) !== before, 'stats unchanged');
   console.log('seed 8 stats:', await page.textContent('#stats'));
 
+  // an underground station is searchable by name and clickable; seed 4 at size 4000 has a low-level line
+  await page.goto(`${base}?seed=4&size=4000`);
+  await page.waitForFunction(() => window.__cityReady === true, null, { timeout: 120000 });
+  const station = await page.evaluate(() => window.__city.rail.nodes.find((n) => n.station?.underground)?.station.name ?? '');
+  assert(station.length > 0, 'no underground station at seed 4 size 4000');
+  await page.fill('#search', station);
+  await page.press('#search', 'Enter');
+  await page.waitForFunction(() => document.getElementById('panel').textContent.includes('Underground'), null, { timeout: 10000 });
+  const panelText = await page.textContent('#panel');
+  assert(panelText.includes(station) && /Lines? L/.test(panelText) && panelText.includes('Entrance'), 'station panel incomplete: ' + panelText);
+  console.log('station panel:', panelText);
+
   assert(errors.length === 0, 'console errors: ' + errors.join(' | '));
   console.log('e2e OK');
 } finally {

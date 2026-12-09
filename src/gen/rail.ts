@@ -1,27 +1,31 @@
 import { makeRng, deriveSeed } from '../core/rng';
-import { dcos, dsin } from '../core/dmath';
-import { dist, norm, pointAtChainage, segIntersect, simplify } from '../core/geom';
+import { dist, pointAtChainage, segIntersect } from '../core/geom';
 import type { Vec2 } from '../core/geom';
-import { riverYAt } from './centre';
-import { dryBoundaryPoint, rayExitSquare, traceRadial } from './mainroads';
 import { SpatialGrid } from '../core/spatial';
 import { cumulative, pointAt, slice } from './roadgraph';
 import type { RoadGraph } from './roadgraph';
 import type { Water } from './water';
-import type { RailEdge, RailNode, Terrain } from '../model/types';
+import type { RailEdge, RailLine, RailNode, Terrain } from '../model/types';
+import { Mask } from './geomutil';
+import { GridFrame, ROAD_NEAR } from './rail/cost';
+import type { CostCtx } from './rail/cost';
+import { planNetwork } from './rail/network';
+import { placeStations, wetRuns } from './rail/stations';
+import { planLowLevel } from './rail/lowlevel';
 
-const DEG = 3.141592653589793 / 180;
-/** Railways hate gradients: grade cost multiplier against the road march. */
-const GRADE_W = 3;
-/** River-hugging lines are pulled to within this distance of the river centreline (m). */
-const VALLEY_BAND = 400;
-const VALLEY_PULL = 0.01;
+export {
+  TRUNKS, BRANCHES, LINE_ENDS, MIN_TRUNK_GAP, MAIN_RADIUS, THROAT_RADIUS, THROAT_LEN, TURNOUT_LEN, JUNCTION_MIN, CONNECTOR_MIN,
+} from './rail/network';
+export { STATION_SPACING, JUNCTION_CLEAR } from './rail/stations';
+export { LOWLEVEL, TUNNEL_RADIUS, PORTAL_DIST, UG_REACH, UG_STATIONS } from './rail/lowlevel';
+
+/** At least this many stations at full size (x k): branches are added, up to the most line ends, until there are. */
+export const STATION_MIN = 50;
+/** Stations keep this far from a motorway (m). */
+const STATION_MOTORWAY_CLEAR = 150;
 /** Formation half-width (m), and the wider throats at termini and stations. */
 const CORRIDOR_R = 12;
 const TERMINUS_R = 24;
-/** Wet-terminus fallback: step along the ring (m) and dry margin either side of the station (m). */
-const TERM_STEP = 10;
-const TERM_DRY = 30;
 const STATION_R = 18;
 /** Road bridge over rail: abutment each side beyond the formation, and the overall cap (m). */
 const ABUTMENT = 10;
@@ -29,241 +33,198 @@ const BRIDGE_MAX = 80;
 const CELL = 5;
 /** Raster cells are tested by centre, so inflate by the half cell diagonal. */
 const CELL_SLACK = 3.6;
-/** Termini and the link ring sit this far outside the grid outline (m). */
-const RING_OFFSET = 30;
-const RING_CUT = 80;
-const STATION_MIN = 1000, STATION_MAX = 2200, STATION_IDEAL = 1600;
-const WET_STEP = 4;
-/** Bridge abutments: wet runs grow by this many samples each side; dry gaps shorter than MERGE_GAP join. */
-const WET_GROW = 3;
-const MERGE_GAP = 40;
-/** Stations keep this far from a bridge (m). */
-const STATION_CLEAR = 15;
+/** Graph pieces shorter than this (m) are not cut off. */
 const MIN_PIECE = 2;
-
-type IsWater = (x: number, y: number) => boolean;
-
-/** Wet runs along a polyline as chainage intervals, grown for abutments and with short dry gaps merged. */
-function wetRuns(pts: Vec2[], cum: number[], isWater: IsWater): [number, number][] {
-  const L = cum[cum.length - 1];
-  const n = Math.max(1, Math.ceil(L / WET_STEP));
-  const wet: boolean[] = [];
-  for (let i = 0; i <= n; i++) {
-    const p = pointAt(pts, cum, (L * i) / n);
-    wet.push(isWater(p.x, p.y));
-  }
-  const grown = wet.map((_, i) => {
-    for (let k = Math.max(0, i - WET_GROW); k <= Math.min(n, i + WET_GROW); k++) if (wet[k]) return true;
-    return false;
-  });
-  const runs: [number, number][] = [];
-  for (let i = 0; i <= n; i++) {
-    if (!grown[i]) continue;
-    const s = (L * i) / n;
-    const last = runs[runs.length - 1];
-    if (last && s - last[1] <= (L / n) * 1.5 + MERGE_GAP) last[1] = s;
-    else runs.push([s, s]);
-  }
-  return runs;
-}
+/** A portal's open cutting: the surface track this far out from the portal (m) keeps CUTTING_R clear (m). */
+export const CUTTING_LEN = 150;
+const CUTTING_R = 24;
 
 /**
- * Chainages of stations along a line of length L, both ends included. Uniform spacing near
- * STATION_IDEAL, stations on bridges slid off them, tried for several counts until every
- * spacing is within STATION_MIN..STATION_MAX.
- */
-function stationChainages(L: number, runs: [number, number][]): number[] {
-  const nMin = Math.max(1, Math.ceil(L / STATION_MAX));
-  const nMax = Math.max(nMin, Math.floor(L / STATION_MIN));
-  const ideal = Math.min(nMax, Math.max(nMin, Math.round(L / STATION_IDEAL)));
-  const counts: number[] = [];
-  for (let d = 0; d <= nMax - nMin; d++) {
-    if (ideal - d >= nMin) counts.push(ideal - d);
-    if (d > 0 && ideal + d <= nMax) counts.push(ideal + d);
-  }
-  let fallback: number[] | null = null;
-  for (const n of counts) {
-    const s: number[] = [0];
-    for (let i = 1; i < n; i++) {
-      let c = (L * i) / n;
-      for (const [a, b] of runs) {
-        if (c >= a - STATION_CLEAR && c <= b + STATION_CLEAR) c = c - a < b - c ? a - STATION_CLEAR : b + STATION_CLEAR;
-      }
-      s.push(c);
-    }
-    s.push(L);
-    fallback ??= s;
-    let ok = true;
-    for (let i = 1; i < s.length && ok; i++) ok = s[i] - s[i - 1] >= STATION_MIN && s[i] - s[i - 1] <= STATION_MAX;
-    if (ok) return s;
-  }
-  return fallback ?? [0, L];
-}
-
-/** The closed link ring just outside the grid: outline offset outwards, corners chamfered. */
-interface Ring { pts: Vec2[]; cum: number[]; total: number; u: Vec2; v: Vec2 }
-
-function makeRing(gridPolygon: Vec2[], k: number): Ring {
-  const u = norm({ x: gridPolygon[1].x - gridPolygon[0].x, y: gridPolygon[1].y - gridPolygon[0].y });
-  const v = norm({ x: gridPolygon[3].x - gridPolygon[0].x, y: gridPolygon[3].y - gridPolygon[0].y });
-  // outline corners: p0 (-u,-v), p1 (+u,-v), p2 (+u,+v), p3 (-u,+v)
-  const sx = [-1, 1, 1, -1], sy = [-1, -1, 1, 1];
-  const r = gridPolygon.map((p, i) => ({
-    x: p.x + (u.x * sx[i] + v.x * sy[i]) * RING_OFFSET, y: p.y + (u.y * sx[i] + v.y * sy[i]) * RING_OFFSET,
-  }));
-  const pts: Vec2[] = [];
-  for (let i = 0; i < 4; i++) {
-    const a = r[i], b = r[(i + 1) % 4];
-    const d = norm({ x: b.x - a.x, y: b.y - a.y });
-    const cut = Math.min(RING_CUT * k, dist(a, b) * 0.15);
-    pts.push({ x: a.x + d.x * cut, y: a.y + d.y * cut }, { x: b.x - d.x * cut, y: b.y - d.y * cut });
-  }
-  const closed = pts.concat([pts[0]]);
-  const cum = cumulative(closed);
-  return { pts: closed, cum, total: cum[cum.length - 1], u, v };
-}
-
-const ringAt = (ring: Ring, s: number): Vec2 => pointAt(ring.pts, ring.cum, ((s % ring.total) + ring.total) % ring.total);
-
-/** Polyline along the ring from chainage s0 forward (increasing) to s1. */
-function ringArc(ring: Ring, s0: number, s1: number): Vec2[] {
-  const T = ring.total;
-  const e = s1 >= s0 ? s1 : s1 + T;
-  const out: Vec2[] = [ringAt(ring, s0)];
-  for (let lap = 0; lap < 2; lap++) {
-    for (let i = 0; i < ring.pts.length - 1; i++) {
-      const c = ring.cum[i] + lap * T;
-      if (c > s0 + 1e-6 && c < e - 1e-6) out.push(ring.pts[i]);
-    }
-  }
-  out.push(ringAt(ring, e));
-  return out;
-}
-
-interface Terminus { id: number; s: number; pt: Vec2; r: number }
-interface Route { pts: Vec2[]; from: number; to: number | null }
-
-/**
- * Railways: 2-3 termini on a link ring just outside the centre grid, 3-6 lines marched out to the
- * city boundary (steep-grade averse, the river lines pulled into the valley, one crossing the
- * river on a bridge), links between the termini, stations 1.0-2.2 km apart, and road bridges only where a road crosses the track.
+ * Railways: two termini just outside the centre grid (north edge, and the river-facing south edge),
+ * 4-6 curved trunks out to the map edge (grade-averse, square river crossings, clear of the grid, main
+ * roads and earlier track; trunk 1 hugs the river valley), a connector joining a north trunk to a south
+ * trunk out of town, branches leaving trunks on turnouts (enough for STATION_MIN stations), stations
+ * 1-1.5 km apart along every line (shared track carries one set), lines L1.. from terminus to edge, low-level
+ * lines LL1.. (planLowLevel: junction, portal, tunnel under the grid with underground stations, portal, junction),
+ * and road bridges where a road crosses the surface track. Tunnels are not in the corridor (roads and plots may
+ * cross over them); the open cutting outside each portal is, wider than plain track.
  */
 export function buildRail(
   seed: number, t: Terrain, water: Water, centre: Vec2, gridPolygon: Vec2[], roads: RoadGraph,
-): { nodes: RailNode[]; edges: RailEdge[]; corridor(x: number, y: number): boolean } {
+): { nodes: RailNode[]; edges: RailEdge[]; lines: RailLine[]; corridor(x: number, y: number): boolean } {
   const size = t.size;
   const k = Math.min(1, size / 15000);
   const rng = makeRng(deriveSeed(seed, 'rail'));
   const isWater = water.isWater;
-  const ring = makeRing(gridPolygon, k);
-  const { u, v } = ring;
-  const neg = (d: Vec2): Vec2 => ({ x: -d.x, y: -d.y });
-  const rot = (d: Vec2, deg: number): Vec2 => {
-    const c = dcos(deg * DEG), s = dsin(deg * DEG);
-    return { x: d.x * c - d.y * s, y: d.x * s + d.y * c };
-  };
 
-  // Termini at the middle of a main ring side (ring pts 2i..2i+1), slid along it to dry ground.
-  const termAt = (side: number): Terminus => {
-    const s0 = ring.cum[2 * side], len = ring.cum[2 * side + 1] - s0;
-    let pt = ringAt(ring, s0 + len / 2), s = s0 + len / 2;
-    for (let j = 0; j <= 12; j++) {
-      const f = 0.5 + (j % 2 ? 1 : -1) * Math.ceil(j / 2) * 0.03;
-      s = s0 + len * f;
-      pt = ringAt(ring, s);
-      if (!isWater(pt.x, pt.y)) return { id: -1, s, pt, r: TERMINUS_R };
-    }
-    // Still wet (small cities, where the river fills a whole ring side): the nearest dry point
-    // anywhere on the ring, with a margin either side so the station is not on the bank's lip.
-    const mid = s0 + len / 2;
-    const dry = (c: number): boolean => {
-      for (const o of [-TERM_DRY, 0, TERM_DRY]) { const q = ringAt(ring, c + o); if (isWater(q.x, q.y)) return false; }
-      return true;
-    };
-    for (let o = TERM_STEP; o <= ring.total / 2; o += TERM_STEP) {
-      for (const c of [mid + o, mid - o]) if (dry(c)) return { id: -1, s: ((c % ring.total) + ring.total) % ring.total, pt: ringAt(ring, c), r: TERMINUS_R };
-    }
-    return { id: -1, s, pt, r: TERMINUS_R };
-  };
-  const tn = termAt(0), tsouth = termAt(2);
-  const te = rng.chance(0.6) ? termAt(1) : null;
-  const termini = [tn, tsouth, ...(te ? [te] : [])];
+  const roadMask = new Mask(size), motorMask = new Mask(size);
+  for (const e of roads.edges) {
+    if (roads.isRemoved(e.id)) continue;
+    if (e.cls === 'main' || e.cls === 'motorway') roadMask.stamp(e.pts, ROAD_NEAR);
+    if (e.cls === 'motorway') motorMask.stamp(e.pts, STATION_MOTORWAY_CLEAR);
+  }
+  const ctx: CostCtx = { size, k, t, water, grid: new GridFrame(gridPolygon), roadMask, railMask: new Mask(size) };
+  const net = planNetwork(ctx, rng, centre, gridPolygon);
+  const { termini, trunks, pieces, junctions } = net;
+  const low = planLowLevel(ctx, makeRng(deriveSeed(seed, 'lowlevel')), net, roads);
+  const nLow = low.reduce((n, l) => n + l.stations.length, 0);
 
-  // Lines: start terminus and outward direction; river lines are valley-attracted.
+  // Stations; short of STATION_MIN, more branches while line ends allow.
+  const nearMotorway = (x: number, y: number): boolean => motorMask.at(x, y);
+  const place = (): ReturnType<typeof placeStations> => placeStations(pieces, junctions, k, isWater, nearMotorway);
+  const count = (ps: ReturnType<typeof placeStations>): number => termini.length + nLow + ps.reduce((n, p) => n + p.stations.length, 0);
+  let placed = place();
+  while (count(placed) < Math.ceil(STATION_MIN * k) && pieces.length < net.ends[1] && net.addBranch()) placed = place();
+  pieces.forEach((p, i) => { p.line = `L${i + 1}`; });
+
+  // ---- graph: termini first, then each piece cut at stations, junctions and bridge ends ----
   const nodes: RailNode[] = [];
   const edges: RailEdge[] = [];
-  const riverPull = (q: Vec2): number => VALLEY_PULL * Math.max(0, Math.abs(q.y - riverYAt(water, q.x)) - VALLEY_BAND * k);
-  const lineSpecs: { from: Terminus; dir: Vec2; river: boolean }[] = [
-    { from: tn, dir: neg(v), river: false },
-    { from: tsouth, dir: neg(u), river: true },
-    { from: tsouth, dir: v, river: false },
-  ];
-  if (te) lineSpecs.push({ from: te, dir: u, river: true });
-  if (rng.chance(0.6)) lineSpecs.push({ from: tn, dir: rot(neg(v), rng.chance(0.5) ? 50 : -50), river: false });
-
-  const routes: Route[] = [];
-  for (const sp of lineSpecs) {
-    const target = dryBoundaryPoint(rayExitSquare(centre, sp.dir, size), size, isWater);
-    const raw = traceRadial(t, water, sp.from.pt, target, { gradeW: GRADE_W, extra: sp.river ? riverPull : undefined });
-    routes.push({ pts: simplify(raw, 3), from: termini.indexOf(sp.from), to: null });
-  }
-  // Links round the ring on the side away from the river-hugging west line.
-  if (te) {
-    routes.push({ pts: ringArc(ring, tn.s, te.s), from: 0, to: 2 });
-    routes.push({ pts: ringArc(ring, te.s, tsouth.s), from: 2, to: 1 });
-  } else {
-    routes.push({ pts: ringArc(ring, tn.s, tsouth.s), from: 0, to: 1 });
-  }
-
-  // Graph: termini first, then each route cut at stations and at bridge ends.
-  termini.forEach((tm, i) => {
-    tm.id = nodes.length;
-    nodes.push({ id: tm.id, x: tm.pt.x, y: tm.pt.y, station: { name: `Station ${i + 1}`, terminus: true } });
+  const lines: RailLine[] = pieces.map((p) => ({ id: p.line, kind: 'mainline', nodeIds: [] }));
+  termini.forEach((pt, i) => {
+    nodes.push({ id: i, x: pt.x, y: pt.y, station: { name: `Station ${i + 1}`, terminus: true, underground: false } });
   });
   let nStation = termini.length;
-  for (const rt of routes) {
-    const cum = cumulative(rt.pts);
+  /** Junction node ids by `trunk:chainage`. */
+  const junctionNode = new Map<string, number>();
+  pieces.forEach((pc, pi) => {
+    const { cum, runs, stations: stn } = placed[pi];
     const L = cum[cum.length - 1];
-    const runs = wetRuns(rt.pts, cum, isWater);
-    const stn = stationChainages(L, runs);
-    const cuts: { s: number; station: boolean }[] = [];
-    for (let i = 1; i < stn.length - 1; i++) cuts.push({ s: stn[i], station: true });
+    const isTrunk = pc.parent < 0;
+    const branchesHere = isTrunk ? pieces.filter((q) => q.parent === pi) : [];
+    const jAt = junctions[pi].slice().sort((x, y) => x - y);
+    const cuts: { s: number; kind: 'station' | 'junction' | 'cut' }[] = [];
+    for (const s of stn) cuts.push({ s, kind: 'station' });
+    for (const s of jAt) cuts.push({ s, kind: 'junction' });
     for (const [a, b] of runs) {
-      if (a > 0) cuts.push({ s: a, station: false });
-      if (b < L) cuts.push({ s: b, station: false });
+      if (a > 0) cuts.push({ s: a, kind: 'cut' });
+      if (b < L) cuts.push({ s: b, kind: 'cut' });
     }
-    cuts.sort((p, q) => p.s - q.s || Number(q.station) - Number(p.station));
-    const brk: { s: number; station: boolean }[] = [{ s: 0, station: true }];
+    const rank = { station: 0, junction: 1, cut: 2 };
+    cuts.sort((p, q) => p.s - q.s || rank[p.kind] - rank[q.kind]);
+    const brk: { s: number; kind: 'start' | 'station' | 'junction' | 'cut' }[] = [{ s: 0, kind: 'start' }];
     for (const c of cuts) {
       const last = brk[brk.length - 1];
-      if (c.s - last.s < MIN_PIECE || L - c.s < MIN_PIECE) continue;
+      if (c.s - last.s < MIN_PIECE || (c.kind === 'cut' && L - c.s < MIN_PIECE)) continue;
+      if (c.s > L) continue;
       brk.push(c);
     }
-    brk.push({ s: L, station: true });
-    const nodeAt = (i: number): number => {
-      if (i === 0) return termini[rt.from].id;
-      if (i === brk.length - 1 && rt.to !== null) return termini[rt.to].id;
-      const p = pointAt(rt.pts, cum, brk[i].s);
+    if (brk[brk.length - 1].s < L - MIN_PIECE / 2) brk.push({ s: L, kind: 'cut' });
+    else if (brk.length > 1) brk[brk.length - 1].s = L;
+    const line = lines[pi];
+    if (!isTrunk) {
+      const tl = lines[pc.parent];
+      const jn = junctionNode.get(`${pc.parent}:${pc.sJ}`)!;
+      line.nodeIds.push(...tl.nodeIds.slice(0, tl.nodeIds.indexOf(jn) + 1));
+    } else line.nodeIds.push(pc.terminus);
+    const lineIdsAt = (s: number): string[] => {
+      const ids = [pc.line];
+      for (const q of branchesHere) if (q.sJ >= s) ids.push(q.line);
+      return ids.sort((x, y) => Number(x.slice(1)) - Number(y.slice(1)));
+    };
+    let prevNode = line.nodeIds[line.nodeIds.length - 1];
+    for (let i = 1; i < brk.length; i++) {
+      const p = pointAt(pc.pts, cum, brk[i].s);
       const id = nodes.length;
       const node: RailNode = { id, x: p.x, y: p.y };
-      if (brk[i].station) node.station = { name: `Station ${++nStation}`, terminus: false };
+      if (brk[i].kind === 'station') node.station = { name: `Station ${++nStation}`, terminus: false, underground: false };
+      if (brk[i].kind === 'junction') {
+        node.junction = true;
+        junctionNode.set(`${pi}:${brk[i].s}`, id);
+      }
       nodes.push(node);
-      return id;
-    };
-    let prev = nodeAt(0);
-    for (let i = 1; i < brk.length; i++) {
-      const cur = nodeAt(i);
       const mid = (brk[i - 1].s + brk[i].s) / 2;
       edges.push({
-        id: edges.length, a: prev, b: cur,
-        pts: slice(rt.pts, cum, brk[i - 1].s, brk[i].s, pointAt(rt.pts, cum, brk[i - 1].s), pointAt(rt.pts, cum, brk[i].s)),
-        bridge: runs.some(([a, b]) => mid >= a && mid <= b),
+        id: edges.length, a: prevNode, b: id,
+        pts: slice(pc.pts, cum, brk[i - 1].s, brk[i].s, pointAt(pc.pts, cum, brk[i - 1].s), p),
+        bridge: runs.some(([a, b]) => mid >= a && mid <= b), tunnel: false, lineIds: lineIdsAt(brk[i].s),
       });
-      prev = cur;
+      line.nodeIds.push(id);
+      prevNode = id;
+    }
+  });
+
+  // The connector: junction to junction, cut only at bridge ends, carrying no line.
+  if (net.connector) {
+    const { pts, a, b } = net.connector;
+    const na = a.terminus ?? junctionNode.get(`${a.trunk}:${a.s}`)!, nb = junctionNode.get(`${b.trunk}:${b.s}`)!;
+    const cum = cumulative(pts);
+    const L = cum[cum.length - 1];
+    const runs = wetRuns(pts, cum, isWater);
+    const brk = [0];
+    for (const [x, y] of runs) for (const c of [x, y]) if (c - brk[brk.length - 1] >= MIN_PIECE && L - c >= MIN_PIECE) brk.push(c);
+    brk.push(L);
+    let prevNode = na;
+    for (let i = 1; i < brk.length; i++) {
+      const last = i === brk.length - 1;
+      const p = last ? { x: nodes[nb].x, y: nodes[nb].y } : pointAt(pts, cum, brk[i]);
+      let id = nb;
+      if (!last) {
+        id = nodes.length;
+        nodes.push({ id, x: p.x, y: p.y });
+      }
+      const mid = (brk[i - 1] + brk[i]) / 2;
+      const p0 = i === 1 ? { x: nodes[na].x, y: nodes[na].y } : pointAt(pts, cum, brk[i - 1]);
+      edges.push({
+        id: edges.length, a: prevNode, b: id, pts: slice(pts, cum, brk[i - 1], brk[i], p0, p),
+        bridge: runs.some(([x, y]) => mid >= x && mid <= y), tunnel: false, lineIds: [],
+      });
+      prevNode = id;
     }
   }
 
-  // Corridor raster: formation discs along every edge, wider throats at termini and stations.
+  // Low-level lines: junction to junction, cut at portals, underground stations and bridge ends.
+  low.forEach((ll, li) => {
+    const { pts, portals: [p0, p1] } = ll;
+    const line: RailLine = { id: `LL${li + 1}`, kind: 'lowlevel', nodeIds: [] };
+    if (ll.lastResort) line.lastResort = true;
+    lines.push(line);
+    const nodeOf = (e: (typeof ll.ends)[number]): number => {
+      const id = junctionNode.get(`${e.piece}:${e.s}`);
+      if (id === undefined) throw new Error(`buildRail: ${line.id} junction at ${e.s} m on piece ${e.piece} was not cut`);
+      return id;
+    };
+    const na = nodeOf(ll.ends[0]), nb = nodeOf(ll.ends[1]);
+    const cum = cumulative(pts);
+    const L = cum[cum.length - 1];
+    // surface bridges only, outside the tunnel
+    const runs = wetRuns(pts, cum, isWater)
+      .flatMap(([a, b]): [number, number][] => [[a, Math.min(b, p0)], [Math.max(a, p1), b]])
+      .filter(([a, b]) => b > a);
+    const cuts: { s: number; kind: 'station' | 'portal' | 'cut' }[] = [{ s: p0, kind: 'portal' }, { s: p1, kind: 'portal' }];
+    for (const s of ll.stations) cuts.push({ s, kind: 'station' });
+    for (const [a, b] of runs) for (const c of [a, b]) cuts.push({ s: c, kind: 'cut' });
+    const rank = { portal: 0, station: 1, cut: 2 };
+    cuts.sort((p, q) => p.s - q.s || rank[p.kind] - rank[q.kind]);
+    const brk: { s: number; kind: string }[] = [{ s: 0, kind: 'start' }];
+    for (const c of cuts) if (c.s - brk[brk.length - 1].s >= MIN_PIECE && L - c.s >= MIN_PIECE) brk.push(c);
+    brk.push({ s: L, kind: 'end' });
+    line.nodeIds.push(na);
+    let prevNode = na;
+    for (let i = 1; i < brk.length; i++) {
+      const last = i === brk.length - 1;
+      const p = last ? { x: nodes[nb].x, y: nodes[nb].y } : pointAt(pts, cum, brk[i].s);
+      let id = nb;
+      if (!last) {
+        id = nodes.length;
+        const node: RailNode = { id, x: p.x, y: p.y };
+        if (brk[i].kind === 'portal') node.portal = true;
+        if (brk[i].kind === 'station') node.station = { name: `Station ${++nStation}`, terminus: false, underground: true };
+        nodes.push(node);
+      }
+      const mid = (brk[i - 1].s + brk[i].s) / 2;
+      const tunnel = mid > p0 && mid < p1;
+      const p0pt = i === 1 ? { x: nodes[na].x, y: nodes[na].y } : pointAt(pts, cum, brk[i - 1].s);
+      edges.push({
+        id: edges.length, a: prevNode, b: id, pts: slice(pts, cum, brk[i - 1].s, brk[i].s, p0pt, p),
+        bridge: !tunnel && runs.some(([a, b]) => mid >= a && mid <= b), tunnel, lineIds: [line.id],
+      });
+      line.nodeIds.push(id);
+      prevNode = id;
+    }
+  });
+
+  // Corridor raster: formation discs along every surface edge, wider throats at termini and stations.
   const n = Math.ceil(size / CELL);
   const mask = new Uint8Array(n * n);
   const stamp = (cx: number, cy: number, r: number): void => {
@@ -277,7 +238,8 @@ export function buildRail(
       }
     }
   };
-  for (const e of edges) {
+  const surface = edges.filter((e) => !e.tunnel);
+  for (const e of surface) {
     const cum = cumulative(e.pts);
     const L = cum[cum.length - 1];
     const m = Math.max(1, Math.ceil(L / CELL));
@@ -286,23 +248,31 @@ export function buildRail(
       stamp(p.x, p.y, CORRIDOR_R);
     }
   }
-  for (const nd of nodes) if (nd.station) stamp(nd.x, nd.y, nd.station.terminus ? TERMINUS_R : STATION_R);
+  for (const nd of nodes) if (nd.station && !nd.station.underground) stamp(nd.x, nd.y, nd.station.terminus ? TERMINUS_R : STATION_R);
+  // portal cuttings: wider, the CUTTING_LEN of surface track outside each portal
+  for (const { pts, portals } of low) {
+    const cum = cumulative(pts);
+    const L = cum[cum.length - 1];
+    for (const [from, to] of [[portals[0] - CUTTING_LEN, portals[0]], [portals[1], portals[1] + CUTTING_LEN]]) {
+      for (let s = Math.max(0, from); s <= Math.min(L, to); s += CELL) { const q = pointAt(pts, cum, s); stamp(q.x, q.y, CUTTING_R); }
+    }
+  }
   const corridor = (x: number, y: number): boolean => {
     const i = Math.floor(x / CELL), j = Math.floor(y / CELL);
     return i >= 0 && j >= 0 && i < n && j < n && mask[j * n + i] === 1;
   };
 
-  // Bridges only where a road really crosses a rail edge: centred on the crossing, formation width
-  // over sin(angle) plus abutments, capped.
+  // Bridges only where a road really crosses a surface rail edge: centred on the crossing, formation
+  // width over sin(angle) plus abutments, capped.
   const railIndex = new SpatialGrid<{ a: Vec2; b: Vec2 }>(size, 100);
-  for (const e of edges) {
+  for (const e of surface) {
     for (let i = 1; i < e.pts.length; i++) {
       const a = e.pts[i - 1], b = e.pts[i];
       railIndex.insert({ a, b }, { minX: Math.min(a.x, b.x), minY: Math.min(a.y, b.y), maxX: Math.max(a.x, b.x), maxY: Math.max(a.y, b.y) });
     }
   }
   roads.markSpans((pts, cum) => {
-    const spans: [number, number][] = [];
+    const spans: [number, number, number][] = [];
     for (let i = 1; i < pts.length; i++) {
       const a = pts[i - 1], b = pts[i];
       const l = cum[i] - cum[i - 1];
@@ -313,10 +283,28 @@ export function buildRail(
         const sin = Math.abs((b.x - a.x) * (r.b.y - r.a.y) - (b.y - a.y) * (r.b.x - r.a.x)) / (l * dist(r.a, r.b));
         const half = Math.min(BRIDGE_MAX / 2, (2 * CORRIDOR_R) / Math.max(sin, 0.01) / 2 + ABUTMENT);
         const s = cum[i - 1] + l * hit.t;
-        spans.push([s - half, s + half]);
+        spans.push([s - half, s + half, s]);
       }
     }
-    return spans;
+    // a road crossing two tracks close together (by a junction) gets one bridge, held to BRIDGE_MAX where
+    // that still spans both formations
+    spans.sort((p, q) => p[0] - q[0] || p[1] - q[1]);
+    const out: [number, number][] = [];
+    let cur: number[] | null = null;
+    const flush = (): void => {
+      if (!cur) return;
+      const [a, b, lo, hi] = cur;
+      const mid = (lo + hi) / 2;
+      if (b - a > BRIDGE_MAX && hi - lo + 2 * (CORRIDOR_R + ABUTMENT) <= BRIDGE_MAX) out.push([mid - BRIDGE_MAX / 2, mid + BRIDGE_MAX / 2]);
+      else out.push([a, b]);
+    };
+    for (const [a, b, s] of spans) {
+      if (cur && a <= cur[1]) { cur[1] = Math.max(cur[1], b); cur[2] = Math.min(cur[2], s); cur[3] = Math.max(cur[3], s); continue; }
+      flush();
+      cur = [a, b, s, s];
+    }
+    flush();
+    return out;
   });
-  return { nodes, edges, corridor };
+  return { nodes, edges, lines, corridor };
 }

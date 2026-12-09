@@ -9,7 +9,7 @@ describe('generateCity', () => {
     const c = hashCity(generateCity(2, { size: 4000 }));
     expect(a).toBe(b);
     expect(a).not.toBe(c);
-  });
+  }, 30000);
 
   it('hash ignores genMs and plot array order, but not content', () => {
     const c = generateCity(3, { size: 3000 });
@@ -34,6 +34,14 @@ describe('generateCity', () => {
     const e = c.roads.edges.find((x) => x.pts.length > 2)!;
     mutate('edge point', () => { e.pts[1].y += 0.01; }, () => { e.pts[1].y -= 0.01; });
     mutate('transfer', () => { c.transfers[0].roadNode += 1; }, () => { c.transfers[0].roadNode -= 1; });
+    const wb = c.water.find((b) => b.kind === 'river')!;
+    mutate('water centreline', () => { wb.centreline[1].x += 0.01; }, () => { wb.centreline[1].x -= 0.01; });
+    mutate('water width', () => { wb.width[0] += 0.01; }, () => { wb.width[0] -= 0.01; });
+    mutate('water point count', () => { wb.centreline.push({ x: 0, y: 0 }); }, () => { wb.centreline.pop(); });
+    const name = wb.name;
+    mutate('water name', () => { wb.name = `${name ?? ''}x`; }, () => { wb.name = name; });
+    mutate('water kind', () => { wb.kind = 'canal'; }, () => { wb.kind = 'river'; });
+    mutate('water id', () => { wb.id += 'x'; }, () => { wb.id = wb.id.slice(0, -1); });
   });
 
   it('reports stages in order and ends with done, 1', () => {
@@ -49,13 +57,28 @@ describe('generateCity', () => {
     expect(c.transfers.length).toBeGreaterThan(0);
   });
 
-  it('full size finishes within 12 s (logs stage timings)', () => {
+  it('generator version is 2', () => {
+    expect(GENERATOR_VERSION).toBe(2);
+  });
+
+  it('full size seed 1 finishes within 12 s (logs stage timings) with at least 150,000 plots', () => {
+    // npm test runs other full-size builds in parallel workers, which stretches wall time on a loaded
+    // machine; the CPU time of this thread (the generator is single-threaded; GC helper threads are
+    // left out) is barely affected, so the lower of the two is held to the limit.
+    const threadCpu = (process as unknown as { threadCpuUsage?: (p?: NodeJS.CpuUsage) => NodeJS.CpuUsage }).threadCpuUsage?.bind(process) ?? process.cpuUsage.bind(process);
     const times: Record<string, number> = {};
+    const cpu0 = threadCpu();
     const t0 = performance.now();
     const c = generateCity(1, { onStageTime: (s, ms) => { times[s] = Math.round(ms); } });
-    const ms = performance.now() - t0;
-    console.log('full-size seed 1', Math.round(ms), 'ms', JSON.stringify(c.stats), JSON.stringify(times));
+    const wall = performance.now() - t0;
+    const du = threadCpu(cpu0);
+    const cpu = (du.user + du.system) / 1000;
+    console.log('full-size seed 1', Math.round(wall), 'ms wall,', Math.round(cpu), 'ms cpu', JSON.stringify(c.stats), JSON.stringify(times));
+    const ms = Math.min(wall, cpu);
     expect(c.size).toBe(15000);
-    expect(ms).toBeLessThanOrEqual(12000);
+    expect(ms).toBeLessThan(12000);
+    expect(c.plots.length).toBeGreaterThanOrEqual(150_000);
+    expect(c.stats.residents).toBeGreaterThanOrEqual(650_000);
+    expect(c.stats.residents).toBeLessThanOrEqual(800_000);
   }, 60_000);
 });

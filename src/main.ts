@@ -3,10 +3,10 @@ import { Camera } from './map/camera';
 import { COLORS } from './map/style';
 import { TileCache } from './map/tiles';
 import { CityClient, type WorkerLike } from './worker/client';
-import type { City, Plot } from './model/types';
+import type { City, Plot, RailNode } from './model/types';
 import { formatAddress } from './gen/addressing';
 import { drawLabels } from './map/labels';
-import { makePicker } from './map/picking';
+import { makePicker, makeStationPicker } from './map/picking';
 import { SearchIndex, type SearchResult } from './map/search';
 import { createUI } from './map/ui';
 
@@ -45,8 +45,10 @@ window.__cam = cam;
 let cache: TileCache | null = null;
 let city: City | null = null;
 let pick: ((p: { x: number; y: number }) => Plot | null) | null = null;
+let pickStation: ((p: { x: number; y: number }, mpp: number, z?: number) => RailNode | null) | null = null;
 let index: SearchIndex | null = null;
 let selected: Plot | null = null;
+let selectedStation: RailNode | null = null;
 let drawnOnce = false;
 let sig: number[] = [];
 
@@ -105,6 +107,14 @@ function draw() {
     ctx.stroke();
   }
   if (city) drawLabels(ctx, city, cam);
+  if (selectedStation) {
+    const q = cam.toScreen(selectedStation.x, selectedStation.y);
+    ctx.beginPath();
+    ctx.arc(q.x, q.y, 10, 0, Math.PI * 2);
+    ctx.strokeStyle = '#d2461e';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
 }
 
 function frame() {
@@ -161,12 +171,22 @@ canvas.addEventListener('pointermove', (e) => {
 });
 function select(p: Plot | null) {
   selected = p;
+  selectedStation = null;
   ui.showPlot(p, city);
+  dirty = true;
+}
+function selectStation(n: RailNode) {
+  selected = null;
+  selectedStation = n;
+  ui.showStation(n, city);
   dirty = true;
 }
 const endPointer = (e: PointerEvent) => {
   if (e.type === 'pointerup' && down && !down.multi && down.moved < 4 && pointers.size === 1 && pick) {
-    select(pick(cam.toWorld(e.clientX, e.clientY)));
+    const w = cam.toWorld(e.clientX, e.clientY);
+    // a station marker sits over whatever plot is underneath, so it wins
+    const st = pickStation?.(w, cam.mpp, cam.zoomLevel(dpr)) ?? null;
+    if (st) selectStation(st); else select(pick(w));
   }
   if (pointers.size <= 1) down = null;
   pointers.delete(e.pointerId);
@@ -187,6 +207,12 @@ const client = new CityClient(() => new Worker(new URL('./worker/genWorker.ts', 
 
 function flyToResult(r: SearchResult) {
   if (!city) return;
+  if (r.stationId !== undefined) {
+    const n = city.rail.nodes.find((q) => q.id === r.stationId);
+    cam.flyTo(r.at, 0.3);
+    if (n) selectStation(n); else dirty = true;
+    return;
+  }
   if (r.plotId !== undefined) {
     const p = city.plots.find((q) => q.id === r.plotId) ?? null;
     cam.flyTo(r.at, 0.3);
@@ -222,7 +248,7 @@ function start(input: string, refit: boolean) {
   fillEl.style.width = '0';
   window.__cityReady = false;
   drawnOnce = false;
-  cache = null; city = null; pick = null; index = null; selected = null;
+  cache = null; city = null; pick = null; pickStation = null; index = null; selected = null; selectedStation = null;
   dirty = true;
   client.generate(seedFromInput(text), size, (stage, frac) => {
     stageEl.textContent = `Generating city: ${stage}`;
@@ -234,6 +260,7 @@ function start(input: string, refit: boolean) {
     cache = new TileCache(c);
     window.__tiles = cache;
     pick = makePicker(c);
+    pickStation = makeStationPicker(c);
     index = new SearchIndex(c);
     const warm = index;
     setTimeout(() => warm.search('a', 1), 300); // build the index off the first keystroke

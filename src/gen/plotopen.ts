@@ -1,13 +1,18 @@
 import { makeRng, deriveSeed } from '../core/rng';
 import type { Rng } from '../core/rng';
 import { dcos, dsin } from '../core/dmath';
-import { dist, pointInPolygon, polygonArea } from '../core/geom';
+import { dist, pointAtChainage, pointInPolygon, polygonArea, polylineLength, projectToPolyline } from '../core/geom';
 import type { Vec2 } from '../core/geom';
 import { slopeAt } from './terrain';
 import { segDist2 } from './plotgeom';
-import { HOUSING, PARK_MARGIN, PARK_MIN_AREA, PARK_RAYS, PARK_STEP, PARK_TRIES, PCELL, TAU } from './plotspec';
+import {
+  HOUSING, PARK_MARGIN, STATION_FORECOURT, PARK_MIN_AREA, PARK_RAYS, PARK_STEP, PARK_TRIES, PCELL, RIVER_PARK_EXTENT, RIVER_PARK_MIN_EXTENT,
+  RIVER_PARK_MIN_RUN, RIVER_PARK_STEP, RIVER_PARK_BODY, RIVER_PARK_HEADING_SPAN, RIVER_PARK_BANK_OFFSET,
+  RIVER_PARK_MARCH_STEP, RIVER_PARK_FOLD, RIVER_PARK_FREQ, TAU,
+} from './plotspec';
+import { riverStem } from './names';
 import type { PlotWorld } from './plotworld';
-import type { District, OpenSpace } from '../model/types';
+import type { District, OpenSpace, WaterBody } from '../model/types';
 
 /**
  * Parks and playing fields: star-shaped blobs grown by ray marching on an 8 m free-ground raster
@@ -20,6 +25,7 @@ export function placeOpenSpaces(w: PlotWorld): void {
   const PN = Math.ceil(size / PCELL);
   const pfree = new Uint8Array(PN * PN); // 0 unknown, 1 free, 2 not free
   const openMask = new Uint8Array(PN * PN);
+  const stations = ctx.rail.nodes.filter((n) => n.station && !n.station.underground);
 
   const parkFree = (x: number, y: number): boolean => {
     if (!(x >= 0 && y >= 0 && x < size && y < size)) return false;
@@ -29,6 +35,8 @@ export function placeOpenSpaces(w: PlotWorld): void {
     if (v === 0) {
       const cx = (i + 0.5) * PCELL, cy = (j + 0.5) * PCELL;
       let ok = !w.natural(cx, cy);
+      // a station's forecourt stays clear: its building stands within STATION_FORECOURT of the platform
+      if (ok) for (const n of stations) if ((cx - n.x) * (cx - n.x) + (cy - n.y) * (cy - n.y) < STATION_FORECOURT * STATION_FORECOURT) { ok = false; break; }
       if (ok) {
         w.segsIn(cx - 25, cy - 25, cx + 25, cy + 25, (m) => {
           const e = roads.edges[w.sEdge[m]];
@@ -49,6 +57,15 @@ export function placeOpenSpaces(w: PlotWorld): void {
     for (let j = Math.max(0, Math.floor(minY / PCELL) - 1); j <= Math.min(PN - 1, Math.floor(maxY / PCELL) + 1); j++) {
       for (let i = Math.max(0, Math.floor(minX / PCELL) - 1); i <= Math.min(PN - 1, Math.floor(maxX / PCELL) + 1); i++) {
         if (pointInPolygon({ x: (i + 0.5) * PCELL, y: (j + 0.5) * PCELL }, poly)) openMask[j * PN + i] = 1;
+      }
+    }
+    // cells the outline passes through are taken too, so no later outline vertex can land inside this space
+    for (let k = 0; k < poly.length; k++) {
+      const p = poly[k], q = poly[(k + 1) % poly.length];
+      const n = Math.max(1, Math.ceil(dist(p, q) / (PCELL / 4)));
+      for (let m = 0; m <= n; m++) {
+        const i = Math.floor((p.x + ((q.x - p.x) * m) / n) / PCELL), j = Math.floor((p.y + ((q.y - p.y) * m) / n) / PCELL);
+        if (i >= 0 && j >= 0 && i < PN && j < PN) openMask[j * PN + i] = 1;
       }
     }
   };
@@ -122,6 +139,79 @@ export function placeOpenSpaces(w: PlotWorld): void {
     }
     return best;
   };
+
+  const districtAtPoint = (p: Vec2): District | undefined => w.dById.get(districtAt(p.x, p.y));
+  const trib = ctx.water?.find((b) => b.id === RIVER_PARK_BODY && b.name);
+  if (trib) riversidePark(trib);
+
+  /**
+   * A park strip along each bank of the tributary, 60-150 m wide (noise-perturbed), in built-up
+   * districts other than edge-of-map estates. Roads are not avoided (they cross the strip), but
+   * other water, rail corridor and the map edge cut it short, and sample positions where the
+   * strip would fold over itself on the inside of a bend are dropped. Runs shorter than
+   * RIVER_PARK_MIN_RUN, or under PARK_MIN_AREA, are not kept.
+   */
+  function riversidePark(body: WaterBody): void {
+    const line = body.centreline;
+    const L = polylineLength(line);
+    const r = makeRng(deriveSeed(w.base, 'riverpark'));
+    const cum: number[] = [0];
+    for (let i = 1; i < line.length; i++) cum.push(cum[i - 1] + dist(line[i - 1], line[i]));
+    const halfWidth = (s: number): number => {
+      let i = 1;
+      while (i < line.length - 1 && cum[i] < s) i++;
+      const f = cum[i] === cum[i - 1] ? 0 : Math.min(1, Math.max(0, (s - cum[i - 1]) / (cum[i] - cum[i - 1])));
+      return (body.width[i - 1] + (body.width[i] - body.width[i - 1]) * f) / 2;
+    };
+    const [extLo, extHi] = RIVER_PARK_EXTENT;
+    const name = `${riverStem(body.name!)} Park`;
+    const n = Math.floor(L / RIVER_PARK_STEP) + 1;
+    /** Ground already inside an earlier strip (the two banks of a tight meander can reach each other). */
+    const taken = (x: number, y: number): boolean => openMask[Math.floor(y / PCELL) * PN + Math.floor(x / PCELL)] === 1;
+    for (const side of [1, -1]) {
+      const ph1 = r.range(0, TAU), ph2 = r.range(0, TAU);
+      const inner: Vec2[] = [], outer: Vec2[] = [];
+      const flush = (): void => {
+        if (outer.length * RIVER_PARK_STEP >= RIVER_PARK_MIN_RUN) {
+          const poly = outer.concat(inner.slice().reverse());
+          if (Math.abs(polygonArea(poly)) >= PARK_MIN_AREA) {
+            stampOpen(poly);
+            w.registerOpen(poly, w.openSpaces.length);
+            w.openSpaces.push({ id: `park-${w.openSpaces.length}`, kind: 'park', polygon: poly, name });
+          }
+        }
+        inner.length = 0; outer.length = 0;
+      };
+      for (let k = 0; k < n; k++) {
+        const s = Math.min(L, k * RIVER_PARK_STEP);
+        const c = pointAtChainage(line, s).pt;
+        const a = pointAtChainage(line, Math.max(0, s - RIVER_PARK_HEADING_SPAN)).pt, b = pointAtChainage(line, Math.min(L, s + RIVER_PARK_HEADING_SPAN)).pt;
+        const tl = dist(a, b) || 1;
+        const nx = (-(b.y - a.y) / tl) * side, ny = ((b.x - a.x) / tl) * side;
+        const hw = halfWidth(s);
+        // districts do not cover water, so ask on the bank (or the centreline, where a district does reach it)
+        const d = districtAtPoint({ x: c.x + nx * (hw + RIVER_PARK_BANK_OFFSET), y: c.y + ny * (hw + RIVER_PARK_BANK_OFFSET) }) ?? districtAtPoint(c);
+        let ext = 0;
+        if (d?.type !== 'estate') {
+          const want = extLo + (extHi - extLo) * (0.5 + 0.5 * (0.6 * dsin(s * RIVER_PARK_FREQ[0] + ph1) + 0.4 * dsin(s * RIVER_PARK_FREQ[1] + ph2)));
+          // march outward from just past the bank; stop at other water, rail, the map edge, or where the strip folds over itself
+          for (let m = RIVER_PARK_BANK_OFFSET; m <= want; m += RIVER_PARK_MARCH_STEP) {
+            const q = { x: c.x + nx * (hw + m), y: c.y + ny * (hw + m) };
+            if (!(q.x >= 0 && q.y >= 0 && q.x < size && q.y < size) || w.natural(q.x, q.y) || taken(q.x, q.y)) break;
+            if (projectToPolyline(line, q).dist < (hw + m) * RIVER_PARK_FOLD) break;
+            ext = m;
+          }
+          if (ext >= RIVER_PARK_MIN_EXTENT && !taken(c.x + nx * hw, c.y + ny * hw)) {
+            inner.push({ x: c.x + nx * hw, y: c.y + ny * hw });
+            outer.push({ x: c.x + nx * (hw + ext), y: c.y + ny * (hw + ext) });
+            continue;
+          }
+        }
+        flush();
+      }
+      flush();
+    }
+  }
 
   for (const d of ctx.districts) {
     const r = makeRng(deriveSeed(w.base, `park${d.id}`));

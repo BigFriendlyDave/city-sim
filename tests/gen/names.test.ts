@@ -3,7 +3,7 @@ import { buildToStreets } from './helpers';
 import { runPipeline, type Pipeline } from '../../src/gen/city';
 import { assembleStreets } from '../../src/gen/streetnet';
 import {
-  nameDistricts, nameStations, nameStreets, normaliseStreetName, curvature, meanGradient, STREET_WORDS,
+  nameDistricts, nameRivers, nameStations, nameStreets, normaliseStreetName, curvature, meanGradient, STREET_WORDS,
   type Landmark,
 } from '../../src/gen/names';
 import { STEM_POOL } from '../../src/gen/namedata';
@@ -239,4 +239,30 @@ describe('helpers', () => {
     expect(STEM_POOL.length).toBeGreaterThanOrEqual(300);
     for (const s of STEM_POOL) expect(DENY).not.toContain(s.toLowerCase());
   });
+});
+
+describe('rivers are named', () => {
+  const FORBIDDEN = ['clyde', 'kelvin', 'cart', 'leven', 'forth', 'tay', 'tweed'];
+  const named = (seed: number) => {
+    const p = runPipeline(seed, { size: 4000, until: 'names' }) as Required<Pipeline>;
+    return p.w.bodies.filter((b) => b.kind === 'river' || b.kind === 'tributary');
+  };
+  for (const seed of [1, 2, 3, 4, 5]) {
+    it(`seed ${seed}`, () => {
+      const bodies = named(seed);
+      expect(bodies.map((b) => b.id).sort()).toEqual(['river', 'tributary-nw', 'tributary-s']);
+      const names = bodies.map((b) => b.name);
+      for (const n of names) {
+        expect(n).toMatch(/^(River \w+|\w+ Water|White \w+)$/);
+        for (const w of n!.toLowerCase().split(' ')) expect(FORBIDDEN).not.toContain(w);
+      }
+      expect(new Set(names).size).toBe(3);
+      const again = named(seed);
+      expect(again.map((b) => b.name)).toEqual(names);
+      // nameRivers is a pure function of seed and body ids
+      const copy = bodies.map((b) => ({ ...b, name: undefined }));
+      nameRivers(seed, copy);
+      expect(copy.map((b) => b.name)).toEqual(names);
+    }, 60000);
+  }
 });

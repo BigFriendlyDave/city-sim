@@ -4,7 +4,6 @@ import { datan2, dcos, dsin } from '../core/dmath';
 import { dist, segIntersect, simplify } from '../core/geom';
 import type { Vec2 } from '../core/geom';
 import { heightAt } from './terrain';
-import { riverYAt } from './centre';
 import type { Water } from './water';
 import type { Terrain } from '../model/types';
 import type { RoadGraph } from './roadgraph';
@@ -129,9 +128,9 @@ export function traceRadial(t: Terrain, water: Water, start: Vec2, target: Vec2,
   const gradeW = opts.gradeW ?? 1, extra = opts.extra;
   const size = t.size;
   const isWater = water.isWater;
-  const side = (q: Vec2): boolean => q.y < riverYAt(water, q.x);
+  const side = (q: Vec2): boolean => water.side(q) === 1;
   const targetNorth = side(target);
-  const nearRiver = (q: Vec2): boolean => Math.abs(q.y - riverYAt(water, q.x)) < RIVER_NEAR;
+  const nearRiver = (q: Vec2): boolean => water.riverDist(q) < RIVER_NEAR;
   /** Metres along d from p to the first dry point on the target's bank (probed every 10 m, max 600). */
   const toFarBank = (q: Vec2, d: Vec2): number => {
     let l = 0;

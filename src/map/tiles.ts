@@ -1,7 +1,7 @@
 import type { BBox, Vec2 } from '../core/geom';
 import { SpatialGrid } from '../core/spatial';
 import type { City, GEdge, Plot } from '../model/types';
-import { COLORS, FOOTPRINT_MIN_Z, NEUTRAL_TYPES, ROAD_ORDER, ROAD_STYLE, SHOP_TYPES, TINT_FADE_Z, WATER_MIN_PX } from './style';
+import { COLORS, FOOTPRINT_MIN_Z, NEUTRAL_TYPES, ROAD_ORDER, ROAD_STYLE, SHOP_TYPES, TINT_FADE_Z, TUNNEL_MIN_Z, PORTAL_TICK_PX, WATER_MIN_PX } from './style';
 
 export const MAX_Z = 9;
 const now = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now());
@@ -44,7 +44,8 @@ export class TileCache {
   private edgeBox = new Map<GEdge, BBox>();
   private water: Boxed<Vec2[]>[] | null = null;
   private parks: Boxed<Vec2[]>[] | null = null;
-  private rail: Boxed<{ pts: Vec2[]; bridge: boolean }>[] | null = null;
+  private rail: Boxed<{ pts: Vec2[]; bridge: boolean; tunnel: boolean }>[] | null = null;
+  private portalDirs: Map<number, Vec2> | null = null;
   private lean: boolean[] = []; // districtId -> business?
 
   private maxHalfWidth = 0;
@@ -112,6 +113,21 @@ export class TileCache {
   }
 
   hasPending(): boolean { return this.pending.size > 0; }
+
+  /** Unit direction of the track leaving a portal node, from its first rail edge. */
+  private portalDir(id: number): Vec2 | null {
+    if (!this.portalDirs) {
+      this.portalDirs = new Map();
+      for (const e of this.city.rail.edges) {
+        for (const [node, from, to] of [[e.a, e.pts[0], e.pts[1]], [e.b, e.pts[e.pts.length - 1], e.pts[e.pts.length - 2]]] as const) {
+          if (this.portalDirs.has(node) || !to) continue;
+          const l = Math.hypot(to.x - from.x, to.y - from.y);
+          if (l > 0) this.portalDirs.set(node, { x: (to.x - from.x) / l, y: (to.y - from.y) / l });
+        }
+      }
+    }
+    return this.portalDirs.get(id) ?? null;
+  }
 
   // ---- indices -----------------------------------------------------------
 
@@ -260,12 +276,27 @@ export class TileCache {
     }
 
     // rail
-    if (!this.rail) this.rail = city.rail.edges.map((e) => ({ item: { pts: e.pts, bridge: e.bridge }, box: boxOf(e.pts) }));
+    if (!this.rail) this.rail = city.rail.edges.map((e) => ({ item: { pts: e.pts, bridge: e.bridge, tunnel: e.tunnel }, box: boxOf(e.pts) }));
     const railW = Math.max(1.4, 3 * k);
+    // tunnels: thin dashed grey under the roads and plots drawn after this
+    if (z >= TUNNEL_MIN_Z) {
+      const sel = this.rail.filter((r) => r.item.tunnel && hits(r.box, box));
+      if (sel.length) {
+        ctx.lineCap = 'butt';
+        ctx.lineJoin = 'round';
+        ctx.strokeStyle = COLORS.railTunnel;
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        for (const r of sel) trace(r.item.pts, false);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    }
     ctx.lineCap = 'butt';
     ctx.lineJoin = 'round';
     for (const bridge of [false, true]) {
-      const sel = this.rail.filter((r) => r.item.bridge === bridge && hits(r.box, box));
+      const sel = this.rail.filter((r) => !r.item.tunnel && r.item.bridge === bridge && hits(r.box, box));
       if (!sel.length) continue;
       if (bridge) {
         ctx.strokeStyle = COLORS.bridgeCasing;
@@ -283,6 +314,24 @@ export class TileCache {
       ctx.stroke();
     }
     ctx.setLineDash([]);
+
+    // portals: a short tick across the track where it goes underground
+    if (z >= TUNNEL_MIN_Z) {
+      const tick = PORTAL_TICK_PX;
+      ctx.strokeStyle = COLORS.rail;
+      ctx.lineWidth = 2;
+      ctx.lineCap = 'butt';
+      ctx.beginPath();
+      for (const n of city.rail.nodes) {
+        if (!n.portal || n.x < box.minX || n.x > box.maxX || n.y < box.minY || n.y > box.maxY) continue;
+        const dir = this.portalDir(n.id);
+        if (!dir) continue;
+        const px = (n.x - x0) * k, py = (n.y - y0) * k;
+        ctx.moveTo(px - dir.y * tick, py + dir.x * tick);
+        ctx.lineTo(px + dir.y * tick, py - dir.x * tick);
+      }
+      ctx.stroke();
+    }
 
     // roads
     const edges = this.edgesIn(box);

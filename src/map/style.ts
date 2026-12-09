@@ -1,5 +1,6 @@
 export const COLORS = {
   water: '#a9cbe6',
+  waterText: '#4a7fa8',
   park: '#c8e0b4',
   land: '#f2efe6',
   outside: '#e4e0d3',
@@ -10,6 +11,10 @@ export const COLORS = {
   tintHousing: [232, 196, 140],
   tintBusiness: [140, 165, 210],
   rail: '#555',
+  railTunnel: '#7d7d7d',
+  station: '#2f5d8c',
+  stationFill: '#ffffff',
+  stationText: '#2f5d8c',
   mainFill: '#fff',
   mainCasing: '#c9b48a',
   motorway: '#e8a66b',
@@ -45,6 +50,16 @@ export const ROAD_STYLE: Record<RoadClassName, RoadStyle> = {
 };
 /** Draw order, bottom to top. */
 export const ROAD_ORDER: RoadClassName[] = ['footpath', 'lane', 'local', 'main', 'motorway'];
+
+/** First z at which tunnels are drawn, surface station markers show, and underground markers and all station names show. */
+export const TUNNEL_MIN_Z = 2;
+export const STATION_MIN_Z = 3;
+export const UNDERGROUND_MIN_Z = 5;
+export const STATION_NAME_MIN_Z = 5;
+/** Station marker radius and the pick radius around it (screen px); a portal tick's half-length (px). */
+export const STATION_R_PX = 4.5;
+export const STATION_PICK_PX = 8;
+export const PORTAL_TICK_PX = 6;
 
 /** Plot footprints are drawn from this z. */
 export const FOOTPRINT_MIN_Z = 5;
