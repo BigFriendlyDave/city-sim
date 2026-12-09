@@ -86,17 +86,32 @@ export function buildRiverSide(size: number, river: WaterBody): RiverSide {
     queue = next;
   }
 
-  // Centreline segments bucketed for distance queries.
+  // Per bucket, the centreline segments that can be nearest to some point in it. With dc the exact
+  // distance from the bucket centre to the centreline and h the centre-to-corner distance, the
+  // nearest segment is within dc + h of any point in the bucket, and a segment that is nearest to
+  // such a point is within dc + 2h of the centre. Queries scan only those candidates (still exact).
   const cl = river.centreline;
   const nb = Math.max(1, Math.ceil(size / BUCKET));
-  const buckets: number[][] = Array.from({ length: nb * nb }, () => []);
-  const clampB = (v: number): number => Math.min(nb - 1, Math.max(0, Math.floor(v / BUCKET)));
-  for (let i = 0; i + 1 < cl.length; i++) {
-    const a = cl[i], b = cl[i + 1];
-    const x0 = clampB(Math.min(a.x, b.x)), x1 = clampB(Math.max(a.x, b.x));
-    const y0 = clampB(Math.min(a.y, b.y)), y1 = clampB(Math.max(a.y, b.y));
-    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) buckets[y * nb + x].push(i);
+  const nSeg = Math.max(0, cl.length - 1);
+  const h = (BUCKET * Math.SQRT2) / 2;
+  const cand: Int32Array[] = new Array(nb * nb);
+  const dSq = new Float64Array(nSeg);
+  for (let by = 0; by < nb; by++) {
+    for (let bx = 0; bx < nb; bx++) {
+      const c = { x: (bx + 0.5) * BUCKET, y: (by + 0.5) * BUCKET };
+      let dc = Infinity;
+      for (let i = 0; i < nSeg; i++) {
+        const d = segDist(c, cl[i], cl[i + 1]);
+        dSq[i] = d;
+        if (d < dc) dc = d;
+      }
+      const lim = dc + 2 * h;
+      const list: number[] = [];
+      for (let i = 0; i < nSeg; i++) if (dSq[i] <= lim) list.push(i);
+      cand[by * nb + bx] = Int32Array.from(list);
+    }
   }
+  const clampB = (v: number): number => Math.min(nb - 1, Math.max(0, Math.floor(v / BUCKET)));
 
   return {
     side(p) {
@@ -105,22 +120,12 @@ export function buildRiverSide(size: number, river: WaterBody): RiverSide {
       return label[j * n + i] === 2 ? -1 : 1;
     },
     dist(p) {
-      const bx = clampB(p.x), by = clampB(p.y);
+      // inside the map the bucket candidates are exact; outside it the clamped bucket is used
+      const list = cand[clampB(p.y) * nb + clampB(p.x)];
       let best = Infinity;
-      for (let r = 0; r <= nb; r++) {
-        // every segment in a ring-r cell or beyond is at least (r - 1) * BUCKET away
-        if (best <= (r - 1) * BUCKET) break;
-        for (let y = by - r; y <= by + r; y++) {
-          if (y < 0 || y >= nb) continue;
-          const step = y === by - r || y === by + r ? 1 : 2 * r || 1;
-          for (let x = bx - r; x <= bx + r; x += step) {
-            if (x < 0 || x >= nb) continue;
-            for (const s of buckets[y * nb + x]) {
-              const d = segDist(p, cl[s], cl[s + 1]);
-              if (d < best) best = d;
-            }
-          }
-        }
+      for (let k = 0; k < list.length; k++) {
+        const d = segDist(p, cl[list[k]], cl[list[k] + 1]);
+        if (d < best) best = d;
       }
       return best;
     },
