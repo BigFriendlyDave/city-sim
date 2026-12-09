@@ -332,3 +332,29 @@ describe('tributaries', () => {
     }, 60000);
   }
 });
+
+describe('tributary confluence windows at every size', () => {
+  for (const size of [3000, 4000, 6000]) {
+    it(`size ${size}, seeds 1-12: NW mouth 1-4 km (x k) west of the grid, S mouth >= 1 km (x k) further west, sources placed`, () => {
+      const k = size / 15000;
+      for (let seed = 1; seed <= 12; seed++) {
+        const t = generateTerrain(seed, size);
+        const w = generateWater(seed, t);
+        const { centre, gridPolygon } = placeCentre(seed, t, w);
+        const nw = w.bodies.find((b) => b.id === 'tributary-nw')!;
+        const s = w.bodies.find((b) => b.id === 'tributary-s')!;
+        const mouthNw = nw.centreline[nw.centreline.length - 1], mouthS = s.centreline[s.centreline.length - 1];
+        const gridWest = Math.min(...gridPolygon.map((p) => p.x));
+        const tag = `seed ${seed}`;
+        expect(gridWest - mouthNw.x, tag).toBeGreaterThanOrEqual(1000 * k);
+        expect(gridWest - mouthNw.x, tag).toBeLessThanOrEqual(4000 * k);
+        expect(mouthNw.x - mouthS.x, tag).toBeGreaterThanOrEqual(1000 * k);
+        const bearing = (datan2(nw.centreline[0].y - centre.y, nw.centreline[0].x - centre.x) * RAD2DEG + 360) % 360;
+        expect(bearing, tag).toBeGreaterThanOrEqual(180);
+        expect(bearing, tag).toBeLessThanOrEqual(270);
+        expect(w.side(nw.centreline[0]), tag).toBe(1);
+        expect(w.side(s.centreline[0]), tag).toBe(-1);
+      }
+    }, 120000);
+  }
+});

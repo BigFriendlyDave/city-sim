@@ -141,15 +141,24 @@ describe.each([1, 2])('assembleStreets seed %i', (seed) => {
         [s.edgeIds[0], 0], [s.edgeIds[s.edgeIds.length - 1], 1],
       ];
       for (const n of new Set(ends.flatMap(([id]) => [g.edges[id].a, g.edges[id].b]))) {
-        const mine = g.edgesAt(n).map((id) => g.edges[id]).filter((e) => e.streetId === s.id);
-        const others = g.edgesAt(n).map((id) => g.edges[id]).filter((e) => e.streetId !== s.id && e.cls === s.cls);
-        // at a crossing of two near-straight pairs (four same-class edges) the straightest pairs link
-        // and the leftover pairing may legitimately bend by up to 30 degrees: only a lone pair must link
-        if (mine.length + others.length > 2) continue;
-        for (const m of mine) for (const o of others) {
-          if (m.a === m.b || o.a === o.b) continue;
-          const dm = leave(m.pts, m.a === n), dOther = leave(o.pts, o.a === n);
-          expect(dm.x * dOther.x + dm.y * dOther.y).toBeGreaterThanOrEqual(-COS30 - 1e-9);
+        // same-class edges at the node; the straightest pairs (within 30 degrees) are linked first,
+        // each edge end once, so a leftover pairing at a crossing may legitimately bend. Simulate that
+        // greedy order: every pair it picks that involves this street must lie in one street.
+        const here = g.edgesAt(n).map((id) => g.edges[id]).filter((e) => e.cls === s.cls && e.a !== e.b);
+        const dirs = here.map((e) => leave(e.pts, e.a === n));
+        const cand: { dot: number; i: number; j: number }[] = [];
+        for (let i = 0; i < here.length; i++) for (let j = i + 1; j < here.length; j++) {
+          const dot = dirs[i].x * dirs[j].x + dirs[i].y * dirs[j].y;
+          if (dot < -COS30) cand.push({ dot, i, j });
+        }
+        cand.sort((p, q) => p.dot - q.dot || here[p.i].id - here[q.i].id || here[p.j].id - here[q.j].id);
+        const used = new Set<number>();
+        for (const c of cand) {
+          if (used.has(c.i) || used.has(c.j)) continue;
+          used.add(c.i); used.add(c.j);
+          if (here[c.i].streetId === s.id || here[c.j].streetId === s.id) {
+            expect(here[c.i].streetId, `node ${n} edges ${here[c.i].id}/${here[c.j].id}`).toBe(here[c.j].streetId);
+          }
         }
       }
     }
