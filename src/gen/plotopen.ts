@@ -7,7 +7,8 @@ import { slopeAt } from './terrain';
 import { segDist2 } from './plotgeom';
 import {
   HOUSING, PARK_MARGIN, PARK_MIN_AREA, PARK_RAYS, PARK_STEP, PARK_TRIES, PCELL, RIVER_PARK_EXTENT, RIVER_PARK_MIN_EXTENT,
-  RIVER_PARK_MIN_RUN, RIVER_PARK_STEP, TAU,
+  RIVER_PARK_MIN_RUN, RIVER_PARK_STEP, RIVER_PARK_BODY, RIVER_PARK_HEADING_SPAN, RIVER_PARK_BANK_OFFSET,
+  RIVER_PARK_MARCH_STEP, RIVER_PARK_FOLD, RIVER_PARK_FREQ, TAU,
 } from './plotspec';
 import { riverStem } from './names';
 import type { PlotWorld } from './plotworld';
@@ -137,7 +138,7 @@ export function placeOpenSpaces(w: PlotWorld): void {
   };
 
   const districtAtPoint = (p: Vec2): District | undefined => w.dById.get(districtAt(p.x, p.y));
-  const trib = ctx.water?.find((b) => b.id === 'tributary-nw' && b.name);
+  const trib = ctx.water?.find((b) => b.id === RIVER_PARK_BODY && b.name);
   if (trib) riversidePark(trib);
 
   /**
@@ -181,20 +182,20 @@ export function placeOpenSpaces(w: PlotWorld): void {
       for (let k = 0; k < n; k++) {
         const s = Math.min(L, k * RIVER_PARK_STEP);
         const c = pointAtChainage(line, s).pt;
-        const a = pointAtChainage(line, Math.max(0, s - 6)).pt, b = pointAtChainage(line, Math.min(L, s + 6)).pt;
+        const a = pointAtChainage(line, Math.max(0, s - RIVER_PARK_HEADING_SPAN)).pt, b = pointAtChainage(line, Math.min(L, s + RIVER_PARK_HEADING_SPAN)).pt;
         const tl = dist(a, b) || 1;
         const nx = (-(b.y - a.y) / tl) * side, ny = ((b.x - a.x) / tl) * side;
         const hw = halfWidth(s);
         // districts do not cover water, so ask on the bank (or the centreline, where a district does reach it)
-        const d = districtAtPoint({ x: c.x + nx * (hw + 4), y: c.y + ny * (hw + 4) }) ?? districtAtPoint(c);
+        const d = districtAtPoint({ x: c.x + nx * (hw + RIVER_PARK_BANK_OFFSET), y: c.y + ny * (hw + RIVER_PARK_BANK_OFFSET) }) ?? districtAtPoint(c);
         let ext = 0;
         if (d?.type !== 'estate') {
-          const want = extLo + (extHi - extLo) * (0.5 + 0.5 * (0.6 * dsin(s * 0.0032 + ph1) + 0.4 * dsin(s * 0.0075 + ph2)));
+          const want = extLo + (extHi - extLo) * (0.5 + 0.5 * (0.6 * dsin(s * RIVER_PARK_FREQ[0] + ph1) + 0.4 * dsin(s * RIVER_PARK_FREQ[1] + ph2)));
           // march outward from just past the bank; stop at other water, rail, the map edge, or where the strip folds over itself
-          for (let m = 4; m <= want; m += 8) {
+          for (let m = RIVER_PARK_BANK_OFFSET; m <= want; m += RIVER_PARK_MARCH_STEP) {
             const q = { x: c.x + nx * (hw + m), y: c.y + ny * (hw + m) };
             if (!(q.x >= 0 && q.y >= 0 && q.x < size && q.y < size) || w.natural(q.x, q.y) || taken(q.x, q.y)) break;
-            if (projectToPolyline(line, q).dist < (hw + m) * 0.85) break;
+            if (projectToPolyline(line, q).dist < (hw + m) * RIVER_PARK_FOLD) break;
             ext = m;
           }
           if (ext >= RIVER_PARK_MIN_EXTENT && !taken(c.x + nx * hw, c.y + ny * hw)) {

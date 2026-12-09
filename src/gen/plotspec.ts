@@ -41,6 +41,16 @@ export const PARK_MIN_AREA = 20000;
 export const PARK_TRIES = 18;
 /** No plot footprint comes this close (m) to the riverside-park tributary's centreline. */
 export const RIVER_CLEAR = 40;
+/** Id of the water body that gets the riverside park and the plot keep-out. */
+export const RIVER_PARK_BODY = 'tributary-nw';
+/** Riverside park: half-span (m) of the line read for the local heading; offset (m) past the bank at which the district is judged; march step (m) outward from the bank. */
+export const RIVER_PARK_HEADING_SPAN = 6;
+export const RIVER_PARK_BANK_OFFSET = 4;
+export const RIVER_PARK_MARCH_STEP = 8;
+/** A strip point closer than this fraction of its offset to the centreline has folded over a bend. */
+export const RIVER_PARK_FOLD = 0.85;
+/** Spatial frequencies (rad/m) of the two sine harmonics that perturb the strip width. */
+export const RIVER_PARK_FREQ: [number, number] = [0.0032, 0.0075];
 /** Riverside park: sampling step along the tributary (m), and how far from each bank the strip reaches (m). */
 export const RIVER_PARK_STEP = 25;
 export const RIVER_PARK_EXTENT: [number, number] = [60, 150];

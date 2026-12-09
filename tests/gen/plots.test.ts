@@ -325,16 +325,29 @@ describe('riverside park', () => {
     const parks = B.openSpaces.filter((o) => o.kind === 'park' && o.name === `${stem} Park`);
     expect(parks.length).toBeGreaterThanOrEqual(1);
     const L = polylineLength(trib.centreline);
-    let inside = 0, covered = 0;
+    // "built-up" as the generator judges it: the bank is not in an estate and is on the map
+    const builtUp = (q: Vec2): boolean => {
+      if (!(q.x >= 0 && q.y >= 0 && q.x < B.size && q.y < B.size)) return false;
+      const d = B.districts.find((x) => x.id === B.districtAt(q.x, q.y));
+      return d?.type !== 'estate';
+    };
+    const inPark = (q: Vec2, tol: number): boolean => parks.some((o) => pointInPolygon(q, o.polygon) || polylineDist(q, o.polygon) <= tol);
+    let inside = 0, covered = 0, wide = 0;
     for (let s = 0; s <= L; s += 50) {
       const p = pointAtChainage(trib.centreline, s).pt;
-      const d = B.districts.find((x) => x.id === B.districtAt(p.x, p.y));
-      if (!d || d.type === 'estate') continue;
+      const a = pointAtChainage(trib.centreline, Math.max(0, s - 6)).pt, b = pointAtChainage(trib.centreline, Math.min(L, s + 6)).pt;
+      const tl = dist(a, b) || 1, nx = -(b.y - a.y) / tl, ny = (b.x - a.x) / tl;
+      const bank = (k: number): Vec2 => ({ x: p.x + nx * 19 * k, y: p.y + ny * 19 * k });
+      if (!builtUp(bank(1)) && !builtUp(bank(-1))) continue;
       inside++;
-      if (parks.some((o) => pointInPolygon(p, o.polygon) || polylineDist(p, o.polygon) <= 20)) covered++;
+      if (inPark(p, 20)) covered++;
+      // a point well out from the bank (>= 60 m beyond the widest bank) lies inside the strip somewhere
+      for (const k of [1, -1]) if (pointInParkStrict({ x: p.x + nx * 80 * k, y: p.y + ny * 80 * k })) wide++;
     }
-    expect(inside).toBeGreaterThan(10);
+    function pointInParkStrict(q: Vec2): boolean { return parks.some((o) => pointInPolygon(q, o.polygon)); }
+    expect(inside).toBeGreaterThan(30);
     expect(covered / inside).toBeGreaterThanOrEqual(0.6);
+    expect(wide).toBeGreaterThan(0);
     for (const pl of B.plots) {
       for (const v of pl.footprint) expect(projectToPolyline(trib.centreline, v).dist).toBeGreaterThanOrEqual(40);
     }

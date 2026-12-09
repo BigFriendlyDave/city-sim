@@ -8,7 +8,7 @@ import { slopeAt } from './terrain';
 import { Line, mergeIntervals, pointQuadDist2, polyBox, polyQuadOverlap, quadBox, quadCentre, quadSegDist2 } from './plotgeom';
 import type { Box } from './plotgeom';
 import {
-  ABUTMENT, CLS_RANK, CORNER_R, DEEP, GRID_CELL, MAX_SLOPE, RCELL, RIVER_CLEAR, SPEC,
+  ABUTMENT, CLS_RANK, CORNER_R, DEEP, GRID_CELL, MAX_SLOPE, RCELL, RIVER_CLEAR, RIVER_PARK_BODY, SPEC,
 } from './plotspec';
 import type { PlotCtx, SInfo } from './plotspec';
 import type { BuildingType, District, OpenSpace, Plot, ShoppingArea } from '../model/types';
@@ -236,7 +236,7 @@ export class PlotWorld {
 
   /** Index the north-west tributary's segments so no plot comes within RIVER_CLEAR of its centreline. */
   private buildRiverClear(): void {
-    const body = this.ctx.water?.find((b) => b.id === 'tributary-nw');
+    const body = this.ctx.water?.find((b) => b.id === RIVER_PARK_BODY);
     if (!body) return;
     const { CN } = this;
     for (let i = 1; i < body.centreline.length; i++) {
