@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { generateTerrain, heightAt } from '../../src/gen/terrain';
-import { generateWater, CONFLUENCE_MAX_ANGLE } from '../../src/gen/water';
+import { generateWater, CONFLUENCE_MAX_ANGLE, CANAL_MIN_RADIUS, CANAL_CONTOUR_TOL } from '../../src/gen/water';
+import { minRadius, resample } from '../../src/gen/router';
 import { sinuosity } from '../../src/gen/meander';
 import { datan2 } from '../../src/core/dmath';
 import { placeCentre } from '../../src/gen/centre';
@@ -356,5 +357,55 @@ describe('tributary confluence windows at every size', () => {
         expect(w.side(s.centreline[0]), tag).toBe(-1);
       }
     }, 120000);
+  }
+});
+
+describe('canal curves along the hillside', () => {
+  const cases: [number, number][] = [[1, 15000], [2, 15000], [3, 15000], [1, 4000], [7, 4000], [1, 6000], [7, 6000]];
+  for (const [seed, size] of cases) {
+    it(`seed ${seed} at size ${size}`, () => {
+      const k = Math.min(1, size / 15000);
+      const t = generateTerrain(seed, size);
+      const w = generateWater(seed, t);
+      const canal = w.bodies.find((b) => b.kind === 'canal')!.centreline;
+      const r = resample(canal, 50);
+      let turn = 0;
+      let reversals = 0;
+      let lastSign = 0;
+      for (let i = 2; i < r.length; i++) {
+        const h0 = datan2(r[i - 1].y - r[i - 2].y, r[i - 1].x - r[i - 2].x);
+        const h1 = datan2(r[i].y - r[i - 1].y, r[i].x - r[i - 1].x);
+        let d = h1 - h0;
+        if (d > Math.PI) d -= 2 * Math.PI;
+        else if (d < -Math.PI) d += 2 * Math.PI;
+        turn += Math.abs(d);
+      }
+      for (let i = 1; i < r.length; i++) {
+        const dx = r[i].x - r[i - 1].x;
+        const sg = Math.sign(dx);
+        if (sg !== 0) { if (lastSign !== 0 && sg !== lastSign) reversals++; lastSign = sg; }
+      }
+      expect(turn).toBeGreaterThanOrEqual(Math.PI);
+      expect(reversals >= 1 || sinuosity(canal) >= 1.15).toBe(true);
+      expect(minRadius(canal)).toBeGreaterThanOrEqual(0.95 * CANAL_MIN_RADIUS * k);
+
+      // the main pound holds its level: the first stretch within the tolerance is most of the canal
+      const lvl = heightAt(t, canal[0].x, canal[0].y);
+      let arc = 0;
+      let poundEnd = 0;
+      for (let i = 1; i < canal.length; i++) {
+        arc += dist(canal[i - 1], canal[i]);
+        if (Math.abs(heightAt(t, canal[i].x, canal[i].y) - lvl) > CANAL_CONTOUR_TOL) break;
+        poundEnd = arc;
+      }
+      // (small maps are steep and rugged: no route holds the full tolerance there, the band widens as needed)
+      if (k === 1) expect(poundEnd).toBeGreaterThanOrEqual(0.55 * polylineLength(canal));
+
+      // still loops round the north side of the centre
+      const riverPoly = w.bodies.find((b) => b.kind === 'river')!.polygon;
+      for (const p of canal) if (!pointInPolygon(p, riverPoly)) expect(w.side(p), `(${p.x},${p.y})`).toBe(1);
+      const { centre } = placeCentre(seed, t, w);
+      expect(canal.reduce((s, p) => s + p.y, 0) / canal.length).toBeLessThan(centre.y);
+    }, 60000);
   }
 });

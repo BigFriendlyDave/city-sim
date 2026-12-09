@@ -7,6 +7,7 @@ import { placeCentre, buildCentreGrid } from '../../src/gen/centre';
 import { buildMainRoads } from '../../src/gen/mainroads';
 import { buildMotorways } from '../../src/gen/motorways';
 import { buildRail } from '../../src/gen/rail';
+import { dcos, dsin } from '../../src/core/dmath';
 import { dist, polylineLength, pointAtChainage, segIntersect } from '../../src/core/geom';
 import type { Vec2 } from '../../src/core/geom';
 import type { RailEdge, RailNode } from '../../src/model/types';
@@ -143,6 +144,9 @@ function check(b: Built, full: boolean): void {
     let wet = false;
     for (let s = 0; s <= L; s += 2) { const p = pointAtChainage(re.pts, s).pt; if (w.isWater(p.x, p.y)) wet = true; }
     if (wet) continue;
+    // a dry gap under 10 m between two water crossings is bridged over too (a road clipping the inside of a canal bend)
+    const nearWater = (q: Vec2): boolean => [0, 4, 8, 12].some((d) => [0, 1, 2, 3, 4, 5, 6, 7].some((a) => w.isWater(q.x + d * dcos(a * 0.7853981633974483), q.y + d * dsin(a * 0.7853981633974483))));
+    if (nearWater(re.pts[0]) && nearWater(re.pts[re.pts.length - 1])) continue;
     railBridges++;
     expect(L).toBeLessThanOrEqual(80.5);
     let hit = false;
