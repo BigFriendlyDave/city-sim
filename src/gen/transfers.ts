@@ -22,8 +22,11 @@ const PATH_W = 3;
 const SEARCH_RADII = [150, 300, 600, 1200, 2500, 5000, 10000];
 /** Valid candidate street nodes weighed per link (nearest first). */
 const CANDIDATES = 20;
-/** Stations ignore plots of their own station building within this distance of the door (m). */
-export const STATION_PLOT_R = 25;
+/**
+ * Stations ignore plots of their own station building: a station plot with a corner within this distance
+ * of the door (m). placeStations stands the building up to 72 m from its node; stations are far further apart.
+ */
+export const STATION_PLOT_R = 75;
 /** Footbridge approach: dry margin beyond the water edge (m) and how far to look for streets (m). */
 const BANK_MARGIN = 12;
 /** Footbridge approach: how far to look for streets (m). */
@@ -146,12 +149,15 @@ class PlotIndex {
   convert(list: Iterable<Plot>): void {
     for (const pl of list) {
       if (pl.type === 'gap_site' || isProtected(pl)) continue;
-      // car parks have no number: use their positional slot on the street's real scale
-      const n = pl.address.number ?? (Math.floor(pl.s0 / this.scaleOf(pl.streetId)) * 2 + (pl.side === 1 ? 1 : 2));
-      let id = `${pl.streetId}|gap${n}|${pl.side}`;
-      for (let k = 2; this.used.has(id); k++) id = `${pl.streetId}|gap${n}|${pl.side}#${k}`;
-      this.used.add(id);
-      pl.id = id;
+      // car parks are vacant already, with an id in gap form for their number slot: keep it; failing that,
+      // their positional slot on the street's real scale
+      if (pl.address.number !== undefined || !pl.id.includes('|gap')) {
+        const n = pl.address.number ?? (Math.floor(pl.s0 / this.scaleOf(pl.streetId)) * 2 + (pl.side === 1 ? 1 : 2));
+        let id = `${pl.streetId}|gap${n}|${pl.side}`;
+        for (let k = 2; this.used.has(id); k++) id = `${pl.streetId}|gap${n}|${pl.side}#${k}`;
+        this.used.add(id);
+        pl.id = id;
+      }
       pl.type = 'gap_site';
       pl.dwellings = 0;
       pl.businessUnits = 0;

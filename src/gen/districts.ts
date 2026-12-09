@@ -131,6 +131,7 @@ export function buildDistricts(
     for (let i = 0; i + 1 < e.pts.length; i++) traverse(e.pts[i].x, e.pts[i].y, e.pts[i + 1].x, e.pts[i + 1].y, W, mark);
   }
   for (const e of rail.edges) {
+    if (e.tunnel) continue; // underground track divides nothing
     for (let i = 0; i + 1 < e.pts.length; i++) traverse(e.pts[i].x, e.pts[i].y, e.pts[i + 1].x, e.pts[i + 1].y, W, mark);
   }
   for (const b of water.bodies) {
@@ -157,6 +158,7 @@ export function buildDistricts(
   const nearRiver = new Uint8Array(N), nearRail = new Uint8Array(N);
   for (const b of water.bodies) if (b.kind === 'river') stamp(nearRiver, densify(b.centreline, 40), NEAR_R);
   for (const e of rail.edges) {
+    if (e.tunnel) continue;
     stamp(nearRail, densify(e.pts, 40), NEAR_R);
   }
   // Dock contact: land cells within 2 cells of a cell inside a dock polygon.

@@ -167,7 +167,7 @@ export function generateCity(seed: number, opts: GenOptions & { onStageTime?: Ru
   for (const pl of p.plots) { dwellings += pl.dwellings; businessUnits += pl.businessUnits; }
   const city: City = {
     version: GENERATOR_VERSION, seed, size: p.size, centre: p.centre, terrain: p.t, water: p.w.bodies, waterGraph: p.w.graph,
-    roads: { nodes: p.g.nodes, edges: p.g.edges }, rail: { nodes: p.rail.nodes, edges: p.rail.edges },
+    roads: { nodes: p.g.nodes, edges: p.g.edges }, rail: { nodes: p.rail.nodes, edges: p.rail.edges, lines: p.rail.lines },
     districts: p.districts, streets: p.streets, plots: p.plots, openSpaces: p.openSpaces, shopping: p.shopping, transfers: p.transfers,
     stats: { dwellings, residents: dwellings * PEOPLE_PER_DWELLING, businessUnits, plots: p.plots.length, genMs: now() - t0 },
   };

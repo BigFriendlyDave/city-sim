@@ -34,6 +34,9 @@ const RAIL_BRIDGE_MAX = 80;
 const RAIL_ABUT = 4;
 /** Link roads joining stray components: search radii (m), tried in turn. */
 const LINK_MAX = [600, 1200];
+/** Link candidates per stray: the LINK_NEAREST nearest node pairs, then LINK_PER_DIRECTION more in each of 8 directions. */
+const LINK_NEAREST = 40;
+const LINK_PER_DIRECTION = 5;
 /**
  * Motorway corridor half-width (m) in the barrier raster: 12 m carriageway plus a margin, more
  * than the 15 m endpoint snap, so no street end can snap onto a motorway node or edge.
@@ -892,8 +895,18 @@ function joinComponents(ctx: Ctx): void {
       }
     }
     cands.sort((p, q) => p.d - q.d || p.n - q.n || p.m - q.m);
-    for (let k = 0; k < cands.length && k < 40; k++) {
-      const { n, m } = cands[k];
+    // The nearest pairs first; then, should those all fail (the nearest main network can lie across a
+    // river), the nearest few in each of eight directions.
+    const order = cands.slice(0, LINK_NEAREST);
+    const perDir = new Array<number>(8).fill(0);
+    for (let k = LINK_NEAREST; k < cands.length; k++) {
+      const a = g.nodes[cands[k].n], b = g.nodes[cands[k].m];
+      const dx = b.x - a.x, dy = b.y - a.y;
+      const dir = (dy >= 0 ? 0 : 4) + (dx >= 0 ? 0 : 2) + (Math.abs(dx) >= Math.abs(dy) ? 0 : 1);
+      if (perDir[dir] < LINK_PER_DIRECTION) { perDir[dir]++; order.push(cands[k]); }
+    }
+    for (let k = 0; k < order.length; k++) {
+      const { n, m } = order[k];
       const a = g.nodes[n], b = g.nodes[m];
       let under: Vec2 | null = null;
       if (over === 'none') {

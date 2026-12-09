@@ -54,8 +54,15 @@ export function hashCity(c: City): number {
     for (const p of e.pts) nums([p.x, p.y]);
   }
   nums([c.rail.nodes.length]);
-  for (const n of c.rail.nodes) { nums([n.id, n.x, n.y]); str(n.station?.name); nums([n.station ? (n.station.terminus ? 2 : 1) : 0]); }
-  for (const e of c.rail.edges) { nums([e.id, e.a, e.b, e.bridge ? 1 : 0, e.pts.length]); for (const p of e.pts) nums([p.x, p.y]); }
+  for (const n of c.rail.nodes) {
+    nums([n.id, n.x, n.y]); str(n.station?.name);
+    nums([n.station ? (n.station.terminus ? 2 : 1) : 0, n.station?.underground ? 1 : 0, n.junction ? 1 : 0, n.portal ? 1 : 0]);
+  }
+  for (const e of c.rail.edges) {
+    nums([e.id, e.a, e.b, e.bridge ? 1 : 0, e.tunnel ? 1 : 0, e.pts.length]); for (const p of e.pts) nums([p.x, p.y]);
+    for (const id of e.lineIds) str(id);
+  }
+  for (const l of c.rail.lines) { str(l.id); str(l.kind); nums(l.nodeIds); }
   for (const n of c.waterGraph.nodes) { nums([n.id, n.x, n.y]); str(n.kind); }
   for (const e of c.waterGraph.edges) { nums([e.id, e.a, e.b]); str(e.kind); for (const p of e.pts) nums([p.x, p.y]); }
   for (const d of c.districts) {
