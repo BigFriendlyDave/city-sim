@@ -2,7 +2,6 @@ import { makeRng, deriveSeed } from '../core/rng';
 import { dcos, dsin } from '../core/dmath';
 import { dist, norm, pointAtChainage, segIntersect, simplify } from '../core/geom';
 import type { Vec2 } from '../core/geom';
-import { riverYAt } from './centre';
 import { dryBoundaryPoint, rayExitSquare, traceRadial } from './mainroads';
 import { SpatialGrid } from '../core/spatial';
 import { cumulative, pointAt, slice } from './roadgraph';
@@ -192,7 +191,7 @@ export function buildRail(
   // Lines: start terminus and outward direction; river lines are valley-attracted.
   const nodes: RailNode[] = [];
   const edges: RailEdge[] = [];
-  const riverPull = (q: Vec2): number => VALLEY_PULL * Math.max(0, Math.abs(q.y - riverYAt(water, q.x)) - VALLEY_BAND * k);
+  const riverPull = (q: Vec2): number => VALLEY_PULL * Math.max(0, water.riverDist(q) - VALLEY_BAND * k);
   const lineSpecs: { from: Terminus; dir: Vec2; river: boolean }[] = [
     { from: tn, dir: neg(v), river: false },
     { from: tsouth, dir: neg(u), river: true },

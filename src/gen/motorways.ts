@@ -353,7 +353,7 @@ export function buildMotorways(
   /** Offset line (boundary inwards) beside the main radial nearest bearing dir, on ref's side (else dir's). */
   const besideLine = (dir: Vec2, ref: Vec2 | null): Vec2[] | null => {
     const want = datan2(dir.y, dir.x);
-    const north = (q: Vec2): boolean => q.y < riverYAt(water, q.x);
+    const north = (q: Vec2): boolean => water.side(q) === 1;
     const order: { id: number; d: number }[] = [];
     for (const id of mainEnds) {
       if (used.has(id)) continue;
@@ -404,7 +404,7 @@ export function buildMotorways(
     for (let so = from - BESIDE_STEP; so > 0; so -= BESIDE_STEP) {
       const q = pointAtChainage(o, so).pt;
       // never back across the river: the inner motorway crosses it once, west of the grid
-      if (dist(q, gc) > rr && (q.y < riverYAt(water, q.x)) === (ref.y < riverYAt(water, ref.x))) way.push(q);
+      if (dist(q, gc) > rr && water.side(q) === water.side(ref)) way.push(q);
     }
     const last = way.length ? way[way.length - 1] : ref;
     way.push(boundaryEnd(last, norm({ x: o[0].x - last.x, y: o[0].y - last.y }), size, water, roads));

@@ -3,6 +3,7 @@ import { makeRng, deriveSeed } from '../core/rng';
 import { norm, perp, dist, pointAtChainage, polylineLength } from '../core/geom';
 import type { Vec2 } from '../core/geom';
 import { heightAt } from './terrain';
+import { buildRiverSide } from './riverside';
 import type { Terrain, WaterBody, WaterNode, WaterEdge } from '../model/types';
 
 const STEP = 50; // centreline sampling, metres
@@ -16,6 +17,10 @@ export interface Water {
   bodies: WaterBody[];
   graph: { nodes: WaterNode[]; edges: WaterEdge[] };
   isWater(x: number, y: number): boolean;
+  /** 1 for the north side of the river, -1 for the south side (valid for looping rivers). */
+  side(p: Vec2): 1 | -1;
+  /** Distance in metres from p to the river centreline. */
+  riverDist(p: Vec2): number;
 }
 
 const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
@@ -300,5 +305,6 @@ export function generateWater(seed: number, t: Terrain): Water {
   addChain(nodes, edges, canalPts, cMarks, 'canal');
 
   const raster = rasterise(bodies.map((b) => b.polygon), size);
-  return { bodies, graph: { nodes, edges }, isWater: raster.isWater };
+  const rs = buildRiverSide(size, river);
+  return { bodies, graph: { nodes, edges }, isWater: raster.isWater, side: rs.side, riverDist: rs.dist };
 }
