@@ -29,6 +29,15 @@ function build(seed: number, size: number): Built {
   return { size, w, g, gridPolygon, rail };
 }
 
+/**
+ * A road clipping the inside of a curved canal bend crosses water twice with a dry gap under 10 m between, and
+ * the road builder bridges the gap too: a short piece (<= 25 m) with water within 4 m of both ends.
+ */
+function isDryGapBridge(pts: Vec2[], length: number, isWater: (x: number, y: number) => boolean): boolean {
+  const nearWater = (q: Vec2): boolean => [0, 2, 4].some((d) => [0, 1, 2, 3, 4, 5, 6, 7].some((a) => isWater(q.x + d * dcos(a * 0.7853981633974483), q.y + d * dsin(a * 0.7853981633974483))));
+  return length <= 25 && nearWater(pts[0]) && nearWater(pts[pts.length - 1]);
+}
+
 function segDist(p: Vec2, a: Vec2, b: Vec2): number {
   const dx = b.x - a.x, dy = b.y - a.y;
   const l2 = dx * dx + dy * dy;
@@ -144,9 +153,7 @@ function check(b: Built, full: boolean): void {
     let wet = false;
     for (let s = 0; s <= L; s += 2) { const p = pointAtChainage(re.pts, s).pt; if (w.isWater(p.x, p.y)) wet = true; }
     if (wet) continue;
-    // a dry gap under 10 m between two water crossings is bridged over too (a road clipping the inside of a canal bend)
-    const nearWater = (q: Vec2): boolean => [0, 4, 8, 12].some((d) => [0, 1, 2, 3, 4, 5, 6, 7].some((a) => w.isWater(q.x + d * dcos(a * 0.7853981633974483), q.y + d * dsin(a * 0.7853981633974483))));
-    if (nearWater(re.pts[0]) && nearWater(re.pts[re.pts.length - 1])) continue;
+    if (isDryGapBridge(re.pts, L, w.isWater)) continue;
     railBridges++;
     expect(L).toBeLessThanOrEqual(80.5);
     let hit = false;

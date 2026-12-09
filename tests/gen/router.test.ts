@@ -150,6 +150,36 @@ describe('routeCurved', () => {
     routeCurved({ x: 0, y: 0 }, { x: 15000, y: 0 }, { minRadius: 400, cost: (a, b) => { calls++; return dist(a, b); } });
     expect(calls).toBeLessThan(5000);
   });
+
+  describe('heuristic option', () => {
+    // a wall at x = 1500 with a gap at y in [1500, 1700]: the straight line to the goal is a poor guide
+    const wall = (q: Vec2): number => (Math.abs(q.x - 1500) < 40 && !(q.y > 1500 && q.y < 1700) ? Infinity : 1);
+    const run = (extra: Partial<RouteOpts>): { path: Vec2[]; calls: number } => {
+      let calls = 0;
+      const c = sampled(wall);
+      const path = must(routeCurved({ x: 0, y: 0 }, { x: 3000, y: 0 }, {
+        minRadius: 300, maxExpand: 400_000, cost: (a, b) => { calls++; return c(a, b); }, ...extra,
+      }));
+      return { path, calls };
+    };
+    // straight-line distance via the middle of the gap: never above the true remaining cost
+    const viaGap = (p: Vec2): number => (p.x < 1500 ? dist(p, { x: 1500, y: 1600 }) + dist({ x: 1500, y: 1600 }, { x: 3000, y: 0 }) : dist(p, { x: 3000, y: 0 }));
+
+    it('leaves the result unchanged when omitted or no better than the straight line', () => {
+      const plain = run({});
+      expect(run({ heuristic: () => 0 }).path).toEqual(plain.path);
+      expect(run({ heuristic: (p) => 0.5 * dist(p, { x: 3000, y: 0 }) }).path).toEqual(plain.path);
+    });
+
+    it('with an admissible heuristic keeps the cost and expands far less', () => {
+      const plain = run({});
+      const guided = run({ heuristic: viaGap });
+      const len = (r: { path: Vec2[] }): number => polylineLength(r.path);
+      expect(len(guided)).toBeLessThanOrEqual(len(plain) * 1.02);
+      expect(guided.calls).toBeLessThan(plain.calls * 0.5);
+      expect(minRadius(guided.path)).toBeGreaterThanOrEqual(0.95 * 300);
+    });
+  });
 });
 
 describe('minRadius', () => {

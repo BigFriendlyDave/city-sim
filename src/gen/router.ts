@@ -38,6 +38,13 @@ export interface RouteOpts {
    * by up to ~2-7 m, so callers should buffer forbidden zones.
    */
   cost(a: Vec2, b: Vec2): number;
+  /**
+   * Optional lower bound on the cost still to pay from p to the goal. The search uses max(straight-line
+   * distance, heuristic(p)), so a heuristic below the true remaining cost keeps results optimal and a poor one
+   * costs nothing; omitted, the search is plain straight-line A*. Use it where the cost field makes the
+   * straight line a poor guide (a winding corridor).
+   */
+  heuristic?(p: Vec2): number;
   /** Safety cap on expanded states; default max(50000, 400 * distance / moveLength) (a 15 km goal: 60000). */
   maxExpand?: number;
 }
@@ -170,6 +177,14 @@ export function routeCurved(start: Vec2, goal: Vec2, opts: RouteOpts): Vec2[] | 
   const step = opts.step ?? DEFAULT_STEP;
   const H = opts.headings ?? DEFAULT_HEADINGS;
   const rawCost = opts.cost;
+  const hOpt = opts.heuristic;
+  /** Estimated remaining cost from p to the goal. */
+  const estimate = (p: Vec2): number => {
+    const e = len(p, goal);
+    if (!hOpt) return e;
+    const v = hOpt(p);
+    return v > e ? v : e;
+  };
   /** cost() of a segment, evaluated in pieces of at most L so sparse-sampling costs stay valid on long legs. */
   const cost = (a: Vec2, b: Vec2): number => {
     const n = Math.max(1, Math.ceil(len(a, b) / L - 1e-9));
@@ -282,7 +297,7 @@ export function routeCurved(start: Vec2, goal: Vec2, opts: RouteOpts): Vec2[] | 
   const seed = (h: number): void => {
     const id = addState(S.x, S.y, h, 0, -1);
     best.set(keyOf(S.x, S.y, h), 0);
-    push(len(S, T) + extra, id);
+    push(estimate(S) + extra, id);
   };
   if (hasStart) seed(0);
   else for (let h = 0; h < H; h++) seed(h);
@@ -371,7 +386,7 @@ export function routeCurved(start: Vec2, goal: Vec2, opts: RouteOpts): Vec2[] | 
       const g2 = g + c + pen;
       if (known !== undefined && known <= g2) continue;
       best.set(k2, g2);
-      push(g2 + len({ x: qx, y: qy }, T), addState(qx, qy, h2, g2, id));
+      push(g2 + estimate({ x: qx, y: qy }), addState(qx, qy, h2, g2, id));
     }
   }
   return null;

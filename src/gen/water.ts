@@ -15,6 +15,8 @@ const STEP = 50; // centreline sampling, metres
 const MASK_CELL = 10;
 const LOCK_DROP = 6; // metres of level change that forces a lock
 const MIN_LOCK_DROP = 4;
+/** No pound between locks (or an end) may vary in level by more than this, metres. */
+const LOCK_MAX_SPAN = 8;
 const CANAL_LANDING_STEP = 800;
 const RIVER_LANDING_STEP = 1000;
 /** Minimum canal curve radius at full size (x k), metres. */
@@ -23,8 +25,6 @@ export const CANAL_MIN_RADIUS = 150;
 export const CANAL_CONTOUR_TOL = 3;
 /** The main pound keeps this far inside CANAL_CONTOUR_TOL of its level (the smoothed path strays a little from the routed chords). */
 const CANAL_TOL_MARGIN = 0.3;
-/** Pound cost: extra cost per metre, at the edge of the tolerance band, for sitting off the level. */
-const CANAL_LEVEL_WEIGHT = 1.5;
 /** Flight cost: extra metres of cost per metre of climb (descent is free). */
 const CANAL_CLIMB_COST = 8;
 /** The pound lies between these fractions of the map height; the flight stays east of this fraction of the map width. */
@@ -36,10 +36,14 @@ const CANAL_ARRIVAL = 300;
 /** Levels tried, as offsets from the median height of the pound's region; widths tried as multiples of CANAL_CONTOUR_TOL. */
 const CANAL_LEVEL_OFFSETS = [0, 0.25, -0.25, 0.5, -0.5, 0.75, -0.75, 1, -1, 1.5, -1.5, 2, -2, 3, -3, 4, -4, 6, -6];
 const CANAL_BAND_LADDER = [1, 1.5, 2, 3, 5, 8, Infinity];
-/** Feasible levels routed (largest connected area first) per band; the shortest clean route among them is kept. */
+/** Feasible levels routed (largest connected area first) per band; the median-length clean route among them is kept. */
 const CANAL_LEVELS_TRIED = 6;
+/** Safety cap on the states a pound search expands. */
+const POUND_MAX_EXPAND = 200_000;
 /** Two passes of the canal keep at least this far apart (centre to centre), metres. */
 const CANAL_SELF_GAP = 70;
+/** Smallest routing step on small maps, metres. */
+const CANAL_MIN_STEP = 62;
 /** Cell of the height grid used to find a feasible level, metres. */
 const GRID = 50;
 /** Spacing at which a route segment is checked against the terrain, metres. */
@@ -95,6 +99,12 @@ export interface Water {
   side(p: Vec2): 1 | -1;
   /** Distance in metres from p to the river centreline. */
   riverDist(p: Vec2): number;
+  /**
+   * The canal's main pound: its length from the east end (m) and the band it holds, in metres either side of its
+   * level. The band is CANAL_CONTOUR_TOL (less a margin) wherever the terrain allows (full size) and wider on
+   * small, rugged maps. Absent on the dry-run Water.
+   */
+  canalPound?: { length: number; band: number };
 }
 
 const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
@@ -225,11 +235,10 @@ function selfClear(path: Vec2[], gap: number): boolean {
 function routeCanal(
   t: Terrain, size: number, k: number, rs: RiverSide, riverHalfWidth: (x: number) => number,
   xE: number, xW: number, junction: Vec2,
-): Vec2[] {
+): { pts: Vec2[]; pound: { length: number; band: number } } {
   const R = CANAL_MIN_RADIUS * k;
-  const step = Math.max(50, 100 * k);
+  const step = k < 1 ? Math.max(CANAL_MIN_STEP, 100 * k) : 100;
   const yLo = CANAL_Y_BAND[0] * size, yHi = CANAL_Y_BAND[1] * size;
-  const south = Math.PI / 2;
   /** Heading (radians) of the path's last few metres. */
   const endHeading = (p: Vec2[]): number => {
     const e = p[p.length - 1];
@@ -257,7 +266,7 @@ function routeCanal(
   }
 
   /** Start and goal cells joined within |h - level| <= band (nearest the level first), or null. */
-  const joined = (level: number, band: number): { start: Vec2; goal: Vec2; size: number } | null => {
+  const joined = (level: number, band: number): { start: Vec2; goal: Vec2; size: number; heuristic: (p: Vec2) => number } | null => {
     const ok = (c: number): boolean => Math.abs(H[c] - level) <= band;
     const seen = new Uint8Array(gnx * gny);
     const stack: number[] = [];
@@ -280,26 +289,53 @@ function routeCanal(
     const start = best(startRows.map((j) => j * gnx).filter((c) => seen[c]));
     if (goal === null || start === null) return null;
     const at = (c: number): Vec2 => ({ x: gxAt(c % gnx), y: yLo + ((c - (c % gnx)) / gnx) * GRID });
-    return { start: at(start), goal: at(goal), size: count };
+    /** Remaining distance to the goal through the band's cells (octile steps, Dial's buckets in units of 0.1 cell). */
+    const heuristic = (): ((p: Vec2) => number) => {
+      const INF = 1e9;
+      const d = new Float64Array(gnx * gny).fill(INF);
+      const buckets: number[][] = [];
+      const put = (c: number, v: number): void => { d[c] = v; (buckets[v] ??= []).push(c); };
+      put(goal, 0);
+      for (let v = 0; v < buckets.length; v++) {
+        for (const c of buckets[v] ?? []) {
+          if (d[c] !== v) continue;
+          const i = c % gnx, j = (c - i) / gnx;
+          for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) {
+            const ni = i + di, nj = j + dj;
+            if ((!di && !dj) || ni < 0 || nj < 0 || ni >= gnx || nj >= gny) continue;
+            const n = nj * gnx + ni;
+            const w = v + (di && dj ? 14 : 10);
+            if (ok(n) && w < d[n]) put(n, w);
+          }
+        }
+      }
+      // cells are centre-snapped: take off a cell's diagonal so the estimate stays below the true remaining distance
+      return (q) => {
+        const i = Math.round((xE - q.x) / GRID), j = Math.round((q.y - yLo) / GRID);
+        if (i < 0 || j < 0 || i >= gnx || j >= gny) return 0;
+        const v = d[j * gnx + i];
+        return v >= INF ? 0 : Math.max(0, (v * GRID) / 10 - 1.5 * GRID);
+      };
+    };
+    return { start: at(start), goal: at(goal), size: count, heuristic: ((): ((p: Vec2) => number) => { let h: ((p: Vec2) => number) | null = null; return (q) => (h ??= heuristic())(q); })() };
   };
 
-  const poundFrom = (start: Vec2, goal: Vec2, band: number, southEnd: boolean): Vec2[] | null => {
+  /** The pound: the shortest curved route that stays within `band` of the start's level. */
+  const poundFrom = (start: Vec2, goal: Vec2, band: number, heuristic: (p: Vec2) => number): Vec2[] | null => {
     const level = heightAt(t, start.x, start.y);
-    const scale = Math.min(band, CANAL_CONTOUR_TOL * 3);
     return routeCurved(start, goal, {
-      minRadius: R, step, endHeading: southEnd ? south : undefined, maxExpand: 200_000,
+      minRadius: R, step, heuristic,
+      // the band heuristic keeps successful searches far below this cap; it only stops a hopeless one
+      maxExpand: POUND_MAX_EXPAND,
       cost(a, b) {
         const l = dist(a, b);
         const n = Math.max(1, Math.ceil(l / CANAL_SAMPLE));
-        let off = 0;
         for (let i = 0; i <= n; i++) {
           const x = a.x + ((b.x - a.x) * i) / n, y = a.y + ((b.y - a.y) * i) / n;
           if (x < gx0 || x > xE + 50 || y < yLo || y > yHi) return Infinity;
-          const dev = Math.abs(heightAt(t, x, y) - level);
-          if (dev > band) return Infinity;
-          off += dev;
+          if (Math.abs(heightAt(t, x, y) - level) > band) return Infinity;
         }
-        return l * (1 + (CANAL_LEVEL_WEIGHT * off) / ((n + 1) * scale));
+        return l;
       },
     });
   };
@@ -334,37 +370,36 @@ function routeCanal(
   let firstPound: Vec2[] | null = null;
   for (const mult of CANAL_BAND_LADDER) {
     const band = mult === Infinity ? 1e9 : CANAL_CONTOUR_TOL * mult - (mult === 1 ? CANAL_TOL_MARGIN : 0);
-    const found: { start: Vec2; goal: Vec2; size: number; dl: number }[] = [];
+    const found: { start: Vec2; goal: Vec2; size: number; heuristic: (p: Vec2) => number; dl: number }[] = [];
     for (const dl of CANAL_LEVEL_OFFSETS) {
       const j = joined(median + dl, band);
       if (j) found.push({ ...j, dl });
     }
     found.sort((p, q) => q.size - p.size || Math.abs(p.dl) - Math.abs(q.dl) || p.dl - q.dl);
-    // The flight is meant to leave the pound heading south. Where no pound in the band can arrive that way
-    // without hooking back on itself, the pound ends on whatever heading the contour gives it. Of the clean
-    // routes the shortest takes the least land.
-    let best: Vec2[] | null = null;
-    for (const southEnd of [true, false]) {
-      let bestLen = Infinity;
-      for (const f of found.slice(0, CANAL_LEVELS_TRIED)) {
-        const pound = poundFrom(f.start, f.goal, band, southEnd);
-        if (!pound) continue;
-        firstPound = firstPound ?? pound;
-        const flight = flightFrom(pound[pound.length - 1], southEnd ? south : endHeading(pound));
-        if (!flight) continue;
-        const canal = pound.concat(flight.slice(1));
-        const len = polylineLength(canal);
-        if (len < bestLen && selfClear(canal, CANAL_SELF_GAP)) { best = canal; bestLen = len; }
-      }
-      if (best) break;
+    // Clean routes (every pass clear of the rest) from the levels tried; the median by length is taken, so
+    // the canal is neither the leanest nor the most sprawling the band allows.
+    const clean: { canal: Vec2[]; len: number; poundLen: number }[] = [];
+    for (const f of found.slice(0, CANAL_LEVELS_TRIED)) {
+      const pound = poundFrom(f.start, f.goal, band, f.heuristic);
+      if (!pound) continue;
+      firstPound = firstPound ?? pound;
+      const flight = flightFrom(pound[pound.length - 1], endHeading(pound));
+      if (!flight) continue;
+      const canal = pound.concat(flight.slice(1));
+      if (selfClear(canal, CANAL_SELF_GAP)) clean.push({ canal, len: polylineLength(canal), poundLen: polylineLength(pound) });
     }
-    if (best) return best;
+    clean.sort((a, b) => a.len - b.len);
+    if (clean.length) {
+      const pick = clean[clean.length >> 1];
+      return { pts: pick.canal, pound: { length: pick.poundLen, band } };
+    }
   }
   if (!firstPound) throw new Error('canal: no contour route');
   // nothing clean: the first pound with a straight flight (it can break the radius, but never the network)
   const top = firstPound[firstPound.length - 1];
   const legs = Math.max(2, Math.ceil(dist(top, junction) / step));
-  return firstPound.concat(Array.from({ length: legs }, (_, i) => ({ x: top.x + ((junction.x - top.x) * (i + 1)) / legs, y: top.y + ((junction.y - top.y) * (i + 1)) / legs })));
+  const pts = firstPound.concat(Array.from({ length: legs }, (_, i) => ({ x: top.x + ((junction.x - top.x) * (i + 1)) / legs, y: top.y + ((junction.y - top.y) * (i + 1)) / legs })));
+  return { pts, pound: { length: polylineLength(firstPound), band: Infinity } };
 }
 
 export function generateWater(seed: number, t: Terrain): Water {
@@ -418,7 +453,7 @@ export function generateWater(seed: number, t: Terrain): Water {
     if (c < jBest) { jBest = c; jIdx = i; }
   }
   const junction = riverPts[jIdx];
-  const canalPts = routeCanal(t, size, k, rs, (x) => widthAt(x) / 2, xE, xW, junction);
+  const { pts: canalPts, pound: canalPound } = routeCanal(t, size, k, rs, (x) => widthAt(x) / 2, xE, xW, junction);
   const canalW = canalPts.map(() => 18);
   const canalBody: WaterBody = { id: 'canal', kind: 'canal', centreline: canalPts, width: canalW, polygon: buffer(canalPts, canalW) };
 
@@ -657,6 +692,15 @@ export function generateWater(seed: number, t: Terrain): Water {
     if (j > prev) { lockIdx.push(j); break; }
   }
   lockIdx = lockIdx.filter((i) => ccum[i] > 25 && ccum[i] < cTotal - 25);
+  // dropping a lock near an end can leave a pound over LOCK_MAX_SPAN: put one back at the last vertex that still
+  // stands MIN_LOCK_DROP above both the pound's level and the river
+  for (let i = 1, lvl = hAt(0), at = 0; i < canalPts.length; i++) {
+    if (lockIdx[at] === i) { lvl = hAt(i); at++; continue; }
+    if (Math.abs(hAt(i) - lvl) <= LOCK_MAX_SPAN) continue;
+    let j = i - 1;
+    while (j > 0 && (Math.abs(hAt(j) - lvl) < MIN_LOCK_DROP || Math.abs(hAt(j) - endH) < MIN_LOCK_DROP || ccum[j] <= 25 || ccum[j] >= cTotal - 25)) j--;
+    if (j > 0 && (at === 0 || lockIdx[at - 1] < j)) { lockIdx.splice(at, 0, j); at++; lvl = hAt(j); i = j; }
+  }
   const cLand = landingMarks(cTotal, CANAL_LANDING_STEP, lockIdx.map((i) => ccum[i]));
   cLand.forEach((m) => { m.pt = pointAtChainage(canalPts, m.s).pt; });
   const cMarks: Mark[] = [
@@ -668,5 +712,5 @@ export function generateWater(seed: number, t: Terrain): Water {
   addChain(nodes, edges, canalPts, cMarks, 'canal');
 
   const raster = rasterise(bodies.map((b) => b.polygon), size);
-  return { bodies, graph: { nodes, edges }, isWater: raster.isWater, side: rs.side, riverDist: rs.dist };
+  return { bodies, graph: { nodes, edges }, isWater: raster.isWater, side: rs.side, riverDist: rs.dist, canalPound };
 }

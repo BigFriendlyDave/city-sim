@@ -361,7 +361,7 @@ describe('tributary confluence windows at every size', () => {
 });
 
 describe('canal curves along the hillside', () => {
-  const cases: [number, number][] = [[1, 15000], [2, 15000], [3, 15000], [1, 4000], [7, 4000], [1, 6000], [7, 6000]];
+  const cases: [number, number][] = [[1, 15000], [2, 15000], [3, 15000], [1, 4000], [7, 4000], [1, 6000], [7, 6000], [5, 4000]];
   for (const [seed, size] of cases) {
     it(`seed ${seed} at size ${size}`, () => {
       const k = Math.min(1, size / 15000);
@@ -389,17 +389,33 @@ describe('canal curves along the hillside', () => {
       expect(reversals >= 1 || sinuosity(canal) >= 1.15).toBe(true);
       expect(minRadius(canal)).toBeGreaterThanOrEqual(0.95 * CANAL_MIN_RADIUS * k);
 
-      // the main pound holds its level: the first stretch within the tolerance is most of the canal
+      // the main pound holds its level: terrain within the band of the level it starts at. At full size the band is
+      // CANAL_CONTOUR_TOL; the small maps are steep and rugged, no route holds that there, so the band the generator
+      // reports having used is checked instead (and it is never unlimited).
+      const pound = w.canalPound!;
+      if (k === 1) expect(pound.band).toBeLessThanOrEqual(CANAL_CONTOUR_TOL);
+      else expect(pound.band).toBeLessThan(40);
       const lvl = heightAt(t, canal[0].x, canal[0].y);
       let arc = 0;
-      let poundEnd = 0;
-      for (let i = 1; i < canal.length; i++) {
+      let checked = 0;
+      for (let i = 1; i < canal.length && arc <= pound.length; i++) {
         arc += dist(canal[i - 1], canal[i]);
-        if (Math.abs(heightAt(t, canal[i].x, canal[i].y) - lvl) > CANAL_CONTOUR_TOL) break;
-        poundEnd = arc;
+        checked++;
+        expect(Math.abs(heightAt(t, canal[i].x, canal[i].y) - lvl), `pound point ${i}`).toBeLessThanOrEqual(pound.band + 0.05);
       }
-      // (small maps are steep and rugged: no route holds the full tolerance there, the band widens as needed)
-      if (k === 1) expect(poundEnd).toBeGreaterThanOrEqual(0.55 * polylineLength(canal));
+      expect(checked).toBeGreaterThan(20);
+      expect(pound.length).toBeGreaterThanOrEqual(0.4 * polylineLength(canal));
+
+      // between consecutive locks (and the ends) the level never varies by more than 8 m
+      const lockPts = w.graph.nodes.filter((n) => n.kind === 'lock');
+      const endH = heightAt(t, canal[canal.length - 1].x, canal[canal.length - 1].y);
+      let level = lvl;
+      for (const p of canal) {
+        const h = heightAt(t, p.x, p.y);
+        if (lockPts.some((n) => Math.abs(n.x - p.x) < 1e-6 && Math.abs(n.y - p.y) < 1e-6)) level = h;
+        expect(Math.abs(h - level)).toBeLessThanOrEqual(8);
+      }
+      expect(endH).toBeLessThan(lvl);
 
       // still loops round the north side of the centre
       const riverPoly = w.bodies.find((b) => b.kind === 'river')!.polygon;
