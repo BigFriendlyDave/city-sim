@@ -1,7 +1,7 @@
 import { bbox, pointInPolygon, projectToPolyline } from '../core/geom';
 import type { Vec2 } from '../core/geom';
 import { SpatialGrid } from '../core/spatial';
-import type { City, Plot, RailNode } from '../model/types';
+import type { City, GNode, Plot, RailNode } from '../model/types';
 import { STATION_MIN_Z, STATION_PICK_PX, UNDERGROUND_MIN_Z } from './style';
 
 const CELL = 100;
@@ -45,11 +45,29 @@ export function makeStationPicker(city: City): (p: Vec2, mpp: number, z?: number
   };
 }
 
+/** Road node by id: ids equal array indices once the graph is compacted; a search covers any city where they do not. */
+function roadNodeById(city: City, id: number): GNode | undefined {
+  const q = city.roads.nodes[id];
+  return q && q.id === id ? q : city.roads.nodes.find((r) => r.id === id);
+}
+
+/** Per city: rail node id -> its (first) station_entrance transfer's road node position, or null if that node is missing. */
+const entranceCache = new WeakMap<City, Map<number, Vec2 | null>>();
+
 /** Where an underground station's street-level entrance is: its station_entrance transfer's road node. */
 export function stationEntrance(city: City, n: RailNode): Vec2 | null {
-  const t = city.transfers.find((x) => x.kind === 'station_entrance' && x.railNode === n.id);
-  const r = t && city.roads.nodes.find((q) => q.id === t.roadNode);
-  return r ? { x: r.x, y: r.y } : null;
+  let m = entranceCache.get(city);
+  if (!m) {
+    m = new Map();
+    for (const t of city.transfers) {
+      if (t.kind !== 'station_entrance' || t.railNode === undefined || m.has(t.railNode)) continue;
+      const r = roadNodeById(city, t.roadNode);
+      m.set(t.railNode, r ? { x: r.x, y: r.y } : null);
+    }
+    entranceCache.set(city, m);
+  }
+  const e = m.get(n.id);
+  return e ? { x: e.x, y: e.y } : null;
 }
 
 export interface StationInfo { name: string; underground: boolean; lineIds: string[]; entrance: Vec2 | null; street: string | null }

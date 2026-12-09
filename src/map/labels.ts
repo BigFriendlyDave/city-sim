@@ -59,6 +59,8 @@ interface LabelData {
   streetIndex: Map<string, Street>;
   plots: SpatialGrid<Plot> | null;
   anchors: Map<Plot, [number, number]>;
+  /** Rail nodes that are stations, in node order. */
+  stations: RailNode[];
 }
 
 /** Longest near-straight run of a polyline: start/end chainage and heading. */
@@ -216,7 +218,7 @@ function dataFor(city: City): LabelData {
     streets.insert(anchor, { minX: pt.x, minY: pt.y, maxX: pt.x, maxY: pt.y });
   }
   const districts = city.districts.map((dd) => ({ name: dd.name, ...districtCentroid(dd) }));
-  d = { districts, streets, streetIndex, plots: null, anchors: new Map() };
+  d = { districts, streets, streetIndex, plots: null, anchors: new Map(), stations: city.rail.nodes.filter((n) => n.station) };
   cache.set(city, d);
   return d;
 }
@@ -360,7 +362,7 @@ export function drawLabels(ctx: CanvasRenderingContext2D, city: City, cam: Camer
   }
 
   if (z >= STATION_MIN_Z) {
-    const stations = city.rail.nodes.filter((n) => n.station && z >= (n.station.underground ? UNDERGROUND_MIN_Z : STATION_MIN_Z)
+    const stations = data.stations.filter((n) => z >= (n.station!.underground ? UNDERGROUND_MIN_Z : STATION_MIN_Z)
       && n.x >= view.minX && n.x <= view.maxX && n.y >= view.minY && n.y <= view.maxY);
     ctx.font = `600 11px ${FONT}`;
     ctx.textAlign = 'left';

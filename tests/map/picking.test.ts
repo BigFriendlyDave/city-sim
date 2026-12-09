@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { generateCity } from '../../src/gen/city';
-import { makePicker, makeStationPicker, stationInfo } from '../../src/map/picking';
+import { makePicker, makeStationPicker, stationEntrance, stationInfo } from '../../src/map/picking';
 import type { City } from '../../src/model/types';
 import type { Vec2 } from '../../src/core/geom';
 
@@ -105,5 +105,18 @@ describe('stationInfo', () => {
     expect(railCity.streets.map((s) => s.name)).toContain(info.street);
     const s = railCity.rail.nodes.find((n) => n.station && !n.station.underground)!;
     expect(stationInfo(railCity, s).street).toBeNull();
+  });
+
+  it('finds each entrance by road node id, also where ids are not array indices', () => {
+    const ents = railCity.transfers.filter((t) => t.kind === 'station_entrance');
+    expect(ents.length).toBeGreaterThan(0);
+    for (const t of ents) expect(railCity.roads.nodes[t.roadNode].id).toBe(t.roadNode);
+    const shuffled: City = { ...railCity, roads: { nodes: railCity.roads.nodes.slice().reverse(), edges: railCity.roads.edges } };
+    for (const t of ents) {
+      const n = railCity.rail.nodes[t.railNode!];
+      const r = railCity.roads.nodes[t.roadNode];
+      expect(stationEntrance(railCity, n)).toEqual({ x: r.x, y: r.y });
+      expect(stationEntrance(shuffled, n)).toEqual({ x: r.x, y: r.y });
+    }
   });
 });
