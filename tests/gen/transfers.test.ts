@@ -19,6 +19,38 @@ function chainageOf(pts: Vec2[], p: Vec2): number {
   return best;
 }
 
+/** Walking reach from the centre: every class except motorway. */
+function walkReach(p: Required<Pipeline>): Uint8Array {
+  const g = p.g;
+  const centreNode = g.nearestNode(p.centre, p.size);
+  const reach = new Uint8Array(g.nodes.length);
+  const stack = [centreNode];
+  reach[centreNode] = 1;
+  while (stack.length) {
+    const n = stack.pop()!;
+    for (const eid of g.edgesAt(n)) {
+      const e = g.edges[eid];
+      if (e.cls === 'motorway') continue;
+      const o = e.a === n ? e.b : e.a;
+      if (!reach[o]) { reach[o] = 1; stack.push(o); }
+    }
+  }
+  return reach;
+}
+
+/** Every station node, underground or not, has exactly one station_entrance, whose road node walking reaches from the centre. */
+function checkEntrances(p: Required<Pipeline>, reach: Uint8Array): void {
+  const bad: string[] = [];
+  for (const n of p.rail.nodes) {
+    if (!n.station) continue;
+    const ts = p.transfers.filter((t) => t.kind === 'station_entrance' && t.railNode === n.id);
+    if (ts.length !== 1) bad.push(`station ${n.id}${n.station.underground ? ' (underground)' : ''}: ${ts.length} entrances`);
+    else if (!reach[ts[0].roadNode]) bad.push(`station ${n.id}: entrance not reachable`);
+  }
+  expect(bad).toEqual([]);
+  if (p.size >= 6000) expect(p.rail.nodes.some((n) => n.station?.underground), 'an underground station').toBe(true);
+}
+
 function check(seed: number, size: number) {
   describe(`transfers seed ${seed} size ${size}`, () => {
     // plot type and name before the transfers stage converts any plots
@@ -52,6 +84,12 @@ function check(seed: number, size: number) {
         const t = p.transfers.find((x) => x.kind === 'station_entrance' && x.railNode === s.id);
         expect(t, `station ${s.id}`).toBeDefined();
         const door = g.nodes[t!.roadNode];
+        if (s.station!.underground) {
+          // no building and no footpath: the entrance is a street node within 150 m
+          expect(dist(door, s), `underground station ${s.id} entrance`).toBeLessThanOrEqual(150);
+          expect(g.edgesAt(door.id).some((id) => ['main', 'local', 'lane'].includes(g.edges[id].cls))).toBe(true);
+          continue;
+        }
         expect(dist(door, s)).toBeLessThan(13);
         const fp = g.edgesAt(t!.roadNode).map((id) => g.edges[id]).filter((e) => e.cls === 'footpath');
         expect(fp.length).toBeGreaterThan(0);
@@ -69,6 +107,8 @@ function check(seed: number, size: number) {
       }
       console.log(`size ${size} seed ${seed} station link lengths (m):`, lens.map((l) => Math.round(l)).join(','));
     });
+
+    it('every station has an entrance', () => checkEntrances(p, reach));
 
     it('every water landing has a landing transfer', () => {
       const landings = p.w.graph.nodes.filter((n) => n.kind === 'landing');
@@ -185,3 +225,13 @@ check(1, 8000);
 check(2, 8000);
 check(1, 15000);
 check(2, 15000);
+
+// every station has an entrance: full size seeds 1-3 (1 and 2 above) and the size-6000 leftovers from project 1
+for (const [seed, size] of [[3, 15000], [5, 6000], [8, 6000]]) {
+  describe(`station entrances seed ${seed} size ${size}`, () => {
+    it('every station has an entrance', () => {
+      const p = runPipeline(seed, { size }) as Required<Pipeline>;
+      checkEntrances(p, walkReach(p));
+    }, 120000);
+  });
+}

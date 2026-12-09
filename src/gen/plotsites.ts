@@ -136,8 +136,8 @@ export function placeHub(w: PlotWorld): void {
 }
 
 /**
- * One station building per station node, on the nearest street frontage within 72 m when there is
- * one. Most stations sit off the road net, so otherwise a free-standing building goes 24-70 m from
+ * One station building per surface station node (underground stations have none), on the nearest
+ * street frontage within 72 m when there is one. Most stations sit off the road net, so otherwise a free-standing building goes 24-70 m from
  * the node, attached to the nearest street for its address.
  */
 export function placeStations(w: PlotWorld): void {
@@ -146,7 +146,7 @@ export function placeStations(w: PlotWorld): void {
   const sp = SPEC.station;
   const sw = (sp.w[0] + sp.w[1]) / 2, sdp = (sp.d[0] + sp.d[1]) / 2;
   for (const n of ctx.rail.nodes) {
-    if (!n.station) continue;
+    if (!n.station || n.station.underground) continue; // underground: a street entrance only (transfers)
     const near = new Set<string>();
     w.edgesIn({ minX: n.x - 90, minY: n.y - 90, maxX: n.x + 90, maxY: n.y + 90 }, (id) => {
       const e = roads.edges[id];

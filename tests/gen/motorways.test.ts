@@ -157,10 +157,11 @@ function checkAccess(b: B): void {
   }
   expect(sep).toBeGreaterThan(0);
   expect(improperCrossings(g)).toEqual([]);
-  // railways cross motorways on a motorway bridge
+  // railways cross motorways on a motorway bridge (a motorway over a tunnel needs none)
   for (const e of g.edges) {
     if (e.cls !== 'motorway') continue;
     for (const re of b.rail.edges) {
+      if (re.tunnel) continue;
       for (let i = 1; i < e.pts.length; i++) {
         for (let j = 1; j < re.pts.length; j++) if (segIntersect(e.pts[i - 1], e.pts[i], re.pts[j - 1], re.pts[j])) expect(e.bridge).toBe(true);
       }

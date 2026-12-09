@@ -26,6 +26,8 @@ const HEURISTIC_W = 1.6;
 /** Routing cost samples a segment every SAMPLE metres; masks are rasters of MASK_CELL metres. */
 const SAMPLE = 15;
 const MASK_CELL = 10;
+/** Bisection steps locating a portal on a routing segment. */
+const PORTAL_BISECT = 10;
 
 /** A MASK_CELL raster over the map: cells within some distance of stamped polylines. */
 export class Mask {
@@ -137,6 +139,11 @@ export interface RouteOpts {
   /** Estimate the distance to go round the grid (a route whose ends lie on different sides of it). */
   aroundGrid?: boolean;
   maxExpand?: number;
+  /**
+   * A route that starts underground: inside `inside` it is in tunnel (any ground, cost by length alone); it
+   * comes up once, at a point `portalOk` accepts, and never goes back down.
+   */
+  tunnel?: { inside(p: Vec2): boolean; portalOk(p: Vec2): boolean };
 }
 
 /** What a route is costed against: terrain, water, grid and the road and earlier-rail masks. */
@@ -161,7 +168,7 @@ export function routeRail(ctx: CostCtx, start: Vec2, goal: Vec2, o: RouteOpts): 
   const band = VALLEY_BAND * k;
   const g2 = o.gridFree * o.gridFree, r2 = o.railFree * o.railFree;
   const d2 = START_DRY * START_DRY;
-  const cost = (a: Vec2, b: Vec2): number => {
+  const surface = (a: Vec2, b: Vec2): number => {
     const l = dist(a, b);
     if (l === 0) return 0;
     const n = Math.max(1, Math.ceil(l / SAMPLE));
@@ -186,6 +193,22 @@ export function routeRail(ctx: CostCtx, start: Vec2, goal: Vec2, o: RouteOpts): 
       if (rd > band) c += (l * (rd - band)) / VALLEY_SCALE;
     }
     return c;
+  };
+  const tn = o.tunnel;
+  const cost = !tn ? surface : (a: Vec2, b: Vec2): number => {
+    const ia = tn.inside(a), ib = tn.inside(b);
+    if (ia && ib) return dist(a, b);
+    if (!ia && !ib) return surface(a, b);
+    if (!ia) return Infinity;
+    // the portal: where a-b leaves the tunnel zone
+    let lo = 0, hi = 1;
+    for (let i = 0; i < PORTAL_BISECT; i++) {
+      const m = (lo + hi) / 2;
+      if (tn.inside({ x: a.x + (b.x - a.x) * m, y: a.y + (b.y - a.y) * m })) lo = m; else hi = m;
+    }
+    const q = { x: a.x + (b.x - a.x) * hi, y: a.y + (b.y - a.y) * hi };
+    if (!tn.portalOk(q)) return Infinity;
+    return dist(a, q) + surface(q, b);
   };
   const river = water.bodies.find((b) => b.kind === 'river')!;
   const crossMin = WET_W * Math.min(...river.width) + 2 * BANK_W;

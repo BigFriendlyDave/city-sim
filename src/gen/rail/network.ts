@@ -46,8 +46,8 @@ const JUNCTION_STEP = 400;
 const JUNCTION_TRIES = 4;
 /** The bearing from a junction to its branch's end must be this far off the trunk's heading (degrees). */
 const BRANCH_ANGLE: [number, number] = [20, 110];
-/** Junctions on one trunk keep this far apart (m, x k). */
-const JUNCTION_GAP = 800;
+/** Junctions on one piece of track keep this far apart (m, x k). */
+export const JUNCTION_GAP = 800;
 /** Connector junctions: this far along a trunk from its terminus or more, within CONNECTOR_SPAN beyond that (m, x k). */
 export const CONNECTOR_MIN = 1500;
 const CONNECTOR_SPAN = 4000;
@@ -120,12 +120,14 @@ export interface Network {
   /** Trunks, then branches in the order made. */
   pieces: Piece[];
   connector: Connector | null;
-  /** Junction chainages per trunk (branches and connector). */
+  /** Junction chainages per piece: on trunks, of branches and the connector; low-level lines add theirs to any piece. */
   junctions: number[][];
   /** Line ends wanted: at least and at most. */
   ends: [number, number];
   /** Adds one branch into the widest gap between line ends that takes one; false when none can be made. */
   addBranch(): boolean;
+  /** A turnout arc of THROAT_RADIUS leaving P on heading h towards side sg (+1 left), or null where blocked. */
+  turnout(P: Vec2, h: number, sg: number): Vec2[] | null;
 }
 
 /** The closed ring just outside the grid: outline offset outwards, corners chamfered (termini sit on it). */
@@ -531,6 +533,7 @@ export function planNetwork(ctx: CostCtx, rng: Rng, centre: Vec2, gridPolygon: V
           const made: Piece = { pts: arc.concat(rest.slice(1)), terminus: tp.terminus, parent: ti, sJ: s, bearing, line: '' };
           junctions[ti].push(s);
           pieces.push(made);
+          junctions.push([]);
           stampPiece(made.pts);
           return true;
         }
@@ -542,5 +545,5 @@ export function planNetwork(ctx: CostCtx, rng: Rng, centre: Vec2, gridPolygon: V
   const want = Math.max(Math.min(nBranches, ends[1] - trunks.length), ends[0] - trunks.length, 0);
   for (let b = 0; b < want; b++) if (!addBranch()) break;
 
-  return { termini, trunks, pieces, connector, junctions, ends, addBranch };
+  return { termini, trunks, pieces, connector, junctions, ends, addBranch, turnout };
 }

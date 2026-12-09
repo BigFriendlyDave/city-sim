@@ -10,11 +10,13 @@ import { GridFrame, Mask, ROAD_NEAR } from './rail/cost';
 import type { CostCtx } from './rail/cost';
 import { planNetwork } from './rail/network';
 import { placeStations, wetRuns } from './rail/stations';
+import { planLowLevel } from './rail/lowlevel';
 
 export {
   TRUNKS, BRANCHES, LINE_ENDS, MIN_TRUNK_GAP, MAIN_RADIUS, THROAT_RADIUS, THROAT_LEN, TURNOUT_LEN, JUNCTION_MIN, CONNECTOR_MIN,
 } from './rail/network';
 export { STATION_SPACING, JUNCTION_CLEAR } from './rail/stations';
+export { LOWLEVEL, TUNNEL_RADIUS, PORTAL_DIST, UG_REACH, UG_STATIONS } from './rail/lowlevel';
 
 /** At least this many stations at full size (x k): branches are added, up to the most line ends, until there are. */
 export const STATION_MIN = 50;
@@ -32,14 +34,19 @@ const CELL = 5;
 const CELL_SLACK = 3.6;
 /** Graph pieces shorter than this (m) are not cut off. */
 const MIN_PIECE = 2;
+/** A portal's open cutting: the surface track this far out from the portal (m) keeps CUTTING_R clear (m). */
+export const CUTTING_LEN = 150;
+const CUTTING_R = 24;
 
 /**
  * Railways: two termini just outside the centre grid (north edge, and the river-facing south edge),
  * 4-6 curved trunks out to the map edge (grade-averse, square river crossings, clear of the grid, main
  * roads and earlier track; trunk 1 hugs the river valley), a connector joining a north trunk to a south
  * trunk out of town, branches leaving trunks on turnouts (enough for STATION_MIN stations), stations
- * 1-1.5 km apart along every line (shared track carries one set), lines L1.. from terminus to edge, and
- * road bridges where a road crosses the track.
+ * 1-1.5 km apart along every line (shared track carries one set), lines L1.. from terminus to edge, low-level
+ * lines LL1.. (planLowLevel: junction, portal, tunnel under the grid with underground stations, portal, junction),
+ * and road bridges where a road crosses the surface track. Tunnels are not in the corridor (roads and plots may
+ * cross over them); the open cutting outside each portal is, wider than plain track.
  */
 export function buildRail(
   seed: number, t: Terrain, water: Water, centre: Vec2, gridPolygon: Vec2[], roads: RoadGraph,
@@ -57,11 +64,13 @@ export function buildRail(
   const ctx: CostCtx = { size, k, t, water, grid: new GridFrame(gridPolygon), roadMask, railMask: new Mask(size) };
   const net = planNetwork(ctx, rng, centre, gridPolygon);
   const { termini, trunks, pieces, junctions } = net;
+  const low = planLowLevel(ctx, makeRng(deriveSeed(seed, 'lowlevel')), net, roads);
+  const nLow = low.reduce((n, l) => n + l.stations.length, 0);
 
   // Stations; short of STATION_MIN, more branches while line ends allow.
   const nearMotorway = (x: number, y: number): boolean => motorMask.at(x, y);
   const place = (): ReturnType<typeof placeStations> => placeStations(pieces, junctions, k, isWater, nearMotorway);
-  const count = (ps: ReturnType<typeof placeStations>): number => termini.length + ps.reduce((n, p) => n + p.stations.length, 0);
+  const count = (ps: ReturnType<typeof placeStations>): number => termini.length + nLow + ps.reduce((n, p) => n + p.stations.length, 0);
   let placed = place();
   while (count(placed) < Math.ceil(STATION_MIN * k) && pieces.length < net.ends[1] && net.addBranch()) placed = place();
   pieces.forEach((p, i) => { p.line = `L${i + 1}`; });
@@ -81,7 +90,7 @@ export function buildRail(
     const L = cum[cum.length - 1];
     const isTrunk = pc.parent < 0;
     const branchesHere = isTrunk ? pieces.filter((q) => q.parent === pi) : [];
-    const jAt = isTrunk ? junctions[pi].slice().sort((x, y) => x - y) : [];
+    const jAt = junctions[pi].slice().sort((x, y) => x - y);
     const cuts: { s: number; kind: 'station' | 'junction' | 'cut' }[] = [];
     for (const s of stn) cuts.push({ s, kind: 'station' });
     for (const s of jAt) cuts.push({ s, kind: 'junction' });
@@ -162,6 +171,52 @@ export function buildRail(
     }
   }
 
+  // Low-level lines: junction to junction, cut at portals, underground stations and bridge ends.
+  low.forEach((ll, li) => {
+    const { pts, portals: [p0, p1] } = ll;
+    const line: RailLine = { id: `LL${li + 1}`, kind: 'lowlevel', nodeIds: [] };
+    lines.push(line);
+    const nodeOf = (e: (typeof ll.ends)[number]): number => junctionNode.get(`${e.piece}:${e.s}`)!;
+    const na = nodeOf(ll.ends[0]), nb = nodeOf(ll.ends[1]);
+    const cum = cumulative(pts);
+    const L = cum[cum.length - 1];
+    // surface bridges only, outside the tunnel
+    const runs = wetRuns(pts, cum, isWater)
+      .flatMap(([a, b]): [number, number][] => [[a, Math.min(b, p0)], [Math.max(a, p1), b]])
+      .filter(([a, b]) => b > a);
+    const cuts: { s: number; kind: 'station' | 'portal' | 'cut' }[] = [{ s: p0, kind: 'portal' }, { s: p1, kind: 'portal' }];
+    for (const s of ll.stations) cuts.push({ s, kind: 'station' });
+    for (const [a, b] of runs) for (const c of [a, b]) cuts.push({ s: c, kind: 'cut' });
+    const rank = { portal: 0, station: 1, cut: 2 };
+    cuts.sort((p, q) => p.s - q.s || rank[p.kind] - rank[q.kind]);
+    const brk: { s: number; kind: string }[] = [{ s: 0, kind: 'start' }];
+    for (const c of cuts) if (c.s - brk[brk.length - 1].s >= MIN_PIECE && L - c.s >= MIN_PIECE) brk.push(c);
+    brk.push({ s: L, kind: 'end' });
+    line.nodeIds.push(na);
+    let prevNode = na;
+    for (let i = 1; i < brk.length; i++) {
+      const last = i === brk.length - 1;
+      const p = last ? { x: nodes[nb].x, y: nodes[nb].y } : pointAt(pts, cum, brk[i].s);
+      let id = nb;
+      if (!last) {
+        id = nodes.length;
+        const node: RailNode = { id, x: p.x, y: p.y };
+        if (brk[i].kind === 'portal') node.portal = true;
+        if (brk[i].kind === 'station') node.station = { name: `Station ${++nStation}`, terminus: false, underground: true };
+        nodes.push(node);
+      }
+      const mid = (brk[i - 1].s + brk[i].s) / 2;
+      const tunnel = mid > p0 && mid < p1;
+      const p0pt = i === 1 ? { x: nodes[na].x, y: nodes[na].y } : pointAt(pts, cum, brk[i - 1].s);
+      edges.push({
+        id: edges.length, a: prevNode, b: id, pts: slice(pts, cum, brk[i - 1].s, brk[i].s, p0pt, p),
+        bridge: !tunnel && runs.some(([a, b]) => mid >= a && mid <= b), tunnel, lineIds: [line.id],
+      });
+      line.nodeIds.push(id);
+      prevNode = id;
+    }
+  });
+
   // Corridor raster: formation discs along every surface edge, wider throats at termini and stations.
   const n = Math.ceil(size / CELL);
   const mask = new Uint8Array(n * n);
@@ -187,6 +242,14 @@ export function buildRail(
     }
   }
   for (const nd of nodes) if (nd.station && !nd.station.underground) stamp(nd.x, nd.y, nd.station.terminus ? TERMINUS_R : STATION_R);
+  // portal cuttings: wider, the CUTTING_LEN of surface track outside each portal
+  for (const { pts, portals } of low) {
+    const cum = cumulative(pts);
+    const L = cum[cum.length - 1];
+    for (const [from, to] of [[portals[0] - CUTTING_LEN, portals[0]], [portals[1], portals[1] + CUTTING_LEN]]) {
+      for (let s = Math.max(0, from); s <= Math.min(L, to); s += CELL) { const q = pointAt(pts, cum, s); stamp(q.x, q.y, CUTTING_R); }
+    }
+  }
   const corridor = (x: number, y: number): boolean => {
     const i = Math.floor(x / CELL), j = Math.floor(y / CELL);
     return i >= 0 && j >= 0 && i < n && j < n && mask[j * n + i] === 1;

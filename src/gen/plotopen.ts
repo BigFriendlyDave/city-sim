@@ -25,7 +25,7 @@ export function placeOpenSpaces(w: PlotWorld): void {
   const PN = Math.ceil(size / PCELL);
   const pfree = new Uint8Array(PN * PN); // 0 unknown, 1 free, 2 not free
   const openMask = new Uint8Array(PN * PN);
-  const stations = ctx.rail.nodes.filter((n) => n.station);
+  const stations = ctx.rail.nodes.filter((n) => n.station && !n.station.underground);
 
   const parkFree = (x: number, y: number): boolean => {
     if (!(x >= 0 && y >= 0 && x < size && y < size)) return false;

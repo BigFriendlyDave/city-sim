@@ -189,12 +189,15 @@ function connected(rail: Built['rail']): boolean {
   return seen.size === rail.nodes.length;
 }
 
+/** The suburban lines (L1..), without the low-level lines. */
+const mainlines = (r: Built['rail']): RailLine[] => r.lines.filter((l) => l.kind === 'mainline');
+
 const onEdgeOfMap = (p: Vec2, size: number): boolean => Math.min(p.x, p.y, size - p.x, size - p.y) <= 50;
 
 /** Distinct line ends at the map edge. */
 function edgeEnds(b: Built): number[] {
   const ends = new Set<number>();
-  for (const l of b.rail.lines) {
+  for (const l of mainlines(b.rail)) {
     const id = l.nodeIds[l.nodeIds.length - 1];
     if (onEdgeOfMap(b.rail.nodes[id], b.size)) ends.add(id);
   }
@@ -210,7 +213,7 @@ function stationGaps(b: Built): number[] {
       !pointInPolygon(n, b.gridPolygon) && polyDist(n, b.gridPolygon) > 100;
   };
   const gaps = new Map<string, number>();
-  for (const l of b.rail.lines) {
+  for (const l of mainlines(b.rail)) {
     const lp = linePath(b.rail, l);
     const st = l.nodeIds.filter((id) => b.rail.nodes[id].station);
     for (let i = 1; i < st.length; i++) {
@@ -234,9 +237,12 @@ function riverRun({ rail, w }: Built, band: number): number {
   return best;
 }
 
-/** Longest stretch along any line (or the connector) with consecutive points both within 30 m of the grid outline (m). */
+/**
+ * Longest stretch along any mainline (or the connector) with consecutive points both within 30 m of the grid outline
+ * (m). Low-level lines are left out: their track near the grid is in tunnel (their surface track starts 400 m x k out).
+ */
 function longestRingRun(b: Built): number {
-  const paths = b.rail.lines.map((l) => linePath(b.rail, l).pts);
+  const paths = mainlines(b.rail).map((l) => linePath(b.rail, l).pts);
   const c = connectorPath(b.rail);
   if (c) paths.push(c.pts);
   let best = 0;
@@ -258,6 +264,7 @@ function check(b: Built, full: boolean): void {
 
   // every rail edge over water is a bridge; every bridge ends on dry ground
   for (const e of rail.edges) {
+    if (e.tunnel) continue; // underground: no bridge over anything above
     const L = polylineLength(e.pts);
     let wet = false;
     for (let s = 0; s <= L; s += 3) { const p = pointAtChainage(e.pts, s).pt; if (w.isWater(p.x, p.y)) wet = true; }
@@ -268,8 +275,9 @@ function check(b: Built, full: boolean): void {
   }
   expect(rail.edges.some((e) => e.bridge)).toBe(true);
 
+  const surface = rail.edges.filter((e) => !e.tunnel);
   // corridor covers the centreline and 11 m either side
-  for (const e of rail.edges.slice(0, 40)) {
+  for (const e of surface.slice(0, 40)) {
     const m = pointAtChainage(e.pts, polylineLength(e.pts) / 2);
     expect(rail.corridor(m.pt.x, m.pt.y)).toBe(true);
     expect(rail.corridor(m.pt.x - m.dir.y * 11, m.pt.y + m.dir.x * 11)).toBe(true);
@@ -281,6 +289,7 @@ function check(b: Built, full: boolean): void {
     for (let j = i + 1; j < rail.edges.length; j++) {
       if (!overlap(boxes[i], boxes[j])) continue;
       const A = rail.edges[i], B = rail.edges[j];
+      if (A.tunnel || B.tunnel) continue; // a tunnel passes under (or below another tunnel)
       const shared = [A.a, A.b].filter((n) => n === B.a || n === B.b);
       for (let p = 1; p < A.pts.length; p++) for (let q = 1; q < B.pts.length; q++) {
         const r = segIntersect(A.pts[p - 1], A.pts[p], B.pts[q - 1], B.pts[q]);
@@ -301,6 +310,7 @@ function check(b: Built, full: boolean): void {
     for (let k = 0; k < rail.edges.length; k++) {
       if (!overlap(rb, boxes[k])) continue;
       const ra = rail.edges[k];
+      if (ra.tunnel) continue;
       for (let i = 1; i < re.pts.length; i++) {
         for (let j = 1; j < ra.pts.length; j++) {
           if (!segIntersect(re.pts[i - 1], re.pts[i], ra.pts[j - 1], ra.pts[j])) continue;
@@ -327,7 +337,7 @@ function check(b: Built, full: boolean): void {
     const rb = boxOf(re.pts, 1);
     let hit = false;
     for (let k = 0; k < rail.edges.length && !hit; k++) {
-      if (!overlap(rb, boxes[k])) continue;
+      if (!overlap(rb, boxes[k]) || rail.edges[k].tunnel) continue;
       const ra = rail.edges[k];
       for (let i = 1; i < re.pts.length && !hit; i++) {
         for (let j = 1; j < ra.pts.length && !hit; j++) hit = !!segIntersect(re.pts[i - 1], re.pts[i], ra.pts[j - 1], ra.pts[j]);
@@ -337,13 +347,20 @@ function check(b: Built, full: boolean): void {
   }
   if (full) expect(railBridges).toBeGreaterThan(0);
 
-  // corridor is false well clear of the track
-  for (const e of rail.edges.slice(0, 40)) {
+  // corridor is false well clear of the track (and over tunnels)
+  for (const e of surface.slice(0, 40)) {
     const m = pointAtChainage(e.pts, polylineLength(e.pts) / 2);
     const q = { x: m.pt.x - m.dir.y * 20, y: m.pt.y + m.dir.x * 20 };
-    const near = rail.edges.some((o) => o.pts.some((p, i) => i > 0 && segDist(q, o.pts[i - 1], p) < 19));
+    const near = surface.some((o) => o.pts.some((p, i) => i > 0 && segDist(q, o.pts[i - 1], p) < 19));
     const byStation = rail.nodes.some((n) => n.station && dist(n, q) < 45);
     if (!near && !byStation) expect(rail.corridor(q.x, q.y)).toBe(false);
+  }
+  for (const e of rail.edges) {
+    if (!e.tunnel) continue;
+    const m = pointAtChainage(e.pts, polylineLength(e.pts) / 2).pt;
+    const portal = rail.nodes.some((n) => n.portal && dist(n, m) < 60);
+    const byTrack = surface.some((o) => o.pts.some((p, i) => i > 0 && segDist(m, o.pts[i - 1], p) < 40));
+    if (!portal && !byTrack) expect(rail.corridor(m.x, m.y), `tunnel ${e.id} in the corridor`).toBe(false);
   }
 }
 
@@ -353,26 +370,46 @@ function checkModel(b: Built): void {
   const termini = rail.nodes.filter((n) => n.station?.terminus);
   expect(termini.length).toBe(2);
   for (const n of termini) expect(polyDist(n, b.gridPolygon)).toBeLessThanOrEqual(150);
-  expect(rail.lines.length).toBeGreaterThanOrEqual(2);
-  rail.lines.forEach((l, i) => {
+  const main = mainlines(rail), low = rail.lines.filter((l) => l.kind === 'lowlevel');
+  expect(main.length).toBeGreaterThanOrEqual(2);
+  expect(main.length + low.length).toBe(rail.lines.length);
+  // mainlines first (L1..), then the low-level lines (LL1..)
+  expect(rail.lines.slice(0, main.length)).toEqual(main);
+  main.forEach((l, i) => {
     expect(l.id).toBe(`L${i + 1}`);
-    expect(l.kind).toBe('mainline');
     expect(rail.nodes[l.nodeIds[0]].station?.terminus).toBe(true);
     linePath(rail, l); // every consecutive pair is an edge carrying the line
   });
+  low.forEach((l, i) => {
+    expect(l.id).toBe(`LL${i + 1}`);
+    linePath(rail, l);
+  });
   checkConnector(b); // edges carrying no line form the connector between the termini' lines
+  const lowIds = new Set(low.map((l) => l.id));
   for (const e of rail.edges) {
-    expect(e.tunnel).toBe(false);
+    // tunnels only on low-level lines
+    if (e.tunnel) expect(e.lineIds.length === 1 && lowIds.has(e.lineIds[0]), `tunnel ${e.id} on ${e.lineIds}`).toBe(true);
     for (const id of e.lineIds) {
       const l = rail.lines.find((x) => x.id === id)!;
       const i = l.nodeIds.indexOf(e.a), j = l.nodeIds.indexOf(e.b);
       expect(i >= 0 && j >= 0 && Math.abs(i - j) === 1, `edge ${e.id} on ${id}`).toBe(true);
     }
   }
-  for (const n of rail.nodes) if (n.station) expect(n.station.underground).toBe(false);
-  // lines share nodes only as a common prefix from their terminus, ending at a junction
-  for (const l of rail.lines) {
+  // underground stations (and portals) only on low-level lines
+  const onLow = new Set(low.flatMap((l) => l.nodeIds));
+  for (const n of rail.nodes) if (n.station?.underground || n.portal) expect(onLow.has(n.id), `node ${n.id} on a low-level line`).toBe(true);
+  // a low-level line meets other track only at its two end junctions
+  for (const l of low) {
+    const ends = [l.nodeIds[0], l.nodeIds[l.nodeIds.length - 1]];
+    for (const id of ends) expect(rail.nodes[id].junction, `${l.id} ends at a junction`).toBe(true);
     for (const o of rail.lines) {
+      if (o === l) continue;
+      for (const id of l.nodeIds) if (o.nodeIds.includes(id)) expect(ends.includes(id), `${l.id}/${o.id} share ${id}`).toBe(true);
+    }
+  }
+  // lines share nodes only as a common prefix from their terminus, ending at a junction
+  for (const l of main) {
+    for (const o of main) {
       if (o === l) continue;
       let p = 0;
       while (p < l.nodeIds.length && p < o.nodeIds.length && l.nodeIds[p] === o.nodeIds[p]) p++;
@@ -390,6 +427,67 @@ function checkModel(b: Built): void {
   }
 }
 
+/**
+ * Low-level lines: 1-2 (at size 6000+), each junction - surface - portal - tunnel - portal - surface - junction;
+ * portals dry on the north bank 400-1500 m x k from the grid, clear of roads; 2-4 underground stations by the
+ * grid, one by a terminus; the throat radius; no bridge in a tunnel; cuttings in the corridor.
+ */
+function checkLowLevel(b: Built): void {
+  const { rail, w, g } = b;
+  const k = Math.min(1, b.size / 15000);
+  const low = rail.lines.filter((l) => l.kind === 'lowlevel');
+  expect(low.length, 'low-level lines').toBeGreaterThanOrEqual(1);
+  expect(low.length).toBeLessThanOrEqual(2);
+  const termini = rail.nodes.filter((n) => n.station?.terminus);
+  for (const l of low) {
+    const lp = linePath(rail, l);
+    const ids = l.nodeIds;
+    const portalAt = ids.map((id, i) => (rail.nodes[id].portal ? i : -1)).filter((i) => i >= 0);
+    expect(portalAt.length, `${l.id} portals`).toBe(2);
+    const [i0, i1] = portalAt;
+    // tunnel between the portals, surface outside them
+    for (let i = 1; i < ids.length; i++) {
+      const e = rail.edges.find((x) => ((x.a === ids[i - 1] && x.b === ids[i]) || (x.a === ids[i] && x.b === ids[i - 1])) && x.lineIds.includes(l.id))!;
+      expect(e.tunnel, `${l.id} edge ${e.id}`).toBe(i > i0 && i <= i1);
+      if (e.tunnel) expect(e.bridge, `tunnel ${e.id} bridged`).toBe(false);
+    }
+    for (const i of portalAt) {
+      const n = rail.nodes[ids[i]];
+      expect(w.isWater(n.x, n.y), `portal ${n.id} wet`).toBe(false);
+      expect(w.side(n), `portal ${n.id} bank`).toBe(1);
+      expect(pointInPolygon(n, b.gridPolygon)).toBe(false);
+      const d = polyDist(n, b.gridPolygon);
+      expect(d, `portal ${n.id} from the grid`).toBeGreaterThanOrEqual(400 * k - 1);
+      expect(d, `portal ${n.id} from the grid`).toBeLessThanOrEqual(1500 * k + 1);
+      // clear of roads (a road over the cutting is bridged)
+      for (const re of g.edges) {
+        if (re.bridge) continue;
+        for (let j = 1; j < re.pts.length; j++) expect(segDist(n, re.pts[j - 1], re.pts[j]), `portal ${n.id} by road ${re.id}`).toBeGreaterThanOrEqual(30);
+      }
+      // the cutting: 150 m of surface track outside the portal is in the corridor 20 m either side
+      const s0 = lp.at.get(n.id)!;
+      const out = i === i0 ? -1 : 1;
+      for (let s = 0; s <= 150; s += 10) {
+        const m = pointAtChainage(lp.pts, s0 + out * s);
+        for (const sd of [1, -1]) expect(rail.corridor(m.pt.x - m.dir.y * 20 * sd, m.pt.y + m.dir.x * 20 * sd), `cutting at ${s} m`).toBe(true);
+      }
+    }
+    // underground stations: 2-4, in the tunnel, inside the grid or within 400 m of it, one by a terminus
+    const stations = ids.map((id) => rail.nodes[id]).filter((n) => n.station);
+    expect(stations.length, `${l.id} stations`).toBeGreaterThanOrEqual(2);
+    expect(stations.length).toBeLessThanOrEqual(4);
+    for (const n of stations) {
+      expect(n.station!.underground, `station ${n.id} underground`).toBe(true);
+      const i = ids.indexOf(n.id);
+      expect(i > i0 && i < i1, `station ${n.id} in the tunnel`).toBe(true);
+      expect(pointInPolygon(n, b.gridPolygon) || polyDist(n, b.gridPolygon) <= 400, `station ${n.id} by the grid`).toBe(true);
+    }
+    expect(stations.some((n) => termini.some((t) => dist(n, t) <= 200)), `${l.id} station by a terminus`).toBe(true);
+    // curvature: the throat radius throughout
+    expect(lineRadii(rail, lp, k).all, `${l.id} radius`).toBeGreaterThanOrEqual(190);
+  }
+}
+
 describe('rail (full size)', () => {
   const B: Record<number, Built> = {};
   beforeAll(() => { for (const seed of [1, 2, 3]) B[seed] = build(seed, 15000); }, 240000);
@@ -397,7 +495,7 @@ describe('rail (full size)', () => {
   for (const seed of [1, 2, 3]) {
     describe(`seed ${seed}`, () => {
       it('every line curves no tighter than its radius', () => {
-        for (const l of B[seed].rail.lines) {
+        for (const l of mainlines(B[seed].rail)) {
           const r = lineRadii(B[seed].rail, linePath(B[seed].rail, l), 1);
           expect(r.mainline, `${l.id} mainline`).toBeGreaterThanOrEqual(380);
           expect(r.all, `${l.id} overall`).toBeGreaterThanOrEqual(190);
@@ -432,7 +530,7 @@ describe('rail (full size)', () => {
         const ends = edgeEnds(b);
         expect(ends.length).toBeGreaterThanOrEqual(6);
         expect(ends.length).toBeLessThanOrEqual(9);
-        expect(ends.length).toBe(b.rail.lines.length);
+        expect(ends.length).toBe(mainlines(b.rail).length);
         const stations = b.rail.nodes.filter((n) => n.station).length;
         expect(stations).toBeGreaterThanOrEqual(50);
         expect(stations).toBeLessThanOrEqual(80);
@@ -450,6 +548,10 @@ describe('rail (full size)', () => {
       it('connected; every surface crossing of a road or water is bridged; bridges end dry', () => {
         check(B[seed], true);
       }, 60000);
+
+      it('low-level lines: tunnel between dry north-bank portals, underground stations by the grid', () => {
+        checkLowLevel(B[seed]);
+      });
 
       it('a line hugs the river within 800 m for 4 km or more', () => {
         expect(riverRun(B[seed], 800)).toBeGreaterThanOrEqual(4000);
@@ -521,6 +623,17 @@ describe('rail at size 6000', () => {
       expect(edgeEnds(b).length).toBeGreaterThanOrEqual(2);
       expect(connected(b.rail), 'connected').toBe(true);
       checkModel(b);
+    }, 60000);
+  }
+});
+
+describe('low-level lines at size 6000', () => {
+  for (const seed of [1, 5, 8]) {
+    it(`a low-level line with portals, tunnel and underground stations (seed ${seed})`, () => {
+      const b = build(seed, 6000);
+      checkModel(b);
+      checkLowLevel(b);
+      check(b, false);
     }, 60000);
   }
 });

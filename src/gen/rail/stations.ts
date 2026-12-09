@@ -124,7 +124,7 @@ export interface PieceStations { cum: number[]; runs: [number, number][]; statio
 
 /**
  * Stations along every piece, trunks first (pieces[i] is trunk i for i < number of trunks): spaced by
- * stationChainages, kept off bridges, junctions (`junctions[trunk]`) and motorways (`nearMotorway`). A
+ * stationChainages, kept off bridges, junctions (`junctions[piece]`) and motorways (`nearMotorway`). A
  * branch counts its first gap from its trunk's last station before the junction.
  */
 export function placeStations(
@@ -145,7 +145,7 @@ export function placeStations(
     const L = cum[cum.length - 1];
     const banned: [number, number][] = runs.map(([a, b]) => [a - STATION_CLEAR, b + STATION_CLEAR]);
     const isTrunk = pc.parent < 0;
-    if (isTrunk) for (const s of junctions[pi]) banned.push([s - JUNCTION_CLEAR, s + JUNCTION_CLEAR]);
+    for (const s of junctions[pi]) banned.push([s - JUNCTION_CLEAR, s + JUNCTION_CLEAR]);
     // no station hard by a motorway (on foot it is a wall)
     let from = -1;
     for (let c = 0; c <= L + STATION_GRAIN; c += STATION_GRAIN) {

@@ -251,12 +251,58 @@ function checkStructure(B: B, stride = 1) {
     expect(new Set(B.shopping.map((s) => s.id)).size).toBe(B.shopping.length);
   });
 
-  it('every station has a station plot within 80 m', () => {
+  it('every surface station has a station plot within 80 m; underground stations have none', () => {
     for (const n of B.rail.nodes) {
       if (!n.station) continue;
-      const hit = plots.some((p) => p.type === 'station' && p.address.name === n.station!.name && dist(centreOf(p), n) <= 80);
-      expect(hit, n.station.name).toBe(true);
+      const named = plots.filter((p) => p.type === 'station' && p.address.name === n.station!.name);
+      if (n.station.underground) expect(named, n.station.name).toEqual([]);
+      else expect(named.some((p) => dist(centreOf(p), n) <= 80), n.station.name).toBe(true);
     }
+  });
+
+  it('plots may sit over tunnels, never on a portal cutting', () => {
+    const tunnels = B.rail.edges.filter((e) => e.tunnel);
+    expect(tunnels.length).toBeGreaterThan(0);
+    const index = new SpatialGrid<Plot>(B.size, 50);
+    for (const p of plots) {
+      const xs = p.footprint.map((v) => v.x), ys = p.footprint.map((v) => v.y);
+      index.insert(p, { minX: Math.min(...xs), minY: Math.min(...ys), maxX: Math.max(...xs), maxY: Math.max(...ys) });
+    }
+    /** Distance from q to a footprint (0 inside it). */
+    const footDist = (q: Vec2, f: Vec2[]): number =>
+      pointInPolygon(q, f) ? 0 : Math.min(...f.map((v, i) => segDist(q, v, f[(i + 1) % f.length])));
+    const near = (q: Vec2, r: number): Plot[] => index.query({ minX: q.x - r, minY: q.y - r, maxX: q.x + r, maxY: q.y + r })
+      .filter((p) => footDist(q, p.footprint) < r);
+    // over a tunnel: some plot footprint within the 10 m buffer of a tunnel edge
+    let over = 0;
+    for (const e of tunnels) {
+      const L = polylineLength(e.pts);
+      for (let s = 0; s <= L; s += 10) over += near(pointAtChainage(e.pts, s).pt, 10).length;
+    }
+    expect(over).toBeGreaterThan(0);
+    // the cutting: no footprint within 20 m of the surface track within 150 m of a portal
+    const bad: string[] = [];
+    for (const l of B.rail.lines.filter((x) => x.kind === 'lowlevel')) {
+      // the line as one polyline, with the chainage of each portal
+      const pts: Vec2[] = [];
+      const portalAt: number[] = [];
+      for (let i = 1; i < l.nodeIds.length; i++) {
+        const a = l.nodeIds[i - 1], b = l.nodeIds[i];
+        const e = B.rail.edges.find((x) => ((x.a === a && x.b === b) || (x.a === b && x.b === a)) && x.lineIds.includes(l.id))!;
+        if (B.rail.nodes[a].portal) portalAt.push(polylineLength(pts.length ? pts : [e.pts[0]]));
+        const seg = e.a === a ? e.pts : e.pts.slice().reverse();
+        for (let j = pts.length ? 1 : 0; j < seg.length; j++) pts.push(seg[j]);
+      }
+      expect(portalAt.length).toBe(2);
+      const [p0, p1] = portalAt;
+      for (const s of [...Array(76).keys()].map((i) => i * 2)) {
+        for (const c of [p0 - s, p1 + s]) {
+          const q = pointAtChainage(pts, c).pt;
+          for (const p of near(q, 20)) bad.push(`${p.id} by ${l.id} at ${q.x.toFixed(0)},${q.y.toFixed(0)}`);
+        }
+      }
+    }
+    expect([...new Set(bad)]).toEqual([]);
   });
 
   it('parks: at least one per 2 housing districts, each 2 ha or more; open spaces are disjoint', () => {
