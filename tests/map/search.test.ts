@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { generateCity } from '../../src/gen/city';
 import { formatAddress } from '../../src/gen/addressing';
 import { subUnits } from '../../src/gen/units';
-import { SearchIndex } from '../../src/map/search';
+import { SearchIndex, stationLabel } from '../../src/map/search';
 import { districtCentroid } from '../../src/map/labels';
 import { dist, projectToPolyline } from '../../src/core/geom';
 import type { City, Plot } from '../../src/model/types';
@@ -110,7 +110,9 @@ describe('SearchIndex', () => {
         const a = formatAddress(p, u);
         const r = idx.search(a);
         n++;
-        if (!(r[0]?.plotId === p.id && r[0]?.label === a)) bad.push(`${a} -> ${r[0]?.label ?? 'none'}`);
+        // a station plot's address is the station itself: the station result stands for it
+        const ok = (r[0]?.plotId === p.id || (p.type === 'station' && r[0]?.stationId !== undefined)) && r[0]?.label === a;
+        if (!ok) bad.push(`${a} -> ${r[0]?.label ?? 'none'}`);
       }
     });
     expect(n).toBeGreaterThan(1000);
@@ -142,7 +144,7 @@ describe('SearchIndex stations', () => {
     expect(n).toBeTruthy();
     const r = railIdx.search(n.station!.name.toLowerCase()).filter((x) => x.stationId === n.id);
     expect(r).toHaveLength(1);
-    expect(r[0].label).toBe(`${n.station!.name} Station`);
+    expect(r[0].label).toBe(stationLabel(n.station!.name));
     expect(dist(r[0].at, n)).toBeLessThan(1);
   });
 
@@ -151,6 +153,17 @@ describe('SearchIndex stations', () => {
       if (!n.station) continue;
       const r = railIdx.search(n.station.name, 20);
       expect(r.some((x) => x.stationId === n.id), n.station.name).toBe(true);
+    }
+  });
+
+  it('never doubles the word Station, and gives a surface station one result', () => {
+    for (const n of railCity.rail.nodes) {
+      if (!n.station) continue;
+      const r = railIdx.search(n.station.name, 20);
+      for (const x of r) expect(x.label).not.toMatch(/Station Station|Central Station/);
+      const own = r.filter((x) => x.label === stationLabel(n.station!.name));
+      expect(own.length, n.station.name).toBe(1);
+      expect(own[0].stationId).toBe(n.id);
     }
   });
 });

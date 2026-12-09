@@ -40,6 +40,9 @@ function parse(q: string): Parsed {
   return { text: rest(t) };
 }
 
+/** Station names usually end in "Station" or "Central" already; otherwise "Station" is appended. */
+export const stationLabel = (name: string): string => (/\s(Station|Central)$/.test(name) ? name : `${name} Station`);
+
 export class SearchIndex {
   private entries: Entry[] | null = null;
 
@@ -56,9 +59,13 @@ export class SearchIndex {
       const k = wb.name ? norm(wb.name) : '';
       if (k && wb.centreline.length > 1) out.push({ key: k, label: wb.name!, at: pointAtChainage(wb.centreline, polylineLength(wb.centreline) / 2).pt });
     }
+    const stationLabels = new Set<string>();
     for (const n of city.rail.nodes) {
       const k = n.station ? norm(n.station.name) : '';
-      if (k) out.push({ key: k, label: `${n.station!.name} Station`, at: { x: n.x, y: n.y }, stationId: n.id });
+      if (!k) continue;
+      const label = stationLabel(n.station!.name);
+      stationLabels.add(label);
+      out.push({ key: k, label, at: { x: n.x, y: n.y }, stationId: n.id });
     }
     for (const s of city.streets) {
       const k = norm(s.name);
@@ -70,6 +77,8 @@ export class SearchIndex {
       const a = p.address;
       const street = norm(a.street);
       const label = formatAddress(p);
+      // a station plot shares its text with the station itself: one result, the station
+      if (p.type === 'station' && stationLabels.has(label)) continue;
       const at = plotCentre(p);
       if (a.name) out.push({ key: norm(a.name), label, at, plot: p });
       if (a.number === undefined) {

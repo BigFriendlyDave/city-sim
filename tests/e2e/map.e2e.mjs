@@ -104,7 +104,7 @@ try {
   await page.press('#search', 'Enter');
   await page.waitForFunction(() => document.getElementById('panel').textContent.includes('Underground'), null, { timeout: 10000 });
   const panelText = await page.textContent('#panel');
-  assert(panelText.includes(`${station} Station`) && /Lines? L/.test(panelText) && panelText.includes('Entrance'), 'station panel incomplete: ' + panelText);
+  assert(panelText.includes(station) && /Lines? L/.test(panelText) && panelText.includes('Entrance'), 'station panel incomplete: ' + panelText);
   console.log('station panel:', panelText);
 
   assert(errors.length === 0, 'console errors: ' + errors.join(' | '));

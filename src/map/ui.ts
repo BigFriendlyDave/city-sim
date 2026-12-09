@@ -2,7 +2,7 @@ import { formatAddress } from '../gen/addressing';
 import { subUnits } from '../gen/units';
 import type { City, Plot, RailNode } from '../model/types';
 import { stationInfo } from './picking';
-import type { SearchResult } from './search';
+import { stationLabel, type SearchResult } from './search';
 
 export const SUBUNIT_COLLAPSE_OVER = 6;
 
@@ -99,7 +99,7 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
       panel.hidden = false;
       const info = stationInfo(city, node);
       const h = el('h2');
-      h.textContent = `${info.name} Station`;
+      h.textContent = stationLabel(info.name);
       panel.append(h);
       const rows: [string, string][] = [
         ['Type', info.underground ? 'Underground' : 'Surface'],
