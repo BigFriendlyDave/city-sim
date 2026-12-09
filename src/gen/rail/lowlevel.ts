@@ -2,6 +2,7 @@ import { datan2, dcos, dsin } from '../../core/dmath';
 import { dist, pointAtChainage, projectToPolyline, segIntersect } from '../../core/geom';
 import type { Vec2 } from '../../core/geom';
 import type { Rng } from '../../core/rng';
+import { angleDiff, selfCrosses } from '../geomutil';
 import { cumulative, pointAt, slice } from '../roadgraph';
 import type { RoadGraph } from '../roadgraph';
 import { routeRail, START_DRY } from './cost';
@@ -295,7 +296,7 @@ export function planLowLevel(ctx: CostCtx, rng: Rng, net: Network, roads: RoadGr
           const reach = PORTAL_TRY.filter((r) => gridDist(A) >= r * k + SURFACE_MIN / 2 && reached(r * k, B));
           if (!reach.length || crossesRail(arc)) continue;
           const bear = datan2(A.y - V.y, A.x - V.x);
-          const turn = Math.abs(radDiff(bear, h0)) + Math.abs(radDiff(endH, bear));
+          const turn = Math.abs(angleDiff(bear, h0)) + Math.abs(angleDiff(endH, bear));
           const across = water.side(P) === 1 ? 0 : ACROSS_W;
           // each tunnel reach is a candidate; a longer tunnel costs a little more
           reach.forEach((r, i) => cands.push({ pi, s, sg, P, h, arc, D: r * k, score: dist(V, A) + TURN_W * turn + across + REACH_W * i }));
@@ -425,28 +426,6 @@ export function planLowLevel(ctx: CostCtx, rng: Rng, net: Network, roads: RoadGr
     }
   }
   return plans;
-}
-
-/** Signed smallest difference a - b in radians, in (-PI, PI]. */
-function radDiff(a: number, b: number): number {
-  let d = (a - b) % (2 * PI);
-  if (d > PI) d -= 2 * PI;
-  else if (d <= -PI) d += 2 * PI;
-  return d;
-}
-
-/** The polyline crosses itself (away from neighbouring segments). */
-function selfCrosses(pts: Vec2[]): boolean {
-  for (let i = 1; i < pts.length; i++) {
-    const p = pts[i - 1], q = pts[i];
-    for (let j = i + 2; j < pts.length; j++) {
-      const r = pts[j - 1], t = pts[j];
-      if (Math.max(p.x, q.x) < Math.min(r.x, t.x) || Math.max(r.x, t.x) < Math.min(p.x, q.x) ||
-        Math.max(p.y, q.y) < Math.min(r.y, t.y) || Math.max(r.y, t.y) < Math.min(p.y, q.y)) continue;
-      if (segIntersect(p, q, r, t)) return true;
-    }
-  }
-  return false;
 }
 
 /** Radius of the circle through three points (Infinity when collinear). */

@@ -94,7 +94,7 @@ export function runPipeline(seed: number, opts: RunOptions = {}): Partial<Pipeli
     },
     roads: () => {
       p.main = buildMainRoads(seed, p.t!, p.w!, p.centre!, p.g!, p.gridPolygon!);
-      p.motor = buildMotorways(seed, p.t!, p.w!, p.centre!, p.gridPolygon!, p.g!);
+      p.motor = buildMotorways(seed, p.t!, p.w!, p.gridPolygon!, p.g!);
     },
     rail: () => {
       p.rail = buildRail(seed, p.t!, p.w!, p.centre!, p.gridPolygon!, p.g!);

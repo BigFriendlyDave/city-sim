@@ -5,6 +5,7 @@ import { dist, norm, pointAtChainage, polylineLength, projectToPolyline, segInte
 import type { Vec2 } from '../core/geom';
 import { dryBoundaryPoint, rayExitSquare, waterBarrier } from './mainroads';
 import { cumulative } from './roadgraph';
+import { bearingGap, Mask, selfCrosses } from './geomutil';
 import { routeCurved } from './router';
 import { heightAt } from './terrain';
 import type { RoadGraph } from './roadgraph';
@@ -353,61 +354,6 @@ function mainChainInward(g: RoadGraph, end: number, c: Vec2): Vec2[] {
 }
 
 
-/** True when two non-adjacent segments of the polyline intersect. */
-export function selfCrosses(pts: Vec2[]): boolean {
-  for (let i = 1; i < pts.length; i++) {
-    const a = pts[i - 1], b = pts[i];
-    const minX = Math.min(a.x, b.x), maxX = Math.max(a.x, b.x), minY = Math.min(a.y, b.y), maxY = Math.max(a.y, b.y);
-    for (let j = i + 2; j < pts.length; j++) {
-      const c = pts[j - 1], d = pts[j];
-      if (Math.max(c.x, d.x) < minX || Math.min(c.x, d.x) > maxX || Math.max(c.y, d.y) < minY || Math.min(c.y, d.y) > maxY) continue;
-      const r = segIntersect(a, b, c, d);
-      if (r && dist(r.pt, b) > 1e-6 && dist(r.pt, c) > 1e-6) return true;
-    }
-  }
-  return false;
-}
-
-/** A MASK_CELL raster of cells within some distance of stamped polylines. */
-class Raster {
-  private readonly n: number;
-  private readonly cells: Uint8Array;
-  constructor(size: number) {
-    this.n = Math.ceil(size / MASK_CELL);
-    this.cells = new Uint8Array(this.n * this.n);
-  }
-
-  stamp(pts: Vec2[], r: number): void {
-    const nm = this.n, rc = Math.ceil(r / MASK_CELL), r2 = r * r;
-    for (let i = 1; i < pts.length; i++) {
-      const a = pts[i - 1], b = pts[i];
-      const n = Math.max(1, Math.ceil(dist(a, b) / (MASK_CELL / 2)));
-      for (let s = 0; s <= n; s++) {
-        const x = a.x + ((b.x - a.x) * s) / n, y = a.y + ((b.y - a.y) * s) / n;
-        const ci = Math.floor(x / MASK_CELL), cj = Math.floor(y / MASK_CELL);
-        for (let j = Math.max(0, cj - rc); j <= Math.min(nm - 1, cj + rc); j++) {
-          for (let ii = Math.max(0, ci - rc); ii <= Math.min(nm - 1, ci + rc); ii++) {
-            const dx = (ii + 0.5) * MASK_CELL - x, dy = (j + 0.5) * MASK_CELL - y;
-            if (dx * dx + dy * dy <= r2) this.cells[j * nm + ii] = 1;
-          }
-        }
-      }
-    }
-  }
-
-  at(x: number, y: number): boolean {
-    const i = Math.floor(x / MASK_CELL), j = Math.floor(y / MASK_CELL);
-    return i >= 0 && j >= 0 && i < this.n && j < this.n && this.cells[j * this.n + i] === 1;
-  }
-}
-
-/** Smallest angle (radians) between two bearings. */
-function bearingGap(a: number, b: number): number {
-  let d = Math.abs(a - b) % (2 * PI);
-  if (d > PI) d = 2 * PI - d;
-  return d;
-}
-
 /**
  * Glasgow-style urban motorways (24 m, class 'motorway'), added grade-separated:
  * - the inner motorway runs about OFFSET (x k, never under half) off one side of the centre grid, or two
@@ -430,13 +376,11 @@ function bearingGap(a: number, b: number): number {
  * removed. Each drop, and an inner gap left open, is noted in `dropped`. Returns per motorway (inner first) its
  * edge ids, and the connector main roads' edge ids, through splits (ids are invalid after compact()).
  * `hooks.failSpurConnectors` (tests only) treats every spur's real connectors as failed, forcing that removal.
- * `centre` is unused (the grid outline places everything); it keeps the stage signature uniform.
  */
 export function buildMotorways(
-  seed: number, t: Terrain, water: Water, centre: Vec2, gridPolygon: Vec2[], roads: RoadGraph,
+  seed: number, t: Terrain, water: Water, gridPolygon: Vec2[], roads: RoadGraph,
   hooks: { failSpurConnectors?: boolean } = {},
 ): { routes: number[][]; connectors: number[][]; dropped: string[] } {
-  void centre;
   const size = t.size;
   const k = Math.min(1, size / 15000);
   const rng = makeRng(deriveSeed(seed, 'motorways'));
@@ -461,9 +405,9 @@ export function buildMotorways(
   const bank = (p: Vec2): number => water.side(p);
 
   // Rasters: main roads (running along one costs extra) and motorways already planned (spurs keep off them).
-  const mainMask = new Raster(size);
+  const mainMask = new Mask(size, MASK_CELL);
   for (const e of roads.edges) if (!roads.isRemoved(e.id) && e.cls === 'main') mainMask.stamp(e.pts, ROAD_NEAR);
-  const motorMask = new Raster(size);
+  const motorMask = new Mask(size, MASK_CELL);
 
   /**
    * A curved route along a guide polyline (first point to last): costed by length, grade, water, river
@@ -514,7 +458,7 @@ export function buildMotorways(
     });
     if (!pts) return null;
     const out = simplify(pts, SIMPLIFY_TOL);
-    return selfCrosses(out) ? null : out;
+    return selfCrosses(out, true) ? null : out;
   };
 
   /** Boundary point for a route leaving `from` along dir: slid along that boundary until dry, clear of road nodes and on bank `want` (0 = any). */

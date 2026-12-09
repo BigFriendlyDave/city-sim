@@ -27,7 +27,7 @@ function build(seed: number, size: number): Built {
   const g = new RoadGraph(size);
   buildCentreGrid(seed, t, centre, gridAngle, g, w.isWater);
   buildMainRoads(seed, t, w, centre, g, gridPolygon);
-  buildMotorways(seed, t, w, centre, gridPolygon, g);
+  buildMotorways(seed, t, w, gridPolygon, g);
   const rail = buildRail(seed, t, w, centre, gridPolygon, g);
   return { size, w, g, gridPolygon, rail };
 }

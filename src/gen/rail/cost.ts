@@ -1,6 +1,7 @@
 import { dist, norm } from '../../core/geom';
 import type { Vec2 } from '../../core/geom';
 import { heightAt } from '../terrain';
+import type { Mask } from '../geomutil';
 import { routeCurved } from '../router';
 import type { Water } from '../water';
 import type { Terrain } from '../../model/types';
@@ -23,44 +24,10 @@ const VALLEY_BAND = 400;
 const VALLEY_SCALE = 300;
 /** Weighted A*: the straight-line heuristic is scaled by this (faster, slightly sub-optimal). */
 const HEURISTIC_W = 1.6;
-/** Routing cost samples a segment every SAMPLE metres; masks are rasters of MASK_CELL metres. */
+/** Routing cost samples a segment every SAMPLE metres (masks are geomutil Mask rasters, MASK_CELL there). */
 const SAMPLE = 15;
-const MASK_CELL = 10;
 /** Bisection steps locating a portal on a routing segment. */
 const PORTAL_BISECT = 10;
-
-/** A MASK_CELL raster over the map: cells within some distance of stamped polylines. */
-export class Mask {
-  private readonly n: number;
-  private readonly cells: Uint8Array;
-  constructor(size: number) {
-    this.n = Math.ceil(size / MASK_CELL);
-    this.cells = new Uint8Array(this.n * this.n);
-  }
-
-  stamp(pts: Vec2[], r: number): void {
-    const nm = this.n, rc = Math.ceil(r / MASK_CELL), r2 = r * r;
-    for (let i = 1; i < pts.length; i++) {
-      const a = pts[i - 1], b = pts[i];
-      const n = Math.max(1, Math.ceil(dist(a, b) / (MASK_CELL / 2)));
-      for (let s = 0; s <= n; s++) {
-        const x = a.x + ((b.x - a.x) * s) / n, y = a.y + ((b.y - a.y) * s) / n;
-        const ci = Math.floor(x / MASK_CELL), cj = Math.floor(y / MASK_CELL);
-        for (let j = Math.max(0, cj - rc); j <= Math.min(nm - 1, cj + rc); j++) {
-          for (let ii = Math.max(0, ci - rc); ii <= Math.min(nm - 1, ci + rc); ii++) {
-            const dx = (ii + 0.5) * MASK_CELL - x, dy = (j + 0.5) * MASK_CELL - y;
-            if (dx * dx + dy * dy <= r2) this.cells[j * nm + ii] = 1;
-          }
-        }
-      }
-    }
-  }
-
-  at(x: number, y: number): boolean {
-    const i = Math.floor(x / MASK_CELL), j = Math.floor(y / MASK_CELL);
-    return i >= 0 && j >= 0 && i < this.n && j < this.n && this.cells[j * this.n + i] === 1;
-  }
-}
 
 /** The centre grid's rectangle: its frame, clearance tests and distances round it. */
 export class GridFrame {

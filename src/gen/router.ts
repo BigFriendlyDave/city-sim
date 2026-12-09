@@ -1,5 +1,6 @@
 import { datan2, dcos, dsin } from '../core/dmath';
 import type { Vec2 } from '../core/geom';
+import { angleDiff } from './geomutil';
 
 /** Default lattice step, metres. */
 const DEFAULT_STEP = 100;
@@ -58,14 +59,6 @@ export interface RouteOpts {
  * `maxExpand` for such a route.
  */
 const len = (a: Vec2, b: Vec2): number => Math.sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y));
-
-/** Signed smallest difference a - b, in (-PI, PI]. */
-function angleDiff(a: number, b: number): number {
-  let d = (a - b) % TWO_PI;
-  if (d > PI) d -= TWO_PI;
-  else if (d <= -PI) d += TWO_PI;
-  return d;
-}
 
 /** Smallest capacity (a power of two) of the state table. */
 const TABLE_MIN_CAPACITY = 1 << 12;

@@ -115,7 +115,7 @@ function motorStage(seed: number, size: number, hooks: { failSpurConnectors?: bo
   buildMainRoads(seed, t, w, pc.centre, g, pc.gridPolygon);
   const removed = (): number => g.edges.filter((e) => g.isRemoved(e.id)).length;
   const r0 = removed(), n0 = g.edges.length;
-  const m = buildMotorways(seed, t, w, pc.centre, pc.gridPolygon, g, hooks);
+  const m = buildMotorways(seed, t, w, pc.gridPolygon, g, hooks);
   return { g, m, size, n0, newlyRemoved: removed() - r0 };
 }
 
@@ -392,7 +392,7 @@ describe('motorways, full size seeds 1-6', () => {
     buildCentreGrid(1, t, pc.centre, pc.gridAngle, g, w.isWater);
     buildMainRoads(1, t, w, pc.centre, g, pc.gridPolygon);
     const t0 = performance.now();
-    buildMotorways(1, t, w, pc.centre, pc.gridPolygon, g);
+    buildMotorways(1, t, w, pc.gridPolygon, g);
     const ms = performance.now() - t0;
     console.log(`buildMotorways ${ms.toFixed(0)} ms`);
     expect(ms).toBeLessThan(500);
