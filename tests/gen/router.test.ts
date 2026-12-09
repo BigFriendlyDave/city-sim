@@ -1,0 +1,131 @@
+import { describe, it, expect } from 'vitest';
+import { routeCurved, minRadius, resample } from '../../src/gen/router';
+import type { RouteOpts } from '../../src/gen/router';
+import { dcos, dsin } from '../../src/core/dmath';
+import { dist, polylineLength } from '../../src/core/geom';
+import type { Vec2 } from '../../src/core/geom';
+
+const free = (a: Vec2, b: Vec2): number => dist(a, b);
+
+/** Cost that samples the segment every 10 m and applies `f` to each sample (Infinity = forbidden). */
+function sampled(f: (p: Vec2) => number) {
+  return (a: Vec2, b: Vec2): number => {
+    const d = dist(a, b);
+    const n = Math.max(1, Math.ceil(d / 10));
+    let k = 0;
+    for (let i = 0; i <= n; i++) {
+      const t = i / n;
+      const m = f({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+      if (m === Infinity) return Infinity;
+      k += m;
+    }
+    return d * (k / (n + 1));
+  };
+}
+
+const must = (r: Vec2[] | null): Vec2[] => {
+  expect(r).not.toBeNull();
+  return r as Vec2[];
+};
+
+describe('routeCurved', () => {
+  it('straight when free', () => {
+    const p = must(routeCurved({ x: 0, y: 0 }, { x: 5000, y: 0 }, { minRadius: 400, cost: free }));
+    expect(polylineLength(p)).toBeLessThanOrEqual(5010);
+    expect(minRadius(p)).toBeGreaterThanOrEqual(400 * 0.95);
+    expect(dist(p[0], { x: 0, y: 0 })).toBeLessThan(1);
+    expect(dist(p[p.length - 1], { x: 5000, y: 0 })).toBeLessThan(1);
+  });
+
+  it('respects minRadius on a forced U-turn', () => {
+    const start = { x: 0, y: 0 };
+    const goal = { x: 0, y: 1200 };
+    const p = must(routeCurved(start, goal, { minRadius: 400, startHeading: 0, endHeading: Math.PI, cost: free }));
+    expect(minRadius(p)).toBeGreaterThanOrEqual(380);
+    expect(dist(p[0], start)).toBeLessThan(1);
+    expect(dist(p[p.length - 1], goal)).toBeLessThan(1);
+    // leaves eastwards, arrives westwards
+    expect(p[2].x).toBeGreaterThan(p[0].x);
+    expect(p[p.length - 3].x).toBeGreaterThan(p[p.length - 1].x);
+  });
+
+  it('avoids forbidden cells', () => {
+    const cost = sampled((q) => (Math.abs(q.x - 2000) < 30 && (q.y < 1500 || q.y > 1700) ? Infinity : 1));
+    const p = must(routeCurved({ x: 0, y: 1600 }, { x: 4000, y: 1600 }, { minRadius: 400, cost }));
+    expect(minRadius(p)).toBeGreaterThanOrEqual(380);
+    for (const q of p) expect(Math.abs(q.x - 2000) < 30 && (q.y < 1500 || q.y > 1700)).toBe(false);
+    expect(p.some((q) => Math.abs(q.x - 2000) < 50)).toBe(true);
+  });
+
+  it('prefers cheaper ground', () => {
+    const inBand = (q: Vec2): boolean => q.x >= 2000 && q.x <= 3000 && q.y > -1500 && q.y < 1500;
+    const cost = sampled((q) => (inBand(q) ? 3 : 1));
+    const p = must(routeCurved({ x: 0, y: 0 }, { x: 5000, y: 0 }, { minRadius: 400, cost }));
+    const r = resample(p, 10);
+    let inside = 0;
+    for (let i = 1; i < r.length; i++) if (inBand(r[i])) inside += dist(r[i - 1], r[i]);
+    expect(inside).toBeLessThan(0.3 * 1000);
+  });
+
+  it('returns null when walled off', () => {
+    const cost = sampled((q) => (Math.abs(q.x - 2000) < 30 ? Infinity : 1));
+    expect(routeCurved({ x: 0, y: 0 }, { x: 4000, y: 0 }, { minRadius: 400, cost, maxExpand: 20_000 })).toBeNull();
+  });
+
+  it('returns null when maxExpand is hit', () => {
+    expect(routeCurved({ x: 0, y: 0 }, { x: 5000, y: 3000 }, { minRadius: 400, cost: free, maxExpand: 5 })).toBeNull();
+  });
+
+  it('deterministic', () => {
+    const cost = sampled((q) => 1 + 0.5 * (dsin(q.x / 700) * dcos(q.y / 500) + 1));
+    const o: RouteOpts = { minRadius: 400, cost };
+    const a = routeCurved({ x: 0, y: 0 }, { x: 4000, y: 2500 }, o);
+    const b = routeCurved({ x: 0, y: 0 }, { x: 4000, y: 2500 }, o);
+    expect(a).not.toBeNull();
+    expect(a).toEqual(b);
+  });
+
+  it('fast enough', () => {
+    const t0 = performance.now();
+    const p = must(routeCurved({ x: 0, y: 0 }, { x: 15000, y: 2000 }, { minRadius: 400, step: 100, headings: 32, cost: free }));
+    expect(performance.now() - t0).toBeLessThan(250);
+    expect(minRadius(p)).toBeGreaterThanOrEqual(380);
+  });
+
+  it('tight radius turns through a wall gap', () => {
+    const cost = sampled((q) => (Math.abs(q.x - 1000) < 30 && Math.abs(q.y - 1000) > 150 ? Infinity : 1));
+    const p = must(routeCurved({ x: 0, y: 0 }, { x: 2000, y: 2000 }, { minRadius: 150, cost }));
+    expect(minRadius(p)).toBeGreaterThanOrEqual(150 * 0.95);
+  });
+
+  it('calls cost a bounded number of times', () => {
+    let calls = 0;
+    routeCurved({ x: 0, y: 0 }, { x: 15000, y: 0 }, { minRadius: 400, cost: (a, b) => { calls++; return dist(a, b); } });
+    expect(calls).toBeLessThan(5000);
+  });
+});
+
+describe('minRadius', () => {
+  it('measures a circular arc', () => {
+    const pts: Vec2[] = [];
+    for (let i = 0; i <= 90; i++) pts.push({ x: 500 * dsin((i * Math.PI) / 180), y: 500 * dcos((i * Math.PI) / 180) });
+    expect(Math.abs(minRadius(pts) - 500)).toBeLessThan(5);
+  });
+  it('flags a right angle', () => {
+    expect(minRadius([{ x: 0, y: 0 }, { x: 500, y: 0 }, { x: 500, y: 500 }])).toBeLessThan(60);
+  });
+  it('is infinite on a straight line', () => {
+    expect(minRadius([{ x: 0, y: 0 }, { x: 500, y: 0 }])).toBe(Infinity);
+    expect(minRadius([{ x: 0, y: 0 }, { x: 500, y: 0 }, { x: 900, y: 0 }])).toBe(Infinity);
+  });
+});
+
+describe('resample', () => {
+  it('keeps both ends and spaces points', () => {
+    const r = resample([{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 105 }], 25);
+    expect(r[0]).toEqual({ x: 0, y: 0 });
+    expect(r[r.length - 1]).toEqual({ x: 100, y: 105 });
+    expect(dist(r[1], r[0])).toBeCloseTo(25, 6);
+    expect(r.length).toBe(10);
+  });
+});
