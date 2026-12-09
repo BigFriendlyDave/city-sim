@@ -67,6 +67,73 @@ function angleDiff(a: number, b: number): number {
   return d;
 }
 
+/** Smallest capacity (a power of two) of the state table. */
+const TABLE_MIN_CAPACITY = 1 << 12;
+
+/**
+ * Open-addressed hash table from integer-valued state keys (exact in a double) to the best g found and
+ * a closed flag; replaces a Map plus a Set in the search's inner loop. Lookups only, never iterated,
+ * so its layout cannot affect the route.
+ */
+class StateTable {
+  keys: Float64Array;
+  vals: Float64Array;
+  closed: Uint8Array;
+  used: Uint8Array;
+  private mask: number;
+  private count = 0;
+  constructor(capacity = TABLE_MIN_CAPACITY) {
+    this.keys = new Float64Array(capacity);
+    this.vals = new Float64Array(capacity);
+    this.closed = new Uint8Array(capacity);
+    this.used = new Uint8Array(capacity);
+    this.mask = capacity - 1;
+  }
+  private slotOf(key: number): number {
+    const lo = key % 4294967296 | 0;
+    const hi = Math.floor(key / 4294967296) | 0;
+    let x = Math.imul(lo ^ Math.imul(hi, 0x85ebca6b), 0x9e3779b1);
+    x ^= x >>> 15;
+    return x & this.mask;
+  }
+  /** Slot holding `key`, or -1. */
+  find(key: number): number {
+    for (let i = this.slotOf(key); ; i = (i + 1) & this.mask) {
+      if (this.used[i] === 0) return -1;
+      if (this.keys[i] === key) return i;
+    }
+  }
+  /** Slot for `key`, inserted (open, best = Infinity) if absent. */
+  private slot(key: number): number {
+    if ((this.count + 1) * 2 > this.mask + 1) this.grow();
+    let i = this.slotOf(key);
+    for (; this.used[i] === 1; i = (i + 1) & this.mask) if (this.keys[i] === key) return i;
+    this.used[i] = 1;
+    this.keys[i] = key;
+    this.vals[i] = Infinity;
+    this.count++;
+    return i;
+  }
+  setBest(key: number, g: number): void { this.vals[this.slot(key)] = g; }
+  isClosed(key: number): boolean { const i = this.find(key); return i >= 0 && this.closed[i] === 1; }
+  close(key: number): void { this.closed[this.slot(key)] = 1; }
+  private grow(): void {
+    const { keys, vals, closed, used } = this;
+    const cap = (this.mask + 1) * 2;
+    this.keys = new Float64Array(cap);
+    this.vals = new Float64Array(cap);
+    this.closed = new Uint8Array(cap);
+    this.used = new Uint8Array(cap);
+    this.mask = cap - 1;
+    for (let j = 0; j < used.length; j++) {
+      if (used[j] === 0) continue;
+      let i = this.slotOf(keys[j]);
+      while (this.used[i] === 1) i = (i + 1) & this.mask;
+      this.used[i] = 1; this.keys[i] = keys[j]; this.vals[i] = vals[j]; this.closed[i] = closed[j];
+    }
+  }
+}
+
 /** Resample at spacing d, keeping both ends. */
 export function resample(pts: Vec2[], d: number): Vec2[] {
   if (pts.length < 2 || !(d > 0)) return pts.map((p) => ({ x: p.x, y: p.y }));
@@ -238,8 +305,8 @@ export function routeCurved(start: Vec2, goal: Vec2, opts: RouteOpts): Vec2[] | 
   const pgoal: boolean[] = [];
   const keyOf = (x: number, y: number, h: number): number =>
     (Math.floor(x / cell) * 1048576 + Math.floor(y / cell)) * 1024 + h;
-  const best = new Map<number, number>();
-  const closed = new Set<number>();
+  // best g per state key, and whether the state is closed (every closed key has a best entry)
+  const table = new StateTable();
 
   // binary heap ordered by (f, insertion index)
   const hf: number[] = [];
@@ -248,9 +315,9 @@ export function routeCurved(start: Vec2, goal: Vec2, opts: RouteOpts): Vec2[] | 
   let seq = 0;
   const less = (i: number, j: number): boolean => hf[i] < hf[j] || (hf[i] === hf[j] && hs[i] < hs[j]);
   const swap = (i: number, j: number): void => {
-    [hf[i], hf[j]] = [hf[j], hf[i]];
-    [hs[i], hs[j]] = [hs[j], hs[i]];
-    [hid[i], hid[j]] = [hid[j], hid[i]];
+    const f = hf[i]; hf[i] = hf[j]; hf[j] = f;
+    const q = hs[i]; hs[i] = hs[j]; hs[j] = q;
+    const d = hid[i]; hid[i] = hid[j]; hid[j] = d;
   };
   const push = (f: number, id: number): void => {
     hf.push(f);
@@ -296,7 +363,7 @@ export function routeCurved(start: Vec2, goal: Vec2, opts: RouteOpts): Vec2[] | 
   };
   const seed = (h: number): void => {
     const id = addState(S.x, S.y, h, 0, -1);
-    best.set(keyOf(S.x, S.y, h), 0);
+    table.setBest(keyOf(S.x, S.y, h), 0);
     push(estimate(S) + extra, id);
   };
   if (hasStart) seed(0);
@@ -320,8 +387,8 @@ export function routeCurved(start: Vec2, goal: Vec2, opts: RouteOpts): Vec2[] | 
     const h = ph[id];
     const g = pg[id];
     const key = keyOf(x, y, h);
-    if (closed.has(key)) continue;
-    closed.add(key);
+    if (table.isClosed(key)) continue;
+    table.close(key);
     if (++expanded > maxExpand) return null;
     const free = pparent[id] < 0 && !hasStart; // no incoming direction to respect
     const hAng = base + h * bin;
@@ -377,15 +444,16 @@ export function routeCurved(start: Vec2, goal: Vec2, opts: RouteOpts): Vec2[] | 
       const qx = x + L * ux[h2];
       const qy = y + L * uy[h2];
       const k2 = keyOf(qx, qy, h2);
-      if (closed.has(k2)) continue;
+      const slot = table.find(k2);
+      if (slot >= 0 && table.closed[slot] === 1) continue;
       const pen = TURN_COST_PER_BIN * L * Math.abs(dh);
-      const known = best.get(k2);
+      const known = slot >= 0 ? table.vals[slot] : undefined;
       if (known !== undefined && known <= g + L + pen) continue; // cost >= distance: cannot improve
       const c = cost({ x, y }, { x: qx, y: qy });
       if (!(c < Infinity)) continue;
       const g2 = g + c + pen;
       if (known !== undefined && known <= g2) continue;
-      best.set(k2, g2);
+      table.setBest(k2, g2);
       push(g2 + estimate({ x: qx, y: qy }), addState(qx, qy, h2, g2, id));
     }
   }

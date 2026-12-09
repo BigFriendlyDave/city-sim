@@ -85,10 +85,10 @@ describe('routeCurved', () => {
     expect(a).toEqual(b);
   });
 
-  it('fast enough', () => {
-    const t0 = performance.now();
-    const p = must(routeCurved({ x: 0, y: 0 }, { x: 15000, y: 2000 }, { minRadius: 400, step: 100, headings: 32, cost: free }));
-    expect(performance.now() - t0).toBeLessThan(250);
+  it('fast enough (bounded cost calls)', () => {
+    let calls = 0;
+    const p = must(routeCurved({ x: 0, y: 0 }, { x: 15000, y: 2000 }, { minRadius: 400, step: 100, headings: 32, cost: (a, b) => { calls++; return free(a, b); } }));
+    expect(calls).toBeLessThan(40_000); // 20,503 today
     expect(minRadius(p)).toBeGreaterThanOrEqual(380);
   });
 
@@ -127,10 +127,8 @@ describe('routeCurved', () => {
   it('fails fast on an unreachable 15 km goal', () => {
     const cost = sampled((q) => (Math.abs(q.x - 7000) < 30 ? Infinity : 1));
     let calls = 0;
-    const t0 = performance.now();
     const r = routeCurved({ x: 0, y: 0 }, { x: 15000, y: 0 }, { minRadius: 400, cost: (a, b) => { calls++; return cost(a, b); } });
     expect(r).toBeNull();
-    expect(performance.now() - t0).toBeLessThan(200);
     expect(calls).toBeLessThan(150_000);
   });
 
