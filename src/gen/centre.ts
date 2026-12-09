@@ -5,23 +5,18 @@ import { slopeAt } from './terrain';
 import type { Water } from './water';
 import type { Terrain } from '../model/types';
 import type { RoadGraph } from './roadgraph';
+import { GRID_DU, GRID_DV, gridDims } from './courses';
 
 const DEG = 3.141592653589793 / 180;
 /** Grid street spacing along the grid axis and across it (metres). */
-const DU = 110;
-const DV = 140;
+const DU = GRID_DU;
+const DV = GRID_DV;
 const MAX_GRID_SLOPE = 0.12;
 /** If the 12% rule drops fewer than MIN_DROP of the sides, sides over 6% go too, up to TARGET_DROP. */
 const SOFT_GRID_SLOPE = 0.06;
 const MIN_DROP = 0.03;
 const TARGET_DROP = 0.05;
 const GRID_WIDTH = 9;
-
-/** Grid cell counts: 14 x 11 at full size (1540 m x 1540 m), scaled down for small cities. */
-function gridDims(size: number): { nu: number; nv: number } {
-  const k = Math.min(1, size / 15000);
-  return { nu: Math.max(4, Math.round(14 * k)), nv: Math.max(3, Math.round(11 * k)) };
-}
 
 /** River centreline y at x (linear interpolation; clamped to the map). */
 export function riverYAt(water: Water, x: number): number {
