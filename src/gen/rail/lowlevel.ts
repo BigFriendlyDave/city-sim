@@ -2,12 +2,12 @@ import { datan2, dcos, dsin } from '../../core/dmath';
 import { dist, pointAtChainage, projectToPolyline, segIntersect } from '../../core/geom';
 import type { Vec2 } from '../../core/geom';
 import type { Rng } from '../../core/rng';
-import { cumulative, pointAt } from '../roadgraph';
+import { cumulative, pointAt, slice } from '../roadgraph';
 import type { RoadGraph } from '../roadgraph';
 import { routeRail, START_DRY } from './cost';
 import type { CostCtx } from './cost';
 import type { Network } from './network';
-import { JUNCTION_GAP, JUNCTION_MIN, RAIL_CLEAR, THROAT_LEN, THROAT_RADIUS, TURNOUT_LEN } from './network';
+import { JUNCTION_GAP, JUNCTION_MIN, MAIN_RADIUS, RAIL_CLEAR, THROAT_LEN, THROAT_RADIUS, TURNOUT_LEN } from './network';
 import { wetRuns } from './stations';
 
 const PI = 3.141592653589793;
@@ -16,8 +16,20 @@ const PI = 3.141592653589793;
 /** Low-level lines (x k, rounded; at least 1 at size >= LOWLEVEL_FULL_FROM, possibly 0 below). */
 export const LOWLEVEL: [number, number] = [1, 2];
 const LOWLEVEL_FULL_FROM = 6000;
-/** Minimum curve radius of a low-level line, in tunnel and on its turnouts (m). */
+/**
+ * Minimum curve radius of a low-level line in tunnel, within TUNNEL_EASE (m, x k) of a portal, on its turnouts
+ * (TURNOUT_LEN x k from its junctions) and within THROAT_LEN x k of a terminus (m). Its other surface track is
+ * mainline: MAIN_RADIUS.
+ */
 export const TUNNEL_RADIUS = THROAT_RADIUS;
+export const TUNNEL_EASE = 600;
+/** Where the surface track is re-routed at MAIN_RADIUS from: these fractions of TUNNEL_EASE past the portal. */
+const EASE_TRY = [1, 0.5, 0];
+/** Routed radii are checked by the circle through points RADIUS_PROBE (m) apart, with this slack. */
+const RADIUS_PROBE = 50;
+const RADIUS_SLACK = 0.95;
+/** No tunnel crosses under track, or another tunnel, within this distance (m) inside a portal. */
+export const PORTAL_CROSS_CLEAR = 150;
 /** Portals stand this far outside the grid (m, x k). */
 export const PORTAL_DIST: [number, number] = [400, 1500];
 /** The tunnel zone's reach outside the grid, tried in turn (m, x k): each lies inside PORTAL_DIST. */
@@ -33,7 +45,7 @@ const SURFACE_MIN = 150;
 const JUNCTION_REACH = 2500;
 /** Junction candidates every JUNCTION_STEP metres (x k) along a piece; at most HALF_TRIES routed per half of the first line, */
 const JUNCTION_STEP = 200;
-const HALF_TRIES = 5;
+const HALF_TRIES = 8;
 /** ...and LATER_TRIES for a second line (one line is enough). */
 const LATER_TRIES = 2;
 /** Reachability flood cell (m). */
@@ -203,16 +215,51 @@ export function planLowLevel(ctx: CostCtx, rng: Rng, net: Network, roads: RoadGr
     return i >= 0 && j >= 0 && i < fn && j < fn && flood(D)[j * fn + i] === 1;
   };
 
+  /**
+   * The surface track of a half (pts from V, portal at chainage `portal`, junction at the end) curves at
+   * MAIN_RADIUS or wider beyond TUNNEL_EASE x k of the portal, outside its turnout and a terminus throat.
+   */
+  const surfaceRadiusOk = (pts: Vec2[], cum: number[], portal: number): boolean => {
+    const L = cum[cum.length - 1];
+    for (let s = portal + TUNNEL_EASE * k + RADIUS_PROBE; s <= L - TURNOUT_LEN * k - RADIUS_PROBE; s += RADIUS_PROBE / 2) {
+      const b = pointAt(pts, cum, s);
+      if (net.termini.some((t) => dist(t, b) <= THROAT_LEN * k)) continue;
+      if (circumradius(pointAt(pts, cum, s - RADIUS_PROBE), b, pointAt(pts, cum, s + RADIUS_PROBE)) < MAIN_RADIUS * RADIUS_SLACK) return false;
+    }
+    return true;
+  };
+  /** Tunnels of lines laid so far, and their stretches within PORTAL_CROSS_CLEAR of a portal. */
+  const tunnels: Vec2[][] = [];
+  const portalStretches: Vec2[][] = [];
+  const crossesAny = (pts: Vec2[], others: Vec2[][]): boolean => others.some((o) => firstCrossing(pts, o) !== null);
+
+  /** The half, if its surface track (from the portal) stays out of the zone and crosses no track, and no tunnel crossing lies near a portal. */
+  const finish = (end: LineEnd, D: number, pts: Vec2[], cum: number[], portal: number): Half | null => {
+    const L = cum[cum.length - 1];
+    for (let s = portal + 10; s <= L; s += 10) if (gridDist(pointAt(pts, cum, s)) < D - 10) return null;
+    const surf = pts.slice(pts.findIndex((_, i) => cum[i] >= portal));
+    if (crossesRail(surf) || selfCrosses(surf)) return null;
+    // no tunnel crossing near a portal (shallow there): this one's by its portal under any track (its own
+    // surface track included) or earlier tunnel, nor this tunnel under an earlier line's portal stretch
+    const tunnel = slice(pts, cum, 0, portal, pts[0], pointAt(pts, cum, portal));
+    const s0 = Math.max(0, portal - PORTAL_CROSS_CLEAR);
+    const stretch = slice(pts, cum, s0, portal, pointAt(pts, cum, s0), pointAt(pts, cum, portal));
+    const ownSurf = surf.filter((p) => dist(p, stretch[stretch.length - 1]) > 1);
+    if (crossesRail(stretch) || crossesAny(stretch, tunnels) || crossesAny(tunnel, portalStretches)) return null;
+    if (firstCrossing(stretch.slice(0, -1), ownSurf) !== null) return null;
+    return { pts, portal, end };
+  };
+
   /** The half leaving V on heading h0 (into tunnel) to a junction, not on the piece of `not`; null if none routes. */
   const routeHalf = (V: Vec2, h0: number, not: LineEnd | null, maxTries: number): Half | null => {
     interface Cand { pi: number; s: number; sg: number; P: Vec2; h: number; arc: Vec2[]; D: number; score: number }
     const cands: Cand[] = [];
     net.pieces.forEach((pc, pi) => {
+      if (not && not.piece === pi) return;
       const { L } = pieceAt[pi];
       // a branch's own start is a junction; a trunk's is its terminus
       const s0 = pc.parent < 0 ? (JUNCTION_MIN * k) / 2 : JUNCTION_GAP * k;
       for (let s = s0; s < L - THROAT_LEN * k; s += JUNCTION_STEP * k) {
-        if (not && not.piece === pi) break;
         const { pt: P, dir } = pointAtChainage(pc.pts, s);
         const gd = gridDist(P);
         if (gd < PORTAL_TRY[0] * k + SURFACE_MIN || gd > dMax || !junctionFree(pi, s)) continue;
@@ -247,32 +294,54 @@ export function planLowLevel(ctx: CostCtx, rng: Rng, net: Network, roads: RoadGr
       const { arc, D } = c;
       const A = arc[arc.length - 1];
       const inside = (p: Vec2): boolean => gridDist(p) < D && inMap(p);
-      const mid = routeRail(ctx, V, A, {
-        radius: TUNNEL_RADIUS, startHeading: h0, endHeading: c.h + c.sg * (PI / 4), gridFree: 0, railFree: 0, dryGoal: true,
-        maxExpand: HALF_EXPAND, tunnel: { inside, portalOk },
-      });
-      if (!mid) continue;
-      const pts = mid.concat(arc.slice(0, -1).reverse());
-      const cum = cumulative(pts);
-      const exit = exitAt(pts, cum, D);
-      if (exit < 0) continue;
-      const L = cum[cum.length - 1];
-      // the smoothed path leaves the zone a little off the routed chords: the portal is the first acceptable
-      // point from there (the tunnel runs on under it)
-      let portal = -1;
-      for (let s = exit; s <= Math.min(L, exit + PORTAL_SLIDE) && portal < 0; s += 5) {
-        const q = pointAt(pts, cum, s);
-        if (gridDist(q) <= PORTAL_DIST[1] * k && portalOk(q)) portal = s;
+      // at the tunnel radius first; if the surface stretch then can't be made mainline, the whole half at MAIN_RADIUS
+      let tight = false;
+      for (const radius of [TUNNEL_RADIUS, MAIN_RADIUS]) {
+        if (radius === MAIN_RADIUS && !tight) break;
+        const mid = routeRail(ctx, V, A, {
+          radius, startHeading: h0, endHeading: c.h + c.sg * (PI / 4), gridFree: 0, railFree: 0, dryGoal: true,
+          maxExpand: HALF_EXPAND, tunnel: { inside, portalOk },
+        });
+        if (!mid) continue;
+        const pts = mid.concat(arc.slice(0, -1).reverse());
+        const cum = cumulative(pts);
+        const exit = exitAt(pts, cum, D);
+        if (exit < 0) continue;
+        const L = cum[cum.length - 1];
+        // the smoothed path leaves the zone a little off the routed chords: the portal is the first acceptable
+        // point from there (the tunnel runs on under it)
+        let portal = -1;
+        for (let s = exit; s <= Math.min(L, exit + PORTAL_SLIDE) && portal < 0; s += 5) {
+          const q = pointAt(pts, cum, s);
+          if (gridDist(q) <= PORTAL_DIST[1] * k && portalOk(q)) portal = s;
+        }
+        if (portal < 0) continue;
+        // the smoothed path: portal acceptable, never back into the zone, enough surface track
+        if (L - portal < SURFACE_MIN + (THROAT_RADIUS * PI) / 4) continue;
+        // beyond the portal's easement the surface track is mainline: where it curves tighter, route it again at
+        // MAIN_RADIUS from the end of the easement, or from nearer the portal
+        if (surfaceRadiusOk(pts, cum, portal)) {
+          const half = finish({ piece: c.pi, s: c.s }, D, pts, cum, portal);
+          if (half) return half;
+          continue;
+        }
+        tight = true;
+        for (const f of EASE_TRY) {
+          const sQ = portal + f * TUNNEL_EASE * k;
+          if (sQ >= L - TURNOUT_LEN * k) continue;
+          const { pt: Q, dir } = pointAtChainage(pts, sQ);
+          const rest = routeRail(ctx, Q, A, {
+            radius: MAIN_RADIUS, startHeading: datan2(dir.y, dir.x), endHeading: c.h + c.sg * (PI / 4), gridFree: 0, railFree: 0,
+            dryGoal: true, maxExpand: HALF_EXPAND,
+          });
+          if (!rest) continue;
+          const pts2 = pts.filter((_, i) => cum[i] < sQ).concat(rest, arc.slice(0, -1).reverse());
+          const cum2 = cumulative(pts2);
+          if (!surfaceRadiusOk(pts2, cum2, portal)) continue;
+          const half = finish({ piece: c.pi, s: c.s }, D, pts2, cum2, portal);
+          if (half) return half;
+        }
       }
-      if (portal < 0) continue;
-      // the smoothed path: portal acceptable, never back into the zone, enough surface track
-      if (L - portal < SURFACE_MIN + (THROAT_RADIUS * PI) / 4) continue;
-      let back = false;
-      for (let s = portal + 10; s <= L && !back; s += 10) back = gridDist(pointAt(pts, cum, s)) < D - 10;
-      if (back) continue;
-      const surf = pts.slice(pts.findIndex((_, i) => cum[i] >= portal));
-      if (crossesRail(surf)) continue;
-      return { pts, portal, end: { piece: c.pi, s: c.s } };
     }
     return null;
   };
@@ -286,7 +355,7 @@ export function planLowLevel(ctx: CostCtx, rng: Rng, net: Network, roads: RoadGr
     const inset = Math.max(STATION_INSET_MIN, STATION_INSET * k);
     const lv = { x: Math.max(-grid.hu + inset, Math.min(grid.hu - inset, T.x)), y: Math.max(-grid.hv + inset, Math.min(grid.hv - inset, T.y)) };
     const V = { x: grid.c.x + grid.u.x * lv.x + grid.v.x * lv.y, y: grid.c.y + grid.u.y * lv.x + grid.v.y * lv.y };
-    if (isWater(V.x, V.y)) continue;
+    if (isWater(V.x, V.y) || water.side(V) !== 1) continue;
     const hu = datan2(grid.u.y, grid.u.x);
     const maxTries = plans.length ? LATER_TRIES : HALF_TRIES;
     const east = routeHalf(V, hu, null, maxTries);
@@ -299,8 +368,11 @@ export function planLowLevel(ctx: CostCtx, rng: Rng, net: Network, roads: RoadGr
     const pts = wPts.concat(east.pts.slice(1));
     const portals: [number, number] = [sV - west.portal, sV + east.portal];
     const cum = cumulative(pts);
-    const okStation = (s: number): boolean =>
-      s > portals[0] + UG_PORTAL_CLEAR && s < portals[1] - UG_PORTAL_CLEAR && gridDist(pointAt(pts, cum, s)) <= UG_REACH;
+    const okStation = (s: number): boolean => {
+      const q = pointAt(pts, cum, s);
+      return s > portals[0] + UG_PORTAL_CLEAR && s < portals[1] - UG_PORTAL_CLEAR && gridDist(q) <= UG_REACH &&
+        !isWater(q.x, q.y) && water.side(q) === 1;
+    };
     const stations = [sV];
     for (let j = 1; stations.length < UG_STATIONS[1]; j++) {
       const before = stations.length;
@@ -316,6 +388,12 @@ export function planLowLevel(ctx: CostCtx, rng: Rng, net: Network, roads: RoadGr
       const surf = h.pts.slice(h.pts.findIndex((_, i) => hc[i] >= h.portal));
       railMask.stamp(surf, RAIL_CLEAR);
       laid.push({ pts: surf, box: boxOf(surf) });
+      // later track keeps off the tunnel by its portal too
+      const tun = h.pts.filter((_, i) => hc[i] <= h.portal);
+      const stretch = h.pts.filter((_, i) => hc[i] <= h.portal && hc[i] >= h.portal - PORTAL_CROSS_CLEAR);
+      railMask.stamp(stretch, RAIL_CLEAR);
+      tunnels.push(tun);
+      portalStretches.push(stretch);
     }
     plans.push({ pts, portals, stations, ends: [west.end, east.end] });
   }
@@ -328,6 +406,26 @@ function radDiff(a: number, b: number): number {
   if (d > PI) d -= 2 * PI;
   else if (d <= -PI) d += 2 * PI;
   return d;
+}
+
+/** The polyline crosses itself (away from neighbouring segments). */
+function selfCrosses(pts: Vec2[]): boolean {
+  for (let i = 1; i < pts.length; i++) {
+    const p = pts[i - 1], q = pts[i];
+    for (let j = i + 2; j < pts.length; j++) {
+      const r = pts[j - 1], t = pts[j];
+      if (Math.max(p.x, q.x) < Math.min(r.x, t.x) || Math.max(r.x, t.x) < Math.min(p.x, q.x) ||
+        Math.max(p.y, q.y) < Math.min(r.y, t.y) || Math.max(r.y, t.y) < Math.min(p.y, q.y)) continue;
+      if (segIntersect(p, q, r, t)) return true;
+    }
+  }
+  return false;
+}
+
+/** Radius of the circle through three points (Infinity when collinear). */
+function circumradius(a: Vec2, b: Vec2, c: Vec2): number {
+  const cr = Math.abs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x));
+  return cr < 1e-9 ? Infinity : (dist(a, b) * dist(b, c) * dist(a, c)) / (2 * cr);
 }
 
 /** Bounding box of a polyline. */

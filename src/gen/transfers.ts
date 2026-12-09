@@ -14,7 +14,8 @@ import { NAME_ONLY } from './addressing';
 // the jetty head); a footpath edge joins it to the nearest street node. That link may be longer
 // than 150 m when no street is near (free-standing stations): the footpath is then built to the
 // nearest street node that can be reached over dry land. An underground station has no building: its
-// entrance is the nearest street node within UNDERGROUND_ENTRANCE_R itself, with no footpath.
+// entrance is the nearest street node within UNDERGROUND_ENTRANCE_R itself (or, where streets stop short of
+// it, the nearest within the next of UNDERGROUND_WIDEN), with no footpath.
 
 /** Longest footbridge-free stretch of river (m). */
 export const MAX_BRIDGE_GAP = 1500;
@@ -30,6 +31,8 @@ const CANDIDATES = 20;
 export const STATION_PLOT_R = 75;
 /** An underground station's street entrance: the nearest street node within this distance (m). */
 export const UNDERGROUND_ENTRANCE_R = 150;
+/** Wider searches for an underground station's entrance where no street node is within UNDERGROUND_ENTRANCE_R (m). */
+const UNDERGROUND_WIDEN = [300, 600, 1200];
 /** Footbridge approach: dry margin beyond the water edge (m) and how far to look for streets (m). */
 const BANK_MARGIN = 12;
 /** Footbridge approach: how far to look for streets (m). */
@@ -379,10 +382,11 @@ export function buildTransfers(
   for (const n of rail.nodes) {
     if (!n.station) continue;
     if (n.station.underground) {
-      // no building: the entrance is the nearest street node within reach (on the walking network from the centre)
-      const near = streetNodesNear(roads, comp, n, UNDERGROUND_ENTRANCE_R);
-      const door = near.length ? near[0] : linkToStreet(roads, comp, { x: n.x, y: n.y }, water, pi);
-      if (door >= 0) transfers.push({ id: `station-${n.id}`, kind: 'station_entrance', roadNode: door, railNode: n.id });
+      // no building: the entrance is the nearest street node within reach (on the walking network from the centre);
+      // a station just outside the grid can lie past the last street, so the search widens there
+      let near: number[] = [];
+      for (const r of [UNDERGROUND_ENTRANCE_R, ...UNDERGROUND_WIDEN]) if (!near.length) near = streetNodesNear(roads, comp, n, r);
+      if (near.length) transfers.push({ id: `station-${n.id}`, kind: 'station_entrance', roadNode: near[0], railNode: n.id });
       continue;
     }
     let door = linkToStreet(roads, comp, { x: n.x, y: n.y }, water, pi);

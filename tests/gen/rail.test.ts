@@ -238,20 +238,28 @@ function riverRun({ rail, w }: Built, band: number): number {
 }
 
 /**
- * Longest stretch along any mainline (or the connector) with consecutive points both within 30 m of the grid outline
- * (m). Low-level lines are left out: their track near the grid is in tunnel (their surface track starts 400 m x k out).
+ * Longest stretch of surface track along any line (or the connector) with consecutive points both within 30 m of
+ * the grid outline (m). Tunnels are left out: they run under the grid.
  */
 function longestRingRun(b: Built): number {
-  const paths = mainlines(b.rail).map((l) => linePath(b.rail, l).pts);
-  const c = connectorPath(b.rail);
-  if (c) paths.push(c.pts);
+  const { rail } = b;
+  // each line as its run of edges in order, oriented
+  const paths: { pts: Vec2[]; tunnel: boolean }[][] = rail.lines.map((l) => l.nodeIds.slice(1).map((id, i) => {
+    const a = l.nodeIds[i];
+    const e = rail.edges.find((x) => ((x.a === a && x.b === id) || (x.a === id && x.b === a)) && x.lineIds.includes(l.id))!;
+    return { pts: e.a === a ? e.pts : e.pts.slice().reverse(), tunnel: e.tunnel };
+  }));
+  const c = connectorPath(rail);
+  if (c) paths.push([{ pts: c.pts, tunnel: false }]);
   let best = 0;
-  for (const pts of paths) {
+  for (const path of paths) {
     let run = 0;
-    for (let i = 1; i < pts.length; i++) {
-      const near = polyDist(pts[i - 1], b.gridPolygon) <= 30 && polyDist(pts[i], b.gridPolygon) <= 30;
-      run = near ? run + dist(pts[i - 1], pts[i]) : 0;
-      best = Math.max(best, run);
+    for (const { pts, tunnel } of path) {
+      for (let i = 1; i < pts.length; i++) {
+        const near = !tunnel && polyDist(pts[i - 1], b.gridPolygon) <= 30 && polyDist(pts[i], b.gridPolygon) <= 30;
+        run = near ? run + dist(pts[i - 1], pts[i]) : 0;
+        best = Math.max(best, run);
+      }
     }
   }
   return best;
@@ -353,7 +361,9 @@ function check(b: Built, full: boolean): void {
     const q = { x: m.pt.x - m.dir.y * 20, y: m.pt.y + m.dir.x * 20 };
     const near = surface.some((o) => o.pts.some((p, i) => i > 0 && segDist(q, o.pts[i - 1], p) < 19));
     const byStation = rail.nodes.some((n) => n.station && dist(n, q) < 45);
-    if (!near && !byStation) expect(rail.corridor(q.x, q.y)).toBe(false);
+    // a portal's cutting is wider (24 m) for 150 m outside it
+    const byCutting = rail.nodes.some((n) => n.portal && dist(n, q) < 180);
+    if (!near && !byStation && !byCutting) expect(rail.corridor(q.x, q.y)).toBe(false);
   }
   for (const e of rail.edges) {
     if (!e.tunnel) continue;
@@ -428,6 +438,29 @@ function checkModel(b: Built): void {
 }
 
 /**
+ * Tightest radius on a low-level line: everywhere, and on surface track more than 600 m x k (along the line) from a
+ * portal, off its turnouts (600 m x k from its end junctions) and more than 1.5 km x k from a terminus (that track
+ * is mainline).
+ */
+function lowLevelRadii(rail: Built['rail'], lp: LinePath, k: number): { surface: number; all: number } {
+  const ids = lp.line.nodeIds;
+  const [p0, p1] = ids.filter((id) => rail.nodes[id].portal).map((id) => lp.at.get(id)!);
+  const L = polylineLength(lp.pts);
+  const termini = rail.nodes.filter((n) => n.station?.terminus);
+  const sm = samples(lp.pts, 50);
+  let surface = Infinity, all = Infinity;
+  for (let i = 2; i < sm.length; i++) {
+    const r = circumradius(sm[i - 2].p, sm[i - 1].p, sm[i].p);
+    const { s, p } = sm[i - 1];
+    all = Math.min(all, r);
+    const ease = 600 * k + 50;
+    const mainline = (s < p0 - ease || s > p1 + ease) && s > ease && s < L - ease && !termini.some((t) => dist(t, p) <= 1500 * k);
+    if (mainline) surface = Math.min(surface, r);
+  }
+  return { surface, all };
+}
+
+/**
  * Low-level lines: 1-2 (at size 6000+), each junction - surface - portal - tunnel - portal - surface - junction;
  * portals dry on the north bank 400-1500 m x k from the grid, clear of roads; 2-4 underground stations by the
  * grid, one by a terminus; the throat radius; no bridge in a tunnel; cuttings in the corridor.
@@ -478,13 +511,32 @@ function checkLowLevel(b: Built): void {
     expect(stations.length).toBeLessThanOrEqual(4);
     for (const n of stations) {
       expect(n.station!.underground, `station ${n.id} underground`).toBe(true);
+      expect(w.isWater(n.x, n.y), `station ${n.id} wet`).toBe(false);
+      expect(w.side(n), `station ${n.id} bank`).toBe(1);
       const i = ids.indexOf(n.id);
       expect(i > i0 && i < i1, `station ${n.id} in the tunnel`).toBe(true);
       expect(pointInPolygon(n, b.gridPolygon) || polyDist(n, b.gridPolygon) <= 400, `station ${n.id} by the grid`).toBe(true);
     }
     expect(stations.some((n) => termini.some((t) => dist(n, t) <= 200)), `${l.id} station by a terminus`).toBe(true);
-    // curvature: the throat radius throughout
-    expect(lineRadii(rail, lp, k).all, `${l.id} radius`).toBeGreaterThanOrEqual(190);
+    // curvature: the throat radius throughout; mainline radius on surface track away from portals, turnouts, termini
+    const r = lowLevelRadii(rail, lp, k);
+    expect(r.all, `${l.id} radius`).toBeGreaterThanOrEqual(190);
+    expect(r.surface, `${l.id} surface radius`).toBeGreaterThanOrEqual(380);
+    // no tunnel crosses under any other track, or another tunnel, within 150 m inside a portal
+    for (const i of portalAt) {
+      const s0 = lp.at.get(ids[i])!;
+      const inward = i === i0 ? 1 : -1;
+      const stretch = samples(lp.pts, 5).filter(({ s }) => inward * (s - s0) >= 0 && inward * (s - s0) <= 150).map(({ p }) => p);
+      const sb = boxOf(stretch, 1);
+      const under: number[] = [];
+      for (const e of rail.edges) {
+        if (e.lineIds.includes(l.id) || !overlap(sb, boxOf(e.pts, 1))) continue;
+        for (let a = 1; a < stretch.length; a++) {
+          for (let j = 1; j < e.pts.length; j++) if (segIntersect(stretch[a - 1], stretch[a], e.pts[j - 1], e.pts[j])) under.push(e.id);
+        }
+      }
+      expect(under, `${l.id} portal ${ids[i]}: tunnel under edges`).toEqual([]);
+    }
   }
 }
 
@@ -498,6 +550,12 @@ describe('rail (full size)', () => {
         for (const l of mainlines(B[seed].rail)) {
           const r = lineRadii(B[seed].rail, linePath(B[seed].rail, l), 1);
           expect(r.mainline, `${l.id} mainline`).toBeGreaterThanOrEqual(380);
+          expect(r.all, `${l.id} overall`).toBeGreaterThanOrEqual(190);
+        }
+        // low-level lines: mainline radius on surface track away from portals, turnouts and termini
+        for (const l of B[seed].rail.lines.filter((x) => x.kind === 'lowlevel')) {
+          const r = lowLevelRadii(B[seed].rail, linePath(B[seed].rail, l), 1);
+          expect(r.surface, `${l.id} surface`).toBeGreaterThanOrEqual(380);
           expect(r.all, `${l.id} overall`).toBeGreaterThanOrEqual(190);
         }
         // the connector: mainline radius away from its turnouts
@@ -627,10 +685,10 @@ describe('rail at size 6000', () => {
   }
 });
 
-describe('low-level lines at size 6000', () => {
-  for (const seed of [1, 5, 8]) {
-    it(`a low-level line with portals, tunnel and underground stations (seed ${seed})`, () => {
-      const b = build(seed, 6000);
+describe('low-level lines at sizes 6000 and 4000', () => {
+  for (const [seed, size] of [[1, 6000], [5, 6000], [8, 6000], [4, 4000]]) {
+    it(`a low-level line with portals, tunnel and underground stations (seed ${seed}, size ${size})`, () => {
+      const b = build(seed, size);
       checkModel(b);
       checkLowLevel(b);
       check(b, false);

@@ -176,7 +176,11 @@ export function buildRail(
     const { pts, portals: [p0, p1] } = ll;
     const line: RailLine = { id: `LL${li + 1}`, kind: 'lowlevel', nodeIds: [] };
     lines.push(line);
-    const nodeOf = (e: (typeof ll.ends)[number]): number => junctionNode.get(`${e.piece}:${e.s}`)!;
+    const nodeOf = (e: (typeof ll.ends)[number]): number => {
+      const id = junctionNode.get(`${e.piece}:${e.s}`);
+      if (id === undefined) throw new Error(`buildRail: ${line.id} junction at ${e.s} m on piece ${e.piece} was not cut`);
+      return id;
+    };
     const na = nodeOf(ll.ends[0]), nb = nodeOf(ll.ends[1]);
     const cum = cumulative(pts);
     const L = cum[cum.length - 1];

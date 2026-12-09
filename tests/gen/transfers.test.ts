@@ -39,13 +39,21 @@ function walkReach(p: Required<Pipeline>): Uint8Array {
 }
 
 /** Every station node, underground or not, has exactly one station_entrance, whose road node walking reaches from the centre. */
-function checkEntrances(p: Required<Pipeline>, reach: Uint8Array): void {
+function checkEntrances(p: Required<Pipeline>, reach: Uint8Array, widened: number[] = []): void {
   const bad: string[] = [];
   for (const n of p.rail.nodes) {
     if (!n.station) continue;
     const ts = p.transfers.filter((t) => t.kind === 'station_entrance' && t.railNode === n.id);
     if (ts.length !== 1) bad.push(`station ${n.id}${n.station.underground ? ' (underground)' : ''}: ${ts.length} entrances`);
     else if (!reach[ts[0].roadNode]) bad.push(`station ${n.id}: entrance not reachable`);
+    else if (n.station.underground) {
+      // the nearest street node within 150 m; past that only where none is so near (then within 1200 m)
+      const g = p.g;
+      const street = (id: number): boolean => g.edgesAt(id).some((e) => ['main', 'local', 'lane'].includes(g.edges[e].cls));
+      const d = dist(g.nodes[ts[0].roadNode], n);
+      if (d > 1200 || (d > 150 && g.nodes.some((q) => reach[q.id] && street(q.id) && dist(q, n) <= 150))) bad.push(`station ${n.id}: entrance ${d} m off`);
+      if (d > 150) widened.push(n.id);
+    }
   }
   expect(bad).toEqual([]);
   if (p.size >= 6000) expect(p.rail.nodes.some((n) => n.station?.underground), 'an underground station').toBe(true);
@@ -85,9 +93,13 @@ function check(seed: number, size: number) {
         expect(t, `station ${s.id}`).toBeDefined();
         const door = g.nodes[t!.roadNode];
         if (s.station!.underground) {
-          // no building and no footpath: the entrance is a street node within 150 m
-          expect(dist(door, s), `underground station ${s.id} entrance`).toBeLessThanOrEqual(150);
-          expect(g.edgesAt(door.id).some((id) => ['main', 'local', 'lane'].includes(g.edges[id].cls))).toBe(true);
+          // no building and no footpath: the entrance is a street node within 150 m (further only where no
+          // street node is that near)
+          const street = (id: number): boolean => g.edgesAt(id).some((e) => ['main', 'local', 'lane'].includes(g.edges[e].cls));
+          expect(street(door.id)).toBe(true);
+          const d = dist(door, s);
+          if (d > 150) expect(g.nodes.some((q) => street(q.id) && dist(q, s) <= 150), `underground station ${s.id} entrance at ${d} m`).toBe(false);
+          expect(d).toBeLessThanOrEqual(1200);
           continue;
         }
         expect(dist(door, s)).toBeLessThan(13);
@@ -231,7 +243,10 @@ for (const [seed, size] of [[3, 15000], [5, 6000], [8, 6000]]) {
   describe(`station entrances seed ${seed} size ${size}`, () => {
     it('every station has an entrance', () => {
       const p = runPipeline(seed, { size }) as Required<Pipeline>;
-      checkEntrances(p, walkReach(p));
+      const widened: number[] = [];
+      checkEntrances(p, walkReach(p), widened);
+      // seed 3 has an underground station with no street node within 150 m: its entrance search widened
+      if (seed === 3) expect(widened.length, 'widened underground entrances').toBeGreaterThan(0);
     }, 120000);
   });
 }
