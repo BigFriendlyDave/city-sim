@@ -114,7 +114,7 @@ describe('layoutCourses', () => {
 
   it('Pittsburgh-like: three reaches, confluence near the middle, anchor on the point between the upstream rivers', () => {
     let seen = 0;
-    for (const size of [15000, 4000]) {
+    for (const size of [15000, 6000]) {
       const k = kOf(size);
       for (const seed of SEEDS) {
         const c = layoutCourses(seed, size);
@@ -137,7 +137,13 @@ describe('layoutCourses', () => {
         const d = nearestCourse(c, c.anchor);
         expect(d, tag).toBeGreaterThanOrEqual(780 * k);
         expect(d, tag).toBeLessThanOrEqual(980 * k);
-        expect(c.courses.filter((q) => q.id.startsWith('tributary')).length, tag).toBeLessThanOrEqual(1);
+        const tribs = c.courses.filter((q) => q.id.startsWith('tributary'));
+        expect(tribs.length, tag).toBeLessThanOrEqual(1);
+        // the small tributary is on the far bank (opposite the city), as its id says
+        for (const tr of tribs) {
+          expect(tr.id, tag).toBe('tributary-far');
+          for (const p of tr.pts.slice(0, -1)) expect(projectToPolyline(a.pts, p).side, tag).toBe(-c.cityNormalSign as 1 | -1);
+        }
       }
     }
     expect(seen).toBeGreaterThan(0);
@@ -204,6 +210,14 @@ describe('layoutCourses', () => {
     expect(forced.attempts).toBe(8);
     // and forcing without the narrow rule gives a Pittsburgh-like layout for some seed
     expect(SEEDS.some((s) => layoutCourses(s, 15000, { forcePittsburgh: true }).kind === 'pittsburgh')).toBe(true);
+  });
+
+  it('never throws at small sizes (3000, 4000, 6000; seeds 1-200)', () => {
+    for (const size of [3000, 4000, 6000]) {
+      for (let seed = 1; seed <= 200; seed++) {
+        expect(() => layoutCourses(seed, size), `seed ${seed} size ${size}`).not.toThrow();
+      }
+    }
   });
 
   it('deterministic', () => {

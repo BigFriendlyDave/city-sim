@@ -1,7 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import { generateTerrain, heightAt, slopeAt } from '../../src/gen/terrain';
+import { floorLevelAt, makeRiverFrame } from '../../src/gen/riverframe';
 import { hashNumbers } from '../../src/core/hash';
 import { dcos, dsin } from '../../src/core/dmath';
+import { polylineLength, projectToPolyline } from '../../src/core/geom';
+import type { Terrain } from '../../src/model/types';
 
 const SIZE = 15000;
 const t = generateTerrain(1, SIZE);
@@ -12,7 +15,8 @@ describe('terrain', () => {
     expect(t.w).toBe(601);
     expect(t.h).toBe(601);
     expect(t.height.length).toBe(601 * 601);
-    expect(t.riverLineY.length).toBe(601);
+    expect(t.courses.size).toBe(SIZE);
+    expect(t.courses.courses[0].id).toBe('river');
   });
 
   it('keeps heights in [0,160]', () => {
@@ -20,24 +24,6 @@ describe('terrain', () => {
     for (const v of t.height) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
     expect(lo).toBeGreaterThanOrEqual(0);
     expect(hi).toBeLessThanOrEqual(160);
-  });
-
-  it('has a valley: river line is at least 20 m below ground 1.5 km either side', () => {
-    let river = 0, off = 0, n = 0;
-    for (let i = 0; i < t.w; i++) {
-      const y = t.riverLineY[i], x = i * t.cell;
-      river += heightAt(t, x, y);
-      off += (heightAt(t, x, y - 1500) + heightAt(t, x, y + 1500)) / 2;
-      n++;
-    }
-    expect(off / n - river / n).toBeGreaterThanOrEqual(20);
-  });
-
-  it('keeps riverLineY within 0.45..0.65 of size', () => {
-    for (const y of t.riverLineY) {
-      expect(y).toBeGreaterThanOrEqual(0.45 * SIZE);
-      expect(y).toBeLessThanOrEqual(0.65 * SIZE);
-    }
   });
 
   it('has at least 30 elongated drumlins', () => {
@@ -67,8 +53,6 @@ describe('terrain', () => {
       expect(d.len).toBeLessThanOrEqual(1200);
       expect(d.wid).toBeGreaterThanOrEqual(250);
       expect(d.wid).toBeLessThanOrEqual(450);
-      const col = Math.round(d.x / t.cell);
-      expect(Math.abs(d.y - t.riverLineY[col])).toBeGreaterThan(400);
     }
   });
 
@@ -93,5 +77,117 @@ describe('terrain', () => {
     const t0 = performance.now();
     generateTerrain(7, SIZE);
     expect(performance.now() - t0).toBeLessThan(1000);
+  });
+});
+
+// ---- valleys carved along the river courses ----
+
+const CASES: [number, number][] = [
+  ...[1, 2, 3, 4, 5, 6].map((seed): [number, number] => [seed, 15000]),
+  ...[1, 2, 3, 4].map((seed): [number, number] => [seed, 4000]),
+];
+const terrains = new Map<string, Terrain>();
+const terrainOf = (seed: number, size: number): Terrain => {
+  const key = `${seed}/${size}`;
+  if (!terrains.has(key)) terrains.set(key, generateTerrain(seed, size));
+  return terrains.get(key)!;
+};
+const inMap = (p: { x: number; y: number }, size: number): boolean => p.x >= 0 && p.y >= 0 && p.x <= size && p.y <= size;
+
+describe('valleys along the courses', () => {
+  it('floor falls monotonically along each course', () => {
+    for (const [seed, size] of CASES) {
+      const t = terrainOf(seed, size);
+      for (const c of t.courses.courses) {
+        const L = polylineLength(c.pts);
+        let prev = Infinity;
+        for (let s = 0; s <= L + 1e-9; s += 25) {
+          const v = floorLevelAt(t, c.id, Math.min(s, L));
+          expect(v, `seed ${seed} size ${size} ${c.id} s ${s}`).toBeLessThanOrEqual(prev + 1e-9);
+          prev = v;
+        }
+      }
+    }
+  });
+
+  it('total main fall in [15, 25] m', () => {
+    for (const [seed, size] of CASES) {
+      const t = terrainOf(seed, size);
+      const L = polylineLength(t.courses.courses[0].pts);
+      const fall = floorLevelAt(t, 'river', 0) - floorLevelAt(t, 'river', L);
+      expect(fall, `seed ${seed} size ${size}`).toBeGreaterThanOrEqual(15);
+      expect(fall, `seed ${seed} size ${size}`).toBeLessThanOrEqual(25);
+      expect(fall).toBeCloseTo(t.courses.fall, 6);
+    }
+  });
+
+  it('terrain within halfWidth of a course is within 1 m of floorLevelAt', () => {
+    for (const [seed, size] of CASES) {
+      const t = terrainOf(seed, size);
+      for (const c of t.courses.courses) {
+        const f = makeRiverFrame(c.pts, t.courses.cityNormalSign);
+        for (let s = 0; s <= f.length; s += 100) {
+          const p = f.pointAt(s), n = f.normalAt(s), floor = floorLevelAt(t, c.id, s);
+          for (const o of [0, 0.5, -0.5, 0.9, -0.9]) {
+            const q = { x: p.x + n.x * o * c.halfWidth, y: p.y + n.y * o * c.halfWidth };
+            if (!inMap(q, size)) continue;
+            expect(Math.abs(heightAt(t, q.x, q.y) - floor), `seed ${seed} size ${size} ${c.id} s ${s} off ${o}`).toBeLessThanOrEqual(1);
+          }
+        }
+      }
+    }
+  });
+
+  it('sides rise (samples on another valley\'s floor or side are skipped)', () => {
+    for (const [seed, size] of CASES) {
+      const t = terrainOf(seed, size);
+      const k = Math.min(1, size / 15000);
+      for (const c of t.courses.courses) {
+        const f = makeRiverFrame(c.pts, t.courses.cityNormalSign);
+        let n = 0, ok = 0;
+        for (let s = 0; s <= f.length; s += 100) {
+          const p = f.pointAt(s), nn = f.normalAt(s), floor = floorLevelAt(t, c.id, s);
+          for (const side of [1, -1]) {
+            const off = side * (c.halfWidth + 1500 * k);
+            const q = { x: p.x + nn.x * off, y: p.y + nn.y * off };
+            if (!inMap(q, size)) continue;
+            // only this valley's own side: skip points as close to another course's valley
+            if (t.courses.courses.some((o) => o !== c && projectToPolyline(o.pts, q).dist < o.halfWidth + 1500 * k)) continue;
+            n++;
+            if (heightAt(t, q.x, q.y) >= floor + 15) ok++;
+          }
+        }
+        expect(n, `seed ${seed} size ${size} ${c.id}`).toBeGreaterThan(0);
+        expect(ok / n, `seed ${seed} size ${size} ${c.id}`).toBeGreaterThanOrEqual(0.8);
+      }
+    }
+  });
+
+  it('tributary floor meets main floor at the join', () => {
+    let joins = 0;
+    for (const [seed, size] of CASES) {
+      const t = terrainOf(seed, size);
+      for (const c of t.courses.courses) {
+        if (c.joinS === undefined) continue;
+        joins++;
+        const main = floorLevelAt(t, 'river', c.joinS);
+        const L = polylineLength(c.pts);
+        expect(Math.abs(floorLevelAt(t, c.id, L) - main), `seed ${seed} size ${size} ${c.id}`).toBeLessThanOrEqual(0.5);
+        const m = c.pts[c.pts.length - 1];
+        expect(Math.abs(heightAt(t, m.x, m.y) - main), `seed ${seed} size ${size} ${c.id} terrain`).toBeLessThanOrEqual(0.5);
+      }
+    }
+    expect(joins).toBeGreaterThan(0);
+  });
+
+  it('no drumlin centre within valley halfWidth + 400 m of any course', () => {
+    for (const [seed, size] of CASES) {
+      const t = terrainOf(seed, size);
+      for (const d of t.debug!.drumlins) {
+        for (const c of t.courses.courses) {
+          expect(projectToPolyline(c.pts, d).dist, `seed ${seed} size ${size} ${c.id}`).toBeGreaterThan(c.halfWidth + 400);
+        }
+      }
+    }
   });
 });

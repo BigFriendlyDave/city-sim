@@ -424,19 +424,9 @@ export function generateWater(seed: number, t: Terrain): Water {
   const noise = makeNoise(deriveSeed(seed, 'water'));
   const fbm = noise.fbm;
 
-  // ---- River: the valley axis runs east -> west (the direction of flow); the river meanders about it.
-  const axisY = (x: number): number => {
-    const f = Math.min(t.w - 1, Math.max(0, x / t.cell));
-    const i = Math.min(t.w - 2, Math.floor(f));
-    const base = lerp(t.riverLineY[i], t.riverLineY[i + 1], f - i);
-    return base + 80 * fbm(x / 1800 + 0.31, 0.77, 3);
-  };
-  const axis: Vec2[] = [];
-  const nr = Math.ceil(size / STEP);
-  for (let i = 0; i <= nr; i++) {
-    const x = Math.max(0, size - i * STEP);
-    axis.push({ x, y: axisY(x) });
-  }
+  // ---- River: the valley axis is the main river course (upstream -> downstream); the river meanders about it.
+  // (Interim: the rest of this stage still reads the river in compass terms until it is rewritten in river terms.)
+  const axis: Vec2[] = t.courses.courses[0].pts.map((p) => ({ x: p.x, y: p.y }));
   const widthAt = (x: number): number => riverWidth(Math.min(1, Math.max(0, x / size)));
   const meanderVariation = Math.min(1, Math.max(0, (k - MEANDER_VARIATION_K[0]) / (MEANDER_VARIATION_K[1] - MEANDER_VARIATION_K[0])));
   const rngR = makeRng(deriveSeed(seed, 'water.river'));
@@ -452,7 +442,7 @@ export function generateWater(seed: number, t: Terrain): Water {
       return widthAt(axis[i].x);
     },
     rngR,
-    { sinuosity: targetSin, tightNear: { x: size / 2, y: axisY(size / 2) - 800 * k }, tightR: CENTRE_TIGHT_R * k, variation: meanderVariation, maxOffset: RIVER_MAX_OFFSET * k },
+    { sinuosity: targetSin, tightNear: t.courses.anchor, tightR: CENTRE_TIGHT_R * k, variation: meanderVariation, maxOffset: RIVER_MAX_OFFSET * k },
   );
   const riverW = riverPts.map((p) => widthAt(p.x));
   const river: WaterBody = { id: 'river', kind: 'river', centreline: riverPts, width: riverW, polygon: buffer(riverPts, riverW) };

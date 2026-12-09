@@ -1,4 +1,5 @@
 import type { Vec2 } from '../core/geom';
+import type { Course, Courses } from '../gen/courses';
 
 export const GENERATOR_VERSION = 2;
 
@@ -9,11 +10,15 @@ export interface Terrain {
   h: number;
   /** row-major, metres */
   height: Float32Array;
-  /** per column x index: valley centre y */
-  riverLineY: number[];
+  /** River courses the valleys are carved along. */
+  courses: Courses;
+  /** Valley floor level along each course (read with floorLevelAt). */
+  floors: ValleyFloor[];
   /** exposed for tests only */
   debug?: { drumlins: { x: number; y: number; len: number; wid: number; angle: number }[] };
 }
+/** Floor level along a course, per course vertex (linear between vertices): chainage and level. */
+export interface ValleyFloor { id: Course['id']; s: number[]; level: number[] }
 export type RoadClass = 'motorway' | 'main' | 'local' | 'lane' | 'footpath';
 export interface GNode { id: number; x: number; y: number }
 export interface GEdge { id: number; a: number; b: number; pts: Vec2[] /* includes endpoints */; cls: RoadClass; width: number; bridge: boolean; streetId?: string }

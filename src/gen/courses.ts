@@ -393,10 +393,10 @@ function layoutPittsburgh(rng: Rng, size: number, k: number, wedgeMinDeg: number
     { id: 'river', pts: river, halfWidth: MAIN_HALF_WIDTH * k, widthScale: 1 },
     { id: 'river-b', pts: riverB, halfWidth: MAIN_HALF_WIDTH * k, widthScale: PITT_UPSTREAM_WIDTH, joinS: sC },
   ];
-  // at most one small tributary (seeded 50%), joining the joined river below the confluence on either bank
+  // at most one small tributary (seeded 50%), joining the joined river below the confluence on the far bank
   if (rng.chance(0.5)) {
     const L = polylineLength(river);
-    const bank: 1 | -1 = rng.chance(0.5) ? 1 : -1;
+    const bank = (-sign) as 1 | -1;
     const sM = Math.min(sC + g.hu + rng.range(CITY_MOUTH[0], CITY_MOUTH[1]) * k, L - MOUTH_TAIL * k);
     const pts = sM > sC + g.r ? buildTributary(rng, size, k, river, sM, bank, FAR_SOURCE_ALONG, FAR_SOURCE_OFF, anchor, g.r, [riverB]) : null;
     if (pts) courses.push({ id: 'tributary-far', pts, halfWidth: rng.range(SMALL_TRIB_HALF_WIDTH[0], SMALL_TRIB_HALF_WIDTH[1]) * k, widthScale: 1, joinS: sM });

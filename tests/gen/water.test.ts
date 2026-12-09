@@ -40,8 +40,8 @@ function check(seed: number, t: Terrain, size: number): void {
   expect(Math.max(...xs)).toBe(size);
   expect(river.width.length).toBe(river.centreline.length);
   river.centreline.forEach((p) => {
-    // the meander belt lies within the flat valley floor
-    expect(Math.abs(p.y - t.riverLineY[Math.min(t.w - 1, Math.round(p.x / t.cell))])).toBeLessThanOrEqual(950);
+    // the meander belt lies within the flat valley floor of the main course
+    expect(projectToPolyline(t.courses.courses[0].pts, p).dist).toBeLessThanOrEqual(t.courses.courses[0].halfWidth);
   });
   river.centreline.forEach((p, i) => {
     if (p.x >= size / 3 && p.x <= (2 * size) / 3) {
