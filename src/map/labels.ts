@@ -17,12 +17,17 @@ export const TRIBUTARY_MIN_Z = 2;
 /**
  * Water names: candidate anchors every WATER_LABEL_STEP of chainage; the first free one in view is
  * used, then the next repeat waits at least WATER_LABEL_GAP (m) or WATER_LABEL_GAP_WIDTHS label
- * widths on screen, whichever is longer. WATER_LABEL_HALF is half the span read for the heading (m).
+ * widths on screen, whichever is longer. A label's angle is the chord across its own length; the
+ centreline is sampled every WATER_LABEL_SAMPLE (m, at least 8 samples) to keep it within half the
+ font height (plus the water's half-width) of the text axis; see fitWaterLabel.
  */
-const WATER_LABEL_STEP = 350;
+const WATER_LABEL_STEP = 100;
 const WATER_LABEL_GAP = 2500;
 const WATER_LABEL_GAP_WIDTHS = 3;
-const WATER_LABEL_HALF = 80;
+const WATER_LABEL_SPAN = 1.05;
+const WATER_LABEL_MAX_ARC = 2;
+const WATER_LABEL_SAMPLE = 50;
+export const WATER_FONT_PX = 13;
 
 const MAX_NUMBERS = 1500;
 const STRAIGHT_COS = 0.966; // ~15 degrees from the run's first direction
@@ -48,7 +53,6 @@ export function districtCentroid(d: District): Vec2 {
 
 interface StreetAnchor { street: Street; x: number; y: number; angle: number; runLen: number; main: boolean }
 interface DistrictAnchor { name: string; x: number; y: number }
-interface WaterAnchor { name: string; x: number; y: number; angle: number; minZ: number; s: number }
 interface LabelData {
   districts: DistrictAnchor[];
   streets: SpatialGrid<StreetAnchor>;
@@ -79,53 +83,113 @@ function longestRun(line: Vec2[]): { s0: number; s1: number } | null {
   return best.s1 > best.s0 ? best : null;
 }
 
-/** Candidate label anchors along each named river and tributary (longest body first), heading never upside down. */
-function waterAnchors(water: WaterBody[]): WaterAnchor[][] {
-  const bodies = water.filter((wb) => wb.name && wb.centreline.length >= 2 && (wb.kind === 'river' || wb.kind === 'tributary'))
-    .map((wb) => ({ wb, L: polylineLength(wb.centreline) }))
-    .sort((p, q) => q.L - p.L || (p.wb.id < q.wb.id ? -1 : p.wb.id > q.wb.id ? 1 : 0));
-  return bodies.map(({ wb, L }) => {
-    const out: WaterAnchor[] = [];
-    const n = Math.max(1, Math.floor(L / WATER_LABEL_STEP));
-    for (let k = 0; k < n; k++) {
-      const s = (L * (k + 0.5)) / n;
-      const pt = pointAtChainage(wb.centreline, s).pt;
-      const a = pointAtChainage(wb.centreline, Math.max(0, s - WATER_LABEL_HALF)).pt, b = pointAtChainage(wb.centreline, Math.min(L, s + WATER_LABEL_HALF)).pt;
-      let angle = Math.atan2(b.y - a.y, b.x - a.x);
-      if (angle > Math.PI / 2) angle -= Math.PI;
-      else if (angle <= -Math.PI / 2) angle += Math.PI;
-      out.push({ name: wb.name!, x: pt.x, y: pt.y, angle, minZ: wb.kind === 'river' ? RIVER_MIN_Z : TRIBUTARY_MIN_Z, s });
-    }
-    return out;
-  });
+/** A named river or tributary, longest first: cumulative chainage, and candidate label centres every WATER_LABEL_STEP. */
+interface WaterLine { name: string; line: Vec2[]; width: number[]; cum: number[]; L: number; minZ: number; cands: number[] }
+
+function waterLines(water: WaterBody[]): WaterLine[] {
+  return water.filter((wb) => wb.name && wb.centreline.length >= 2 && (wb.kind === 'river' || wb.kind === 'tributary'))
+    .map((wb) => {
+      const cum = [0];
+      for (let i = 1; i < wb.centreline.length; i++) cum.push(cum[i - 1] + dist(wb.centreline[i - 1], wb.centreline[i]));
+      return { wb, cum, L: cum[cum.length - 1] };
+    })
+    .sort((p, q) => q.L - p.L || (p.wb.id < q.wb.id ? -1 : p.wb.id > q.wb.id ? 1 : 0))
+    .map(({ wb, cum, L }) => {
+      const n = Math.max(1, Math.floor(L / WATER_LABEL_STEP));
+      const cands: number[] = [];
+      for (let k = 0; k < n; k++) cands.push((L * (k + 0.5)) / n);
+      return { name: wb.name!, line: wb.centreline, width: wb.width, cum, L, minZ: wb.kind === 'river' ? RIVER_MIN_Z : TRIBUTARY_MIN_Z, cands };
+    });
 }
 
-const waterCache = new WeakMap<WaterBody[], WaterAnchor[][]>();
+/** Point and water width (m) at chainage s (binary search on the cumulative chainage). */
+function sampleWater(wl: WaterLine, s: number): { x: number; y: number; w: number } {
+  const { line, width, cum } = wl;
+  let lo = 0, hi = cum.length - 1;
+  if (s <= 0) return { x: line[0].x, y: line[0].y, w: width[0] ?? 0 };
+  if (s >= wl.L) return { x: line[hi].x, y: line[hi].y, w: width[hi] ?? width[width.length - 1] ?? 0 };
+  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (cum[m] <= s) lo = m; else hi = m; }
+  const l = cum[hi] - cum[lo], t = l > 0 ? (s - cum[lo]) / l : 0;
+  const w0 = width[lo] ?? 0, w1 = width[hi] ?? w0;
+  return { x: line[lo].x + (line[hi].x - line[lo].x) * t, y: line[lo].y + (line[hi].y - line[lo].y) * t, w: w0 + (w1 - w0) * t };
+}
 
-export interface WaterLabel { name: string; x: number; y: number; angle: number; box: Box }
+/**
+ * Where a straight label of length `lenM` (m) centred near chainage s fits the water line. The span
+ * grows symmetrically in chainage from s until its chord is WATER_LABEL_SPAN times the label's
+ * length (a meandering river needs more arc than the label is long); the chord is the text axis.
+ * Every sample of the centreline over the span must lie within `tolM` (m) plus the water's
+ * half-width of the axis; the axis may slide sideways to the middle of the band that allows. The
+ * label sits at the chord's midpoint, slid with the axis. Null if the span runs off either end of
+ * the line, needs more than WATER_LABEL_MAX_ARC times the label's length of arc (a tight bend), or
+ * no sideways slide keeps all samples inside.
+ */
+function fitWaterLabel(wl: WaterLine, s: number, lenM: number, tolM: number): { x: number; y: number; angle: number } | null {
+  const need = WATER_LABEL_SPAN * lenM;
+  let d = lenM / 2, a = sampleWater(wl, s - d), b = sampleWater(wl, s + d);
+  for (;;) {
+    if (s - d < 0 || s + d > wl.L) return null;
+    a = sampleWater(wl, s - d); b = sampleWater(wl, s + d);
+    if (Math.hypot(b.x - a.x, b.y - a.y) >= need) break;
+    d += WATER_LABEL_SAMPLE;
+    if (2 * d > WATER_LABEL_MAX_ARC * lenM) return null;
+  }
+  const cl = Math.hypot(b.x - a.x, b.y - a.y);
+  const ux = (b.x - a.x) / cl, uy = (b.y - a.y) / cl;
+  // feasible sideways slides: for each sample, |offset - slide| <= tol + half-width
+  let lo = -Infinity, hi = Infinity;
+  const steps = Math.max(8, Math.ceil((2 * d) / WATER_LABEL_SAMPLE));
+  for (let k = 0; k <= steps; k++) {
+    const p = sampleWater(wl, s - d + (2 * d * k) / steps);
+    const off = (p.x - a.x) * uy - (p.y - a.y) * ux;
+    const r = tolM + p.w / 2;
+    if (off - r > lo) lo = off - r;
+    if (off + r < hi) hi = off + r;
+    if (lo > hi) return null;
+  }
+  const slide = (lo + hi) / 2;
+  let angle = Math.atan2(uy, ux);
+  if (angle > Math.PI / 2) angle -= Math.PI;
+  else if (angle <= -Math.PI / 2) angle += Math.PI;
+  // offset is measured along (uy, -ux)
+  return { x: (a.x + b.x) / 2 + slide * uy, y: (a.y + b.y) / 2 - slide * ux, angle };
+}
+
+const waterCache = new WeakMap<WaterBody[], WaterLine[]>();
+
+export interface WaterLabel { name: string; x: number; y: number; angle: number; box: Box; s: number }
 
 /**
  * Places water names for the current view, before any other label claims space: for each body
- * (longest first) the first free in-view candidate, then the next repeat at least the gap further
- * along. `measure` gives a name's width in px at the water font.
+ * (longest first) the first free candidate that follows the water closely over the label's length
+ * and lies on the map and on the canvas, then the next repeat at least the gap further along.
+ * `measure` gives a name's width in px at the water font.
  */
 export function placeWaterLabels(water: WaterBody[], cam: Camera, z: number, measure: (text: string) => number, placed: Placed): WaterLabel[] {
   let bodies = waterCache.get(water);
-  if (!bodies) { bodies = waterAnchors(water); waterCache.set(water, bodies); }
+  if (!bodies) { bodies = waterLines(water); waterCache.set(water, bodies); }
+  const m0 = cam.toScreen(0, 0), m1 = cam.toScreen(cam.size, cam.size);
+  const left = Math.max(0, m0.x), top = Math.max(0, m0.y), right = Math.min(cam.w, m1.x), bottom = Math.min(cam.h, m1.y);
   const out: WaterLabel[] = [];
-  for (const cands of bodies) {
+  for (const wl of bodies) {
+    if (z < wl.minZ) continue;
+    const w = measure(wl.name);
     let next = -Infinity;
-    for (const a of cands) {
-      if (z < a.minZ || a.s < next) continue;
-      const s = cam.toScreen(a.x, a.y);
-      const w = measure(a.name);
-      const c = Math.abs(Math.cos(a.angle)), sn = Math.abs(Math.sin(a.angle));
-      const hw = (w * c + 13 * sn) / 2 + 2, hh = (w * sn + 13 * c) / 2 + 2;
-      const box = { x0: s.x - hw, y0: s.y - hh, x1: s.x + hw, y1: s.y + hh };
-      if (box.x0 < 0 || box.y0 < 0 || box.x1 > cam.w || box.y1 > cam.h || !placed.free(box)) continue;
+    for (const s of wl.cands) {
+      if (s < next) continue;
+      // cheap reject: the label's centre ends up within its own length of this point
+      const q = sampleWater(wl, s), qs = cam.toScreen(q.x, q.y);
+      if (qs.x < left - w || qs.x > right + w || qs.y < top - w || qs.y > bottom + w) continue;
+      const fit = fitWaterLabel(wl, s, w * cam.mpp, (WATER_FONT_PX / 2) * cam.mpp);
+      if (!fit) continue;
+      const p = cam.toScreen(fit.x, fit.y);
+      const c = Math.abs(Math.cos(fit.angle)), sn = Math.abs(Math.sin(fit.angle));
+      const hw = (w * c + WATER_FONT_PX * sn) / 2 + 2, hh = (w * sn + WATER_FONT_PX * c) / 2 + 2;
+      const box = { x0: p.x - hw, y0: p.y - hh, x1: p.x + hw, y1: p.y + hh };
+      if (box.x0 < left || box.y0 < top || box.x1 > right || box.y1 > bottom || !placed.free(box)) continue;
       placed.add(box);
-      out.push({ name: a.name, x: s.x, y: s.y, angle: a.angle, box });
-      next = a.s + Math.max(WATER_LABEL_GAP, WATER_LABEL_GAP_WIDTHS * w * cam.mpp);
+      out.push({ name: wl.name, x: p.x, y: p.y, angle: fit.angle, box, s });
+      next = s + Math.max(WATER_LABEL_GAP, WATER_LABEL_GAP_WIDTHS * w * cam.mpp);
     }
   }
   return out;
@@ -268,7 +332,7 @@ export function drawLabels(ctx: CanvasRenderingContext2D, city: City, cam: Camer
 
   // Water names first: a river is named wherever it runs, districts fit around it.
   if (z >= Math.min(RIVER_MIN_Z, TRIBUTARY_MIN_Z)) {
-    ctx.font = `italic 13px ${FONT}`;
+    ctx.font = `italic ${WATER_FONT_PX}px ${FONT}`;
     for (const l of placeWaterLabels(city.water, cam, z, (t) => textWidth(ctx, t), placed)) {
       ctx.save();
       ctx.translate(l.x, l.y);

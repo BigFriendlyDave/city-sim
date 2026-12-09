@@ -167,14 +167,22 @@ function check(seed: number, size: number) {
     it('no footpath crosses a plot except gap sites (and a station\'s own building); plot ids stay unique', () => {
       const doors = p.transfers.filter((t) => t.kind === 'station_entrance').map((t) => g.nodes[t.roadNode]);
       const bad: string[] = [];
+      // plot bounding boxes, once (the same reject as testing every corner against the path's box)
+      const n = p.plots.length;
+      const px0 = new Float64Array(n), px1 = new Float64Array(n), py0 = new Float64Array(n), py1 = new Float64Array(n);
+      p.plots.forEach((pl, i) => {
+        px0[i] = Math.min(...pl.footprint.map((v) => v.x)); px1[i] = Math.max(...pl.footprint.map((v) => v.x));
+        py0[i] = Math.min(...pl.footprint.map((v) => v.y)); py1[i] = Math.max(...pl.footprint.map((v) => v.y));
+      });
       for (const e of g.edges) {
         if (e.cls !== 'footpath') continue;
         const xs = e.pts.map((v) => v.x), ys = e.pts.map((v) => v.y);
         const bx0 = Math.min(...xs) - 1, bx1 = Math.max(...xs) + 1, by0 = Math.min(...ys) - 1, by1 = Math.max(...ys) + 1;
-        for (const pl of p.plots) {
+        for (let i = 0; i < n; i++) {
+          if (px1[i] < bx0 || px0[i] > bx1 || py1[i] < by0 || py0[i] > by1) continue;
+          const pl = p.plots[i];
           if (pl.type === 'gap_site') continue;
           const f = pl.footprint;
-          if (f.every((v) => v.x < bx0) || f.every((v) => v.x > bx1) || f.every((v) => v.y < by0) || f.every((v) => v.y > by1)) continue;
           if (pl.type === 'station' && doors.some((d) => f.some((v) => dist(v, d) <= STATION_PLOT_R))) continue;
           let hit = pointInPolygon(e.pts[0], f);
           for (let i = 1; i < e.pts.length && !hit; i++) {
