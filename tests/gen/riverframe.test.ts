@@ -76,4 +76,10 @@ describe('river frame', () => {
       expect(dist(centre, f.pointAt(f.project(centre).s))).toBeCloseTo(3000, 0);
     }
   });
+
+  it('throws on degenerate input', () => {
+    expect(() => makeRiverFrame([], 1)).toThrow();
+    expect(() => makeRiverFrame([{ x: 1, y: 2 }], 1)).toThrow();
+    expect(() => makeRiverFrame([{ x: 1, y: 2 }, { x: 1, y: 2 }, { x: 1, y: 2 }], -1)).toThrow();
+  });
 });

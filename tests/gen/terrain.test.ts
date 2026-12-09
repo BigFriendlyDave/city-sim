@@ -85,6 +85,8 @@ describe('terrain', () => {
 const CASES: [number, number][] = [
   ...[1, 2, 3, 4, 5, 6].map((seed): [number, number] => [seed, 15000]),
   ...[1, 2, 3, 4].map((seed): [number, number] => [seed, 4000]),
+  // Pittsburgh-like (none of the above are): three floors meet at the confluence
+  [12, 15000], [8, 6000],
 ];
 const terrains = new Map<string, Terrain>();
 const terrainOf = (seed: number, size: number): Terrain => {
@@ -92,9 +94,14 @@ const terrainOf = (seed: number, size: number): Terrain => {
   if (!terrains.has(key)) terrains.set(key, generateTerrain(seed, size));
   return terrains.get(key)!;
 };
+const PITTSBURGH: [number, number][] = [[12, 15000], [8, 6000]];
 const inMap = (p: { x: number; y: number }, size: number): boolean => p.x >= 0 && p.y >= 0 && p.x <= size && p.y <= size;
 
 describe('valleys along the courses', () => {
+  it('the Pittsburgh-like cases are Pittsburgh-like', () => {
+    for (const [seed, size] of PITTSBURGH) expect(terrainOf(seed, size).courses.kind).toBe('pittsburgh');
+  });
+
   it('floor falls monotonically along each course', () => {
     for (const [seed, size] of CASES) {
       const t = terrainOf(seed, size);
@@ -121,6 +128,27 @@ describe('valleys along the courses', () => {
     }
   });
 
+  it('main floor has flatter and steeper reaches: steepest / flattest 1 km gradient >= 3', () => {
+    for (const [seed, size] of CASES) {
+      const t = terrainOf(seed, size);
+      const L = polylineLength(t.courses.courses[0].pts);
+      const mean = t.courses.fall / L;
+      let lo = Infinity, hi = 0, segLo = Infinity, segHi = 0;
+      for (let s = 0; s + 1000 <= L; s += 50) {
+        const g = (floorLevelAt(t, 'river', s) - floorLevelAt(t, 'river', s + 1000)) / 1000;
+        lo = Math.min(lo, g); hi = Math.max(hi, g);
+      }
+      for (let s = 0; s + 25 <= L; s += 25) {
+        const g = (floorLevelAt(t, 'river', s) - floorLevelAt(t, 'river', s + 25)) / 25;
+        segLo = Math.min(segLo, g); segHi = Math.max(segHi, g);
+      }
+      const tag = `seed ${seed} size ${size}`;
+      expect(hi / lo, tag).toBeGreaterThanOrEqual(3);
+      expect(segLo / mean, tag).toBeLessThanOrEqual(0.4);
+      expect(segHi / mean, tag).toBeGreaterThanOrEqual(1.8);
+    }
+  });
+
   it('terrain within halfWidth of a course is within 1 m of floorLevelAt', () => {
     for (const [seed, size] of CASES) {
       const t = terrainOf(seed, size);
@@ -138,26 +166,31 @@ describe('valleys along the courses', () => {
     }
   });
 
-  it('sides rise (samples on another valley\'s floor or side are skipped)', () => {
+  it('sides rise (samples on another valley\'s floor are skipped)', () => {
     for (const [seed, size] of CASES) {
       const t = terrainOf(seed, size);
       const k = Math.min(1, size / 15000);
       for (const c of t.courses.courses) {
         const f = makeRiverFrame(c.pts, t.courses.cityNormalSign);
-        let n = 0, ok = 0;
+        let n = 0, ok = 0, tried = 0;
         for (let s = 0; s <= f.length; s += 100) {
           const p = f.pointAt(s), nn = f.normalAt(s), floor = floorLevelAt(t, c.id, s);
           for (const side of [1, -1]) {
             const off = side * (c.halfWidth + 1500 * k);
             const q = { x: p.x + nn.x * off, y: p.y + nn.y * off };
             if (!inMap(q, size)) continue;
-            // only this valley's own side: skip points as close to another course's valley
-            if (t.courses.courses.some((o) => o !== c && projectToPolyline(o.pts, q).dist < o.halfWidth + 1500 * k)) continue;
+            tried++;
+            // only this valley's own side: skip points on (or within 450 m x k of) another course's floor
+            if (t.courses.courses.some((o) => o !== c && projectToPolyline(o.pts, q).dist < o.halfWidth + 450 * k)) continue;
             n++;
             if (heightAt(t, q.x, q.y) >= floor + 15) ok++;
           }
         }
-        expect(n, `seed ${seed} size ${size} ${c.id}`).toBeGreaterThan(0);
+        // the skip must not hollow the test out. A tributary runs its last 1-2 km x k beside the main floor, so its
+        // side samples there sit on the main valley's lower side: at least 40% of the in-map samples are judged
+        // (main courses: half)
+        const minJudged = c.id === 'river' || c.id === 'river-b' ? 0.5 : 0.4;
+        expect(n / tried, `seed ${seed} size ${size} ${c.id} samples judged`).toBeGreaterThanOrEqual(minJudged);
         expect(ok / n, `seed ${seed} size ${size} ${c.id}`).toBeGreaterThanOrEqual(0.8);
       }
     }

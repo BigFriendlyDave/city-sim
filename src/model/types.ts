@@ -1,7 +1,44 @@
 import type { Vec2 } from '../core/geom';
-import type { Course, Courses } from '../gen/courses';
 
 export const GENERATOR_VERSION = 2;
+
+// ---- River courses (laid out by gen/courses.ts) ----
+export type Edge = 0 | 1 | 2 | 3; // 0 top (y=0), 1 right, 2 bottom, 3 left
+export type CourseKind = 'glasgow' | 'pittsburgh';
+export interface Course {
+  id: 'river' | 'river-b' | 'tributary-city' | 'tributary-far';
+  /** Upstream -> downstream, ~50 m spacing, smooth. */
+  pts: Vec2[];
+  /** Valley floor half-width (m). */
+  halfWidth: number;
+  /**
+   * River width multiplier: 1 for 'river' and the tributaries (which keep their own stage-1 width profile),
+   * PITT_UPSTREAM_WIDTH (gen/courses.ts) for 'river-b'. In a Pittsburgh-like city 'river' above `river-b.joinS` is upstream
+   * river A and takes PITT_UPSTREAM_WIDTH too; the router applies that from the chainage.
+   */
+  widthScale: number;
+  /** Chainage on 'river' where this course joins it. */
+  joinS?: number;
+}
+export interface Courses {
+  kind: CourseKind;
+  size: number;
+  /** 'river' first. */
+  courses: Course[];
+  /** One per upstream river ('river' first). */
+  entry: { p: Vec2; edge: Edge }[];
+  exit: { p: Vec2; edge: Edge };
+  /** Pittsburgh-like only. */
+  confluence?: Vec2;
+  /** Nominal centre point on the city bank. */
+  anchor: Vec2;
+  /** +1: city bank on the left of the downstream tangent (screen y-down: left = rotate tangent -90 deg). */
+  cityNormalSign: 1 | -1;
+  /** Total floor fall along 'river', 15-25 m. */
+  fall: number;
+  /** Layout tries used (Pittsburgh wedge retry, then the Glasgow-like fallback). */
+  attempts: number;
+}
 
 export interface Terrain {
   size: number;
@@ -12,8 +49,8 @@ export interface Terrain {
   height: Float32Array;
   /** River courses the valleys are carved along. */
   courses: Courses;
-  /** Valley floor level along each course (read with floorLevelAt). */
-  floors: ValleyFloor[];
+  /** Valley floor level along each course, by course id (read with floorLevelAt). */
+  floors: Partial<Record<Course['id'], ValleyFloor>>;
   /** exposed for tests only */
   debug?: { drumlins: { x: number; y: number; len: number; wid: number; angle: number }[] };
 }

@@ -5,8 +5,7 @@ import { dcos, dsin, dexp } from '../core/dmath';
 import { dist, projectToPolyline } from '../core/geom';
 import type { Vec2 } from '../core/geom';
 import { layoutCourses } from './courses';
-import type { Course, Courses } from './courses';
-import type { Terrain, ValleyFloor } from '../model/types';
+import type { Course, Courses, Terrain, ValleyFloor } from '../model/types';
 
 const CELL = 25;
 /** Distance (m, x k) over which a valley side rises from the floor edge to the full relief. */
@@ -36,32 +35,139 @@ function vertexChainage(pts: Vec2[]): number[] {
   return out;
 }
 
+/** Main floor reaches: count (seeded, fewer on short rivers so each stays long), relative lengths. */
+const REACHES: [number, number] = [3, 6];
+const REACH_MIN_LEN = 1500;
+const REACH_LEN_WEIGHT: [number, number] = [0.7, 1.3];
+/** Reach gradients relative to the mean: one flat reach, one steep (it balances the total), the rest between. */
+const REACH_FLAT: [number, number] = [0.15, 0.35];
+const REACH_MID: [number, number] = [0.6, 1.4];
+const REACH_STEEP: [number, number] = [1.8, 3.5];
+const REACH_TRIES = 40;
+/** Pittsburgh-like: the flat reach extends this far (m, x k, seeded) up and down the river from the confluence. */
+const CONFLUENCE_FLAT: [number, number] = [1800, 2600];
+/** The steep reach keeps this far (m, x k) from any tributary mouth. */
+const JOIN_CLEAR = 1000;
+
 /**
- * Floor levels per course vertex. 'river' falls linearly from FLOOR_EXIT + fall at its source to FLOOR_EXIT at
- * its mouth. 'river-b' (a Pittsburgh-like upstream main river) rises from the main floor height at the
- * confluence at the main river's own gradient. A tributary starts at the main floor height at its join; while it
- * runs on the main valley floor it keeps the main floor's level beside it (the floors are one surface there),
- * and beyond that it rises upstream at a seeded TRIB_RISE rate. Every floor is non-increasing downstream.
+ * Main floor profile: reaches of seeded length, each with a constant gradient relative to the mean (fall / L).
+ * One reach is flat (REACH_FLAT x the mean), the others but one are moderate (REACH_MID); the steep reach takes
+ * what is left of the fall, and the draw is kept only if that lands in REACH_STEEP; it is never within
+ * JOIN_CLEAR x k of a tributary mouth (`joins`, chainages on the main river). With `flatAt` (a
+ * Pittsburgh-like confluence) the flat reach spans CONFLUENCE_FLAT x k either side of it, so the three floors
+ * meeting there are one level surface. Fallback: equal reaches with the flat one first (or at `flatAt`), then
+ * 1.8 x the mean on the steep one and the rest shared out. Returns reach end chainages and cumulative fractions
+ * of the fall.
  */
-function valleyFloors(c: Courses, rng: Rng): ValleyFloor[] {
+function mainProfile(L: number, k: number, rng: Rng, joins: number[], flatAt?: number): { ends: number[]; frac: number[] } {
+  const n = Math.max(REACHES[0], Math.min(rng.int(REACHES[0], REACHES[1]), Math.floor(L / REACH_MIN_LEN)));
+  // reach boundaries: either n seeded pieces, or a flat piece round flatAt with the rest split either side
+  const cuts = (from: number, to: number, m: number): number[] => {
+    const wts = Array.from({ length: m }, () => rng.range(REACH_LEN_WEIGHT[0], REACH_LEN_WEIGHT[1]));
+    const sw = wts.reduce((acc, v) => acc + v, 0);
+    let acc = 0;
+    return wts.map((v) => { acc += v; return from + ((to - from) * acc) / sw; });
+  };
+  const layout = (): { ends: number[]; flat: number } => {
+    if (flatAt === undefined) return { ends: cuts(0, L, n), flat: rng.int(0, n - 1) };
+    const a = Math.max(0, flatAt - rng.range(CONFLUENCE_FLAT[0], CONFLUENCE_FLAT[1]) * k);
+    const b = Math.min(L, flatAt + rng.range(CONFLUENCE_FLAT[0], CONFLUENCE_FLAT[1]) * k);
+    const nUp = a > 0 ? Math.max(1, Math.round(((n - 1) * a) / (L - (b - a)))) : 0;
+    const nDown = b < L ? Math.max(1, n - 1 - nUp) : 0;
+    const ends = [...(nUp ? cuts(0, a, nUp) : []), b, ...(nDown ? cuts(b, L, nDown) : [])];
+    return { ends, flat: nUp };
+  };
+  let ends: number[] = [], rel: number[] = [];
+  let ok = false;
+  for (let tr = 0; tr < REACH_TRIES && !ok; tr++) {
+    const lay = layout();
+    ends = lay.ends;
+    ends[ends.length - 1] = L;
+    const m = ends.length;
+    if (m < 2) break;
+    const lens = ends.map((e, i) => e - (i === 0 ? 0 : ends[i - 1]));
+    // the steep reach keeps JOIN_CLEAR x k away from every tributary mouth (they join on gentler ground)
+    const cand: number[] = [];
+    for (let i = 0; i < m; i++) {
+      const s0 = (i === 0 ? 0 : ends[i - 1]) - JOIN_CLEAR * k, s1 = ends[i] + JOIN_CLEAR * k;
+      if (i !== lay.flat && joins.every((j) => j < s0 || j > s1)) cand.push(i);
+    }
+    if (!cand.length) continue;
+    const steep = cand[rng.int(0, cand.length - 1)];
+    rel = lens.map((_, i) => (i === lay.flat ? rng.range(REACH_FLAT[0], REACH_FLAT[1]) : i === steep ? 0 : rng.range(REACH_MID[0], REACH_MID[1])));
+    const rest = rel.reduce((acc, r, i) => acc + r * lens[i], 0);
+    rel[steep] = (L - rest) / lens[steep];
+    ok = rel[steep] >= REACH_STEEP[0] && rel[steep] <= REACH_STEEP[1];
+  }
+  if (!ok) {
+    // equal thirds, the flat third at flatAt when given; 0.3 flat, 1.8 steep, the remaining third balances
+    const third = Math.min(2, Math.max(0, flatAt === undefined ? 0 : Math.floor((3 * flatAt) / L)));
+    ends = [L / 3, (2 * L) / 3, L];
+    rel = [0, 0, 0];
+    rel[third] = 0.3;
+    rel[(third + 1) % 3] = 1.8;
+    rel[(third + 2) % 3] = 0.9;
+  }
+  const frac: number[] = [];
+  let d = 0;
+  for (let i = 0; i < ends.length; i++) { d += rel[i] * (ends[i] - (i === 0 ? 0 : ends[i - 1])); frac.push(d); }
+  return { ends, frac: frac.map((v) => v / d) };
+}
+
+/**
+ * Floor levels per course vertex.
+ * - 'river' falls from FLOOR_EXIT + fall at its source to FLOOR_EXIT at its mouth along the seeded reach profile
+ *   (mainProfile): flatter and steeper reaches, monotone.
+ * - 'river-b' (a Pittsburgh-like upstream main river) rises from the main floor height at the confluence at the
+ *   main river's gradient just upstream of the confluence (river A's last reach), so A and B floors match there.
+ * - A tributary starts at the main floor height at its join. While it runs on the main floor it keeps the main
+ *   floor's level beside it (the floors are one surface there); while its own floor still overlaps the main
+ *   floor (within main + tributary halfWidth) it rises at least to the main floor level beside it, so it never
+ *   carves below the main floor; beyond that it rises upstream at a seeded TRIB_RISE rate.
+ * Every floor is non-increasing downstream. Draw order: the profile first, then the tributary rates.
+ */
+function valleyFloors(c: Courses, rng: Rng): Partial<Record<Course['id'], ValleyFloor>> {
   const main = c.courses[0];
   const sm = vertexChainage(main.pts);
   const Lm = sm[sm.length - 1];
-  const slope = c.fall / Lm, top = FLOOR_EXIT + c.fall;
-  const mainLevel = (s: number): number => top - slope * Math.min(Lm, Math.max(0, s));
-  const floors: ValleyFloor[] = [{ id: main.id, s: sm, level: sm.map(mainLevel) }];
+  const top = FLOOR_EXIT + c.fall;
+  const bJoin = c.courses.find((q) => q.id === 'river-b')?.joinS;
+  const joins = c.courses.filter((q) => q.id.startsWith('tributary')).map((q) => q.joinS ?? 0);
+  const prof = mainProfile(Lm, Math.min(1, c.size / 15000), rng, joins, bJoin);
+  const reachOf = (s: number): number => {
+    let i = 0;
+    while (i < prof.ends.length - 1 && prof.ends[i] < s) i++;
+    return i;
+  };
+  const mainLevel = (s: number): number => {
+    const x = Math.min(Lm, Math.max(0, s)), i = reachOf(x);
+    const s0 = i === 0 ? 0 : prof.ends[i - 1], f0 = i === 0 ? 0 : prof.frac[i - 1];
+    return top - c.fall * (f0 + ((prof.frac[i] - f0) * (x - s0)) / (prof.ends[i] - s0));
+  };
+  /** Main floor gradient (m per m) of the reach holding chainage s (the upstream reach at a boundary). */
+  const mainGradient = (s: number): number => {
+    const i = reachOf(Math.min(Lm, Math.max(0, s)));
+    const s0 = i === 0 ? 0 : prof.ends[i - 1], f0 = i === 0 ? 0 : prof.frac[i - 1];
+    return (c.fall * (prof.frac[i] - f0)) / (prof.ends[i] - s0);
+  };
+  const floors: Partial<Record<Course['id'], ValleyFloor>> = { [main.id]: { id: main.id, s: sm, level: sm.map(mainLevel) } };
   for (const q of c.courses.slice(1)) {
     const s = vertexChainage(q.pts);
     const n = s.length;
     const level: number[] = new Array(n);
-    level[n - 1] = mainLevel(q.joinS ?? 0);
-    const rate = q.id === 'river-b' ? slope : rng.range(TRIB_RISE[0], TRIB_RISE[1]) / 1000;
+    const joinS = q.joinS ?? 0;
+    level[n - 1] = mainLevel(joinS);
+    const isB = q.id === 'river-b';
+    const rate = isB ? mainGradient(joinS) : rng.range(TRIB_RISE[0], TRIB_RISE[1]) / 1000;
     for (let i = n - 2; i >= 0; i--) {
       const up = level[i + 1] + rate * (s[i + 1] - s[i]);
-      const pr = q.id === 'river-b' ? null : projectToPolyline(main.pts, q.pts[i]);
-      level[i] = pr && pr.dist <= main.halfWidth ? Math.max(level[i + 1], mainLevel(pr.s)) : up;
+      if (isB) { level[i] = up; continue; }
+      const pr = projectToPolyline(main.pts, q.pts[i]);
+      if (pr.dist <= main.halfWidth) level[i] = Math.max(level[i + 1], mainLevel(pr.s));
+      else if (pr.dist <= main.halfWidth + q.halfWidth) level[i] = Math.max(up, mainLevel(pr.s));
+      else level[i] = up;
     }
-    floors.push({ id: q.id, s, level });
+    floors[q.id] = { id: q.id, s, level };
   }
   return floors;
 }
@@ -95,21 +201,48 @@ function forEachNear(
   const nb = Math.max(1, Math.ceil(size / BUCKET));
   const nodesPer = BUCKET / CELL;
   const h = (BUCKET * Math.SQRT2) / 2;
-  const dSeg = new Float64Array(nSeg);
+  // segments in runs of GROUP with a bounding circle: a cheap lower bound on the distance to each run
+  const GROUP = 8;
+  const nGrp = Math.ceil(nSeg / GROUP);
+  const gx = new Float64Array(nGrp), gy = new Float64Array(nGrp), gr = new Float64Array(nGrp), lb = new Float64Array(nGrp);
+  for (let g = 0; g < nGrp; g++) {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (let i = g * GROUP; i <= Math.min(nSeg, (g + 1) * GROUP); i++) {
+      const p = pts[i];
+      if (p.x < x0) x0 = p.x; if (p.x > x1) x1 = p.x; if (p.y < y0) y0 = p.y; if (p.y > y1) y1 = p.y;
+    }
+    gx[g] = (x0 + x1) / 2; gy[g] = (y0 + y1) / 2;
+    gr[g] = Math.sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0)) / 2;
+  }
   const cand: number[] = [];
   for (let by = 0; by < nb; by++) {
     for (let bx = 0; bx < nb; bx++) {
       const cx = (bx + 0.5) * BUCKET, cy = (by + 0.5) * BUCKET;
+      let lbMin = Infinity;
+      for (let g = 0; g < nGrp; g++) {
+        const ex = cx - gx[g], ey = cy - gy[g];
+        lb[g] = Math.max(0, Math.sqrt(ex * ex + ey * ey) - gr[g]);
+        if (lb[g] < lbMin) lbMin = lb[g];
+      }
+      if (lbMin - h >= reach) continue;
+      // exact distance from the centre, visiting only runs that could hold a nearer segment
       let dc = Infinity;
-      for (let i = 0; i < nSeg; i++) {
-        const d = Math.sqrt(segD2(i, cx, cy));
-        dSeg[i] = d;
-        if (d < dc) dc = d;
+      for (let g = 0; g < nGrp; g++) {
+        if (lb[g] >= dc) continue;
+        for (let i = g * GROUP; i < Math.min(nSeg, (g + 1) * GROUP); i++) {
+          const d = Math.sqrt(segD2(i, cx, cy));
+          if (d < dc) dc = d;
+        }
       }
       if (dc - h >= reach) continue;
       cand.length = 0;
       const lim = dc + 2 * h;
-      for (let i = 0; i < nSeg; i++) if (dSeg[i] <= lim) cand.push(i);
+      for (let g = 0; g < nGrp; g++) {
+        if (lb[g] > lim) continue;
+        for (let i = g * GROUP; i < Math.min(nSeg, (g + 1) * GROUP); i++) {
+          if (Math.sqrt(segD2(i, cx, cy)) <= lim) cand.push(i);
+        }
+      }
       // nodes whose bucket is (bx, by); the last row and column of nodes sit in the last bucket
       const i0 = bx * nodesPer, i1 = bx === nb - 1 ? w - 1 : Math.min(w - 1, (bx + 1) * nodesPer - 1);
       const j0 = by * nodesPer, j1 = by === nb - 1 ? w - 1 : Math.min(w - 1, (by + 1) * nodesPer - 1);
@@ -155,17 +288,21 @@ export function generateTerrain(seed: number, size: number): Terrain {
   const relief = height.slice();
 
   // Valleys: along each course a flat floor at the course level out to halfWidth, then a smoothstep side over
-  // FLOOR_RAMP x k up to the relief. Where valleys overlap the lower carving wins.
+  // FLOOR_RAMP x k up to the relief. Where valleys overlap the lower carving wins, except on the main river's own
+  // floor, which keeps the main floor level (other floors meet it there at that level; see valleyFloors).
   const ramp = FLOOR_RAMP * k;
+  const onMainFloor = new Uint8Array(w * h);
   courses.courses.forEach((c: Course, ci: number) => {
-    const lv = floors[ci].level;
+    const lv = floors[c.id]!.level;
     const hw = c.halfWidth;
     forEachNear(c.pts, size, w, hw + Math.max(ramp, DRUMLIN_CLEAR), (idx, d, seg, t) => {
-      const level = lv[seg] + (lv[seg + 1] - lv[seg]) * t;
-      const v = level + (relief[idx] - level) * smoothstep(hw, hw + ramp, d);
-      if (v < height[idx]) height[idx] = v;
       const o = smoothstep(hw, hw + DRUMLIN_CLEAR, d);
       if (o < open[idx]) open[idx] = o;
+      if (onMainFloor[idx]) return;
+      const level = lv[seg] + (lv[seg + 1] - lv[seg]) * t;
+      if (ci === 0 && d <= hw) { height[idx] = level; onMainFloor[idx] = 1; return; }
+      const v = level + (relief[idx] - level) * smoothstep(hw, hw + ramp, d);
+      if (v < height[idx]) height[idx] = v;
     });
   });
 

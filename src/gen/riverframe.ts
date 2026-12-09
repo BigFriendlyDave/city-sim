@@ -1,7 +1,6 @@
 import { perp } from '../core/geom';
 import type { Vec2 } from '../core/geom';
-import type { Course } from './courses';
-import type { Terrain } from '../model/types';
+import type { Course, Terrain } from '../model/types';
 // A local frame along a river polyline: chainage, downstream tangent and the normal towards the city bank.
 // Rules once written as compass directions (west, north) read this frame instead.
 
@@ -90,7 +89,7 @@ export function makeRiverFrame(pts: Vec2[], cityNormalSign: 1 | -1): RiverFrame 
 
 /** Carved valley floor height (m) on course `courseId` at chainage s (clamped to the course). */
 export function floorLevelAt(t: Terrain, courseId: Course['id'], s: number): number {
-  const f = t.floors.find((v) => v.id === courseId);
+  const f = t.floors[courseId];
   if (!f) throw new Error(`floorLevelAt: no course ${courseId}`);
   const n = f.s.length;
   if (s <= 0) return f.level[0];

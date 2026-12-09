@@ -4,45 +4,11 @@ import { datan2, dcos, dsin } from '../core/dmath';
 import { dist, norm, perp, pointAtChainage, polylineLength, projectToPolyline, segIntersect } from '../core/geom';
 import type { Vec2 } from '../core/geom';
 import { selfCrosses } from './geomutil';
+import type { Course, Courses, Edge } from '../model/types';
 // Seeded river course layout: which map edges the rivers enter and leave by, the smooth courses between
 // them, the city anchor and bank, and the tributary courses. Pure geometry: terrain is carved from this.
 
-export type Edge = 0 | 1 | 2 | 3; // 0 top (y=0), 1 right, 2 bottom, 3 left
-export type CourseKind = 'glasgow' | 'pittsburgh';
-export interface Course {
-  id: 'river' | 'river-b' | 'tributary-city' | 'tributary-far';
-  /** Upstream -> downstream, ~50 m spacing, smooth. */
-  pts: Vec2[];
-  /** Valley floor half-width (m). */
-  halfWidth: number;
-  /**
-   * River width multiplier: 1 for 'river' and the tributaries (which keep their own stage-1 width profile),
-   * PITT_UPSTREAM_WIDTH for 'river-b'. In a Pittsburgh-like city 'river' above `river-b.joinS` is upstream
-   * river A and takes PITT_UPSTREAM_WIDTH too; the router applies that from the chainage.
-   */
-  widthScale: number;
-  /** Chainage on 'river' where this course joins it. */
-  joinS?: number;
-}
-export interface Courses {
-  kind: CourseKind;
-  size: number;
-  /** 'river' first. */
-  courses: Course[];
-  /** One per upstream river ('river' first). */
-  entry: { p: Vec2; edge: Edge }[];
-  exit: { p: Vec2; edge: Edge };
-  /** Pittsburgh-like only. */
-  confluence?: Vec2;
-  /** Nominal centre point on the city bank. */
-  anchor: Vec2;
-  /** +1: city bank on the left of the downstream tangent (screen y-down: left = rotate tangent -90 deg). */
-  cityNormalSign: 1 | -1;
-  /** Total floor fall along 'river', 15-25 m. */
-  fall: number;
-  /** Layout tries used (Pittsburgh wedge retry, then the Glasgow-like fallback). */
-  attempts: number;
-}
+export type { Course, CourseKind, Courses, Edge } from '../model/types';
 
 const PI = 3.141592653589793;
 const DEG = PI / 180;
