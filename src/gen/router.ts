@@ -32,9 +32,10 @@ export interface RouteOpts {
   startHeading?: number; // radians; undefined = free
   endHeading?: number; // radians; undefined = free
   /**
-   * Cost of travelling a -> b, >= distance; Infinity = forbidden. It is called with the endpoints of
-   * straight moves of about `step` metres (and final connector legs), not with the smoothed path: the
-   * arc fillets deviate from those chords by up to ~2-7 m, so callers should buffer forbidden zones.
+   * Cost of travelling a -> b, >= distance; Infinity = forbidden. It is always called on segments
+   * no longer than one move (about `step` metres, see the module notes; longer connector legs are split),
+   * with the segment's endpoints, not with the smoothed path: the arc fillets deviate from those chords
+   * by up to ~2-7 m, so callers should buffer forbidden zones.
    */
   cost(a: Vec2, b: Vec2): number;
   /** Safety cap on expanded states; default max(50000, 400 * distance / moveLength) (a 15 km goal: 60000). */
@@ -46,6 +47,8 @@ export interface RouteOpts {
  * R = 1000). A goal closer than about 2L with fixed start/end headings may be unreachable (null).
  * Worst case (unreachable goal) costs about 3 cost() calls per expanded state, up to maxExpand states:
  * ~100k calls (~0.15 s with a trivial cost) for a 15 km goal at the default cap.
+ * A fixed endHeading roughly opposite the bearing to the goal can exceed the default cap (null); pass a larger
+ * `maxExpand` for such a route.
  */
 const len = (a: Vec2, b: Vec2): number => Math.sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y));
 
@@ -166,7 +169,22 @@ export function routeCurved(start: Vec2, goal: Vec2, opts: RouteOpts): Vec2[] | 
   const R = opts.minRadius;
   const step = opts.step ?? DEFAULT_STEP;
   const H = opts.headings ?? DEFAULT_HEADINGS;
-    const cost = opts.cost;
+  const rawCost = opts.cost;
+  /** cost() of a segment, evaluated in pieces of at most L so sparse-sampling costs stay valid on long legs. */
+  const cost = (a: Vec2, b: Vec2): number => {
+    const n = Math.max(1, Math.ceil(len(a, b) / L - 1e-9));
+    if (n === 1) return rawCost(a, b);
+    let total = 0;
+    let prev = a;
+    for (let i = 1; i <= n; i++) {
+      const q = i === n ? b : { x: a.x + ((b.x - a.x) * i) / n, y: a.y + ((b.y - a.y) * i) / n };
+      const c = rawCost(prev, q);
+      if (!(c < Infinity)) return Infinity;
+      total += c;
+      prev = q;
+    }
+    return total;
+  };
   const bin = TWO_PI / H;
   const halfTan = dsin(bin / 2) / dcos(bin / 2);
   const L = Math.max(step, 2 * R * halfTan);

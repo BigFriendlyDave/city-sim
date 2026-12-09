@@ -134,6 +134,17 @@ describe('routeCurved', () => {
     expect(calls).toBeLessThan(150_000);
   });
 
+  it('only passes move-length segments to cost, so sparse sampling cannot skip a band', () => {
+    const inBand = (q: Vec2): boolean => Math.abs(q.x - 1000) < 30 && Math.abs(q.y) < 600;
+    const sparse = (a: Vec2, b: Vec2): number => {
+      if (dist(a, b) > 200) throw new Error('segment longer than a move');
+      const m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      return inBand(a) || inBand(m) || inBand(b) ? Infinity : dist(a, b);
+    };
+    const p = must(routeCurved({ x: 0, y: 0 }, { x: 2000, y: 0 }, { minRadius: 400, startHeading: 0, endHeading: 0, cost: sparse }));
+    expect(resample(p, 5).filter(inBand)).toEqual([]);
+  });
+
   it('calls cost a bounded number of times', () => {
     let calls = 0;
     routeCurved({ x: 0, y: 0 }, { x: 15000, y: 0 }, { minRadius: 400, cost: (a, b) => { calls++; return dist(a, b); } });
