@@ -252,8 +252,8 @@ export function generateWater(seed: number, t: Terrain): Water {
   const canalBody: WaterBody | null = canalRoute
     ? { id: 'canal', kind: 'canal', centreline: canalRoute.pts, width: canalRoute.pts.map(() => 18), polygon: buffer(canalRoute.pts, canalRoute.pts.map(() => 18)) }
     : null;
-  const tribCourses = courses.courses.filter((c) => c.id.startsWith('tributary-')).map((c) => ({ pts: c.pts, halfWidth: c.halfWidth }));
-  bodies.push(...placeDocks(ctx, makeRng(deriveSeed(seed, 'water.docks')), tribCourses));
+  // the docks, on the city bank, keep out of the city-bank tributary's way (the far one's mouth is placed clear of them)
+  bodies.push(...placeDocks(ctx, makeRng(deriveSeed(seed, 'water.docks')), canalAvoid));
   const g = gridHalf(size);
   bodies.push(...buildTributaries({
     ...ctx, gridCentre: courses.anchor, gridR: g.r, gridEdgeS: ctx.centreS + g.hu, meanderVariation,

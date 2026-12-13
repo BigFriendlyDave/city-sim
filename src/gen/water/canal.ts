@@ -58,6 +58,10 @@ const POUND_MAX_EXPAND = 200_000;
 const CANAL_SELF_GAP = 70;
 /** Failed lock flights before the straight-flight fallback (each failure is a full router search). */
 const CANAL_FLIGHT_FAIL_LIMIT = 2;
+/** Failed lock flights over the whole canal search (every land rung and band), after which it stops: on a cramped map they recur. */
+const CANAL_FLIGHT_FAIL_TOTAL = 3;
+/** Expansion cap of one lock-flight search at full size; scaled by k^2 (the area it covers), at least a tenth. */
+const FLIGHT_MAX_EXPAND = 150_000;
 /** Levels per band whose cells join but whose curved pound fails, before the band is given up (each is a full search). */
 const CANAL_POUND_FAIL_LIMIT = 2;
 /**
@@ -125,18 +129,19 @@ export function canalBank(ctx: RiverContext, s: number): number {
  */
 export function routeCanal(t: Terrain, ctx: RiverContext, junction: Vec2, avoid: CanalAvoid[] = []): CanalRoute | null {
   const blocked = blockedCells(ctx, avoid);
+  const budget: FlightBudget = { fails: 0, dead: new Set() };
   // The tolerance first on each rung of land in turn; then the wider bands, where the narrowest found wins (the
   // stricter land on a tie). The unlimited band (and the straight flight) is only for the last rung.
   const last = CANAL_LAND_LADDER.length - 1;
   for (const landOpts of CANAL_LAND_LADDER) {
-    const r = routeCanalOn(t, ctx, junction, blocked, landOpts, [1], false);
+    const r = routeCanalOn(t, ctx, junction, blocked, budget, landOpts, [1], false);
     if (r) return r;
   }
   let best: CanalRoute | null = null;
   for (let i = 0; i <= last; i++) {
     const mults = CANAL_BAND_LADDER.slice(1).filter((m) => (m !== Infinity || i === last) && (!best || CANAL_CONTOUR_TOL * m < best.pound.band));
     if (!mults.length) break;
-    const r = routeCanalOn(t, ctx, junction, blocked, CANAL_LAND_LADDER[i], mults, i === last);
+    const r = routeCanalOn(t, ctx, junction, blocked, budget, CANAL_LAND_LADDER[i], mults, i === last);
     if (r && (!best || r.pound.band < best.pound.band)) best = r;
   }
   return best;
@@ -145,6 +150,8 @@ export function routeCanal(t: Terrain, ctx: RiverContext, junction: Vec2, avoid:
 export interface CanalRoute { pts: Vec2[]; pound: { length: number; band: number } }
 /** A course the canal keeps clear of: its points and half width. */
 export interface CanalAvoid { pts: Vec2[]; halfWidth: number }
+/** Lock flights that failed in one canal search: how many, and their starts (cell and heading) so none is retried. */
+interface FlightBudget { fails: number; dead: Set<string> }
 
 /** Cells (GRID) within an avoided course's half width plus CANAL_TRIB_GAP (x k) of its line. */
 function blockedCells(ctx: RiverContext, avoid: CanalAvoid[]): Uint8Array {
@@ -171,7 +178,7 @@ function blockedCells(ctx: RiverContext, avoid: CanalAvoid[]): Uint8Array {
   return out;
 }
 
-function routeCanalOn(t: Terrain, ctx: RiverContext, junction: Vec2, blocked: Uint8Array, landOpts: { margin: number; v: [number, number] }, mults: number[], last: boolean): CanalRoute | null {
+function routeCanalOn(t: Terrain, ctx: RiverContext, junction: Vec2, blocked: Uint8Array, budget: FlightBudget, landOpts: { margin: number; v: [number, number] }, mults: number[], last: boolean): CanalRoute | null {
   const { size, k } = ctx;
   const R = CANAL_MIN_RADIUS * k;
   const step = k < 1 ? Math.max(CANAL_MIN_STEP, 100 * k) : 100;
@@ -331,7 +338,7 @@ function routeCanalOn(t: Terrain, ctx: RiverContext, junction: Vec2, blocked: Ui
   }
   const reachable = (q: Vec2): boolean => reach[Math.min(n - 1, Math.floor(q.y / GRID)) * n + Math.min(n - 1, Math.floor(q.x / GRID))] === 1;
   const flightFrom = (top: Vec2, heading: number): Vec2[] | null => !reachable(top) ? null : routeCurved(top, junction, {
-    minRadius: R, step, startHeading: heading, maxExpand: 150_000,
+    minRadius: R, step, startHeading: heading, maxExpand: Math.round(FLIGHT_MAX_EXPAND * Math.max(0.1, k * k)),
     cost(a, b) {
       const l = dist(a, b);
       const m = Math.max(1, Math.ceil(l / CANAL_SAMPLE));
@@ -380,8 +387,12 @@ function routeCanalOn(t: Terrain, ctx: RiverContext, junction: Vec2, blocked: Ui
         continue;
       }
       firstPound = firstPound ?? pound;
-      const flight = flightFrom(pound[pound.length - 1], endHeading(pound));
+      if (budget.fails >= CANAL_FLIGHT_FAIL_TOTAL) break bands;
+      const top = pound[pound.length - 1], heading = endHeading(pound);
+      const key = `${Math.floor(top.x / GRID)},${Math.floor(top.y / GRID)},${Math.round(heading * 8)}`;
+      const flight = budget.dead.has(key) ? null : flightFrom(top, heading);
       if (!flight) {
+        if (!budget.dead.has(key)) { budget.dead.add(key); budget.fails++; }
         // a junction no flight reaches fails every try (each a full router search): give up early for the fallback
         if (++flightFails >= CANAL_FLIGHT_FAIL_LIMIT && !clean.length) break bands;
         continue;
