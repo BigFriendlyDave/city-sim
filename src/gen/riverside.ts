@@ -189,19 +189,40 @@ function makeDist(size: number, rivers: WaterBody[]): (p: Vec2) => number {
   const nbk = Math.max(1, Math.ceil(size / BUCKET));
   const h = (BUCKET * Math.SQRT2) / 2;
   const cand: Int32Array[] = new Array(nbk * nbk);
-  const dSq = new Float64Array(nSeg);
+  // segments in runs of GROUP with a bounding circle: a lower bound on the distance to any segment of a run, so
+  // runs that cannot hold the nearest segment, or a candidate, are skipped (the lists are unchanged)
+  const GROUP = 8;
+  const nGrp = Math.ceil(nSeg / GROUP);
+  const gx = new Float64Array(nGrp), gy = new Float64Array(nGrp), gr = new Float64Array(nGrp), lb = new Float64Array(nGrp);
+  for (let g = 0; g < nGrp; g++) {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (let i = g * GROUP; i < Math.min(nSeg, (g + 1) * GROUP); i++) {
+      for (const q of [segA[i], segB[i]]) { if (q.x < x0) x0 = q.x; if (q.x > x1) x1 = q.x; if (q.y < y0) y0 = q.y; if (q.y > y1) y1 = q.y; }
+    }
+    gx[g] = (x0 + x1) / 2; gy[g] = (y0 + y1) / 2;
+    gr[g] = Math.sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0)) / 2;
+  }
   for (let by = 0; by < nbk; by++) {
     for (let bx = 0; bx < nbk; bx++) {
       const c = { x: (bx + 0.5) * BUCKET, y: (by + 0.5) * BUCKET };
+      for (let g = 0; g < nGrp; g++) {
+        const ex = c.x - gx[g], ey = c.y - gy[g];
+        lb[g] = Math.max(0, Math.sqrt(ex * ex + ey * ey) - gr[g]);
+      }
       let dc = Infinity;
-      for (let i = 0; i < nSeg; i++) {
-        const d = segDist(c, segA[i], segB[i]);
-        dSq[i] = d;
-        if (d < dc) dc = d;
+      for (let g = 0; g < nGrp; g++) {
+        if (lb[g] >= dc) continue;
+        for (let i = g * GROUP; i < Math.min(nSeg, (g + 1) * GROUP); i++) {
+          const d = segDist(c, segA[i], segB[i]);
+          if (d < dc) dc = d;
+        }
       }
       const lim = dc + 2 * h;
       const list: number[] = [];
-      for (let i = 0; i < nSeg; i++) if (dSq[i] <= lim) list.push(i);
+      for (let g = 0; g < nGrp; g++) {
+        if (lb[g] > lim) continue;
+        for (let i = g * GROUP; i < Math.min(nSeg, (g + 1) * GROUP); i++) if (segDist(c, segA[i], segB[i]) <= lim) list.push(i);
+      }
       cand[by * nbk + bx] = Int32Array.from(list);
     }
   }

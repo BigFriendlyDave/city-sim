@@ -257,14 +257,15 @@ check(1, 15000);
 check(2, 15000);
 
 // every station has an entrance: full size seeds 1-3 (1 and 2 above) and the size-6000 leftovers from project 1
-for (const [seed, size] of [[3, 15000], [5, 6000], [8, 6000]]) {
+for (const [seed, size] of [[3, 15000], [5, 6000], [8, 6000], [43, 6000]]) {
   describe(`station entrances seed ${seed} size ${size}`, () => {
     it('every station has an entrance', () => {
       const p = runPipeline(seed, { size }) as Required<Pipeline>;
       const widened: number[] = [];
       checkEntrances(p, walkReach(p), widened);
-      // seed 8 (size 6000) has an underground station with no street node within 150 m: its entrance search widened
-      if (seed === 8) expect(widened.length, 'widened underground entrances').toBeGreaterThan(0);
+      // seed 43 (size 6000) has an underground station with no street node within 150 m: its entrance search widened
+      // (seed 8 until version 3; no other seed 1-60 at this size needs it)
+      if (seed === 43) expect(widened.length, 'widened underground entrances').toBeGreaterThan(0);
     }, 120000);
   });
 }

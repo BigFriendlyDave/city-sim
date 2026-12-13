@@ -43,11 +43,15 @@ describe('cross-engine determinism', () => {
     expect(q.h).toBe(hashCity(city));
   }, 300_000);
 
-  // Seed 5 at size 3000 misses most stage-1 paths; seed 4 at size 9000 has a low-level line, river meanders
-  // and several motorway spurs. Water bodies, water graph, rail and roads up to the rail stage (~35 s in QuickJS).
-  it('QuickJS and V8 agree on stage-1 water, rail and roads (seed 4, size 9000)', async () => {
-    const q = await runInQuickJS(resolve(here, 'stage1hash.ts'), 'gen.stage1Hash(4, 9000)', 240_000);
-    const v = stage1Hash(4, 9000);
+  // Seed 5 at size 3000 misses most stage-1 paths. Seed 8 at size 9000 is Pittsburgh-like (two rivers meeting at
+  // the city) with its river entering through the top edge (edge 0), a low-level line and motorway spurs. Water
+  // bodies (with levels and upstream names), land regions, water graph, rail and roads up to the rail stage.
+  it('QuickJS and V8 agree on stage-1 water, rail and roads (seed 8, size 9000)', async () => {
+    const q = await runInQuickJS(resolve(here, 'stage1hash.ts'), 'gen.stage1Hash(8, 9000)', 240_000);
+    const v = stage1Hash(8, 9000);
+    expect(v.bodies).toBeGreaterThan(0);
+    expect(v.pittsburgh).toBe(true);
+    expect(v.entryEdge).toBe(0);
     expect(v.lowlevel).toBeGreaterThan(0);
     expect(q).toEqual(v);
   }, 300_000);

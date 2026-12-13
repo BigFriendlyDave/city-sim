@@ -15,13 +15,15 @@ export const NUMBER_MIN_Z = 8;
 export const RIVER_MIN_Z = 2;
 export const TRIBUTARY_MIN_Z = 2;
 /**
- * Water names: candidate anchors every WATER_LABEL_STEP of chainage; the first free one in view is
- * used, then the next repeat waits at least WATER_LABEL_GAP (m) or WATER_LABEL_GAP_WIDTHS label
- * widths on screen, whichever is longer. A label's angle is the chord across its own length; the
- centreline is sampled every WATER_LABEL_SAMPLE (m, at least 8 samples) to keep it within half the
- font height (plus the water's half-width) of the text axis; see fitWaterLabel.
+ * Water names: candidate anchors every WATER_LABEL_STEP of chainage (at least WATER_LABEL_MIN_CANDS on a
+ * line); the first free one in view is used, then the next repeat waits at least WATER_LABEL_GAP (m) or
+ * WATER_LABEL_GAP_WIDTHS label widths on screen, whichever is longer. A label's angle is the chord across
+ * its own length; the centreline is sampled every WATER_LABEL_SAMPLE (m, at least 8 samples), and at every
+ * vertex, to keep it within half the font height (plus the water's half-width) of the text axis; see
+ * fitWaterLabel.
  */
 const WATER_LABEL_STEP = 100;
+const WATER_LABEL_MIN_CANDS = 40;
 const WATER_LABEL_GAP = 2500;
 const WATER_LABEL_GAP_WIDTHS = 3;
 const WATER_LABEL_SPAN = 1.05;
@@ -88,19 +90,52 @@ function longestRun(line: Vec2[]): { s0: number; s1: number } | null {
 /** A named river or tributary, longest first: cumulative chainage, and candidate label centres every WATER_LABEL_STEP. */
 interface WaterLine { name: string; line: Vec2[]; width: number[]; cum: number[]; L: number; minZ: number; cands: number[] }
 
+function cumulativeOf(line: Vec2[]): number[] {
+  const cum = [0];
+  for (let i = 1; i < line.length; i++) cum.push(cum[i - 1] + dist(line[i - 1], line[i]));
+  return cum;
+}
+
+/** The reach of a centreline (with its widths) between chainages s0 < s1. */
+function reach(line: Vec2[], width: number[], cum: number[], s0: number, s1: number): { line: Vec2[]; width: number[] } {
+  const at = (s: number): { p: Vec2; w: number } => {
+    let i = 1;
+    while (i < cum.length - 1 && cum[i] < s) i++;
+    const l = cum[i] - cum[i - 1], t = l > 0 ? Math.max(0, Math.min(1, (s - cum[i - 1]) / l)) : 0;
+    const w0 = width[i - 1] ?? 0, w1 = width[i] ?? w0;
+    return { p: { x: line[i - 1].x + (line[i].x - line[i - 1].x) * t, y: line[i - 1].y + (line[i].y - line[i - 1].y) * t }, w: w0 + (w1 - w0) * t };
+  };
+  const a = at(s0), b = at(s1);
+  const out = { line: [a.p], width: [a.w] };
+  for (let i = 0; i < line.length; i++) if (cum[i] > s0 && cum[i] < s1) { out.line.push(line[i]); out.width.push(width[i] ?? a.w); }
+  out.line.push(b.p); out.width.push(b.w);
+  return out;
+}
+
+/**
+ * The named water lines: rivers and tributaries; a Pittsburgh-like 'river' whose reach above the confluence has
+ * its own name (`nameUpstream`, above chainage `splitS`) is two lines, each named for its reach.
+ */
 function waterLines(water: WaterBody[]): WaterLine[] {
-  return water.filter((wb) => wb.name && wb.centreline.length >= 2 && (wb.kind === 'river' || wb.kind === 'tributary'))
-    .map((wb) => {
-      const cum = [0];
-      for (let i = 1; i < wb.centreline.length; i++) cum.push(cum[i - 1] + dist(wb.centreline[i - 1], wb.centreline[i]));
-      return { wb, cum, L: cum[cum.length - 1] };
-    })
-    .sort((p, q) => q.L - p.L || (p.wb.id < q.wb.id ? -1 : p.wb.id > q.wb.id ? 1 : 0))
-    .map(({ wb, cum, L }) => {
-      const n = Math.max(1, Math.floor(L / WATER_LABEL_STEP));
+  const lines: { id: string; name: string; line: Vec2[]; width: number[]; river: boolean }[] = [];
+  for (const wb of water) {
+    if (!wb.name || wb.centreline.length < 2 || (wb.kind !== 'river' && wb.kind !== 'tributary')) continue;
+    const river = wb.kind === 'river';
+    const cum = cumulativeOf(wb.centreline), L = cum[cum.length - 1];
+    if (wb.nameUpstream && wb.splitS !== undefined && wb.splitS > 0 && wb.splitS < L) {
+      lines.push({ id: `${wb.id}:up`, name: wb.nameUpstream, ...reach(wb.centreline, wb.width, cum, 0, wb.splitS), river });
+      lines.push({ id: wb.id, name: wb.name, ...reach(wb.centreline, wb.width, cum, wb.splitS, L), river });
+    } else lines.push({ id: wb.id, name: wb.name, line: wb.centreline, width: wb.width, river });
+  }
+  return lines
+    .map((x) => { const cum = cumulativeOf(x.line); return { x, cum, L: cum[cum.length - 1] }; })
+    .sort((p, q) => q.L - p.L || (p.x.id < q.x.id ? -1 : p.x.id > q.x.id ? 1 : 0))
+    .map(({ x, cum, L }) => {
+      // short lines (small maps' winding tributaries) get at least WATER_LABEL_MIN_CANDS candidates
+      const n = Math.max(1, Math.floor(L / WATER_LABEL_STEP), WATER_LABEL_MIN_CANDS);
       const cands: number[] = [];
       for (let k = 0; k < n; k++) cands.push((L * (k + 0.5)) / n);
-      return { name: wb.name!, line: wb.centreline, width: wb.width, cum, L, minZ: wb.kind === 'river' ? RIVER_MIN_Z : TRIBUTARY_MIN_Z, cands };
+      return { name: x.name, line: x.line, width: x.width, cum, L, minZ: x.river ? RIVER_MIN_Z : TRIBUTARY_MIN_Z, cands };
     });
 }
 
@@ -140,14 +175,19 @@ function fitWaterLabel(wl: WaterLine, s: number, lenM: number, tolM: number): { 
   const ux = (b.x - a.x) / cl, uy = (b.y - a.y) / cl;
   // feasible sideways slides: for each sample, |offset - slide| <= tol + half-width
   let lo = -Infinity, hi = Infinity;
-  const steps = Math.max(8, Math.ceil((2 * d) / WATER_LABEL_SAMPLE));
-  for (let k = 0; k <= steps; k++) {
-    const p = sampleWater(wl, s - d + (2 * d * k) / steps);
+  const keep = (p: { x: number; y: number; w: number }): boolean => {
     const off = (p.x - a.x) * uy - (p.y - a.y) * ux;
     const r = tolM + p.w / 2;
     if (off - r > lo) lo = off - r;
     if (off + r < hi) hi = off + r;
-    if (lo > hi) return null;
+    return lo <= hi;
+  };
+  const steps = Math.max(8, Math.ceil((2 * d) / WATER_LABEL_SAMPLE));
+  for (let k = 0; k <= steps; k++) if (!keep(sampleWater(wl, s - d + (2 * d * k) / steps))) return null;
+  // and every centreline vertex over the span: a winding tributary's wiggles are shorter than the sample step
+  for (let i = 0; i < wl.line.length; i++) {
+    if (wl.cum[i] <= s - d || wl.cum[i] >= s + d) continue;
+    if (!keep({ x: wl.line[i].x, y: wl.line[i].y, w: wl.width[i] ?? 0 })) return null;
   }
   const slide = (lo + hi) / 2;
   let angle = Math.atan2(uy, ux);

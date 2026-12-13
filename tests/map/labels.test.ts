@@ -57,6 +57,55 @@ function corridorMiss(l: WaterLabel, wb: WaterBody, cam: Camera): number {
   return worst;
 }
 
+/** The body a label names: by its name, or a Pittsburgh-like 'river' by its upstream reach's name. */
+function bodyOf(water: WaterBody[], name: string): WaterBody {
+  return water.find((b) => b.name === name) ?? water.find((b) => b.nameUpstream === name)!;
+}
+
+/** Chainage along wb's centreline of the point nearest p. */
+function chainageNear(wb: WaterBody, p: { x: number; y: number }): number {
+  const c = wb.centreline;
+  let best = Infinity, at = 0, acc = 0;
+  for (let i = 1; i < c.length; i++) {
+    const ax = c[i - 1].x, ay = c[i - 1].y, dx = c[i].x - ax, dy = c[i].y - ay;
+    const l2 = dx * dx + dy * dy, l = Math.sqrt(l2);
+    const t = l2 === 0 ? 0 : Math.max(0, Math.min(1, ((p.x - ax) * dx + (p.y - ay) * dy) / l2));
+    const d = Math.hypot(ax + dx * t - p.x, ay + dy * t - p.y);
+    if (d < best) { best = d; at = acc + l * t; }
+    acc += l;
+  }
+  return at;
+}
+
+describe('water labels in a Pittsburgh-like city', () => {
+  // seed 8: river A (upstream name) and river B meet at the city; the joined river takes another name
+  it('seed 8 full size: labels river B and both names of the main river, each on its own reach, on the map', () => {
+    const size = 15000;
+    const water = generateWater(8, generateTerrain(8, size)).bodies;
+    nameRivers(8, water);
+    const main = water.find((b) => b.id === 'river')!, b = water.find((x) => x.id === 'river-b')!;
+    expect(main.nameUpstream).toBeDefined();
+    expect(main.nameUpstream).not.toBe(main.name);
+    const cam = new Camera(size);
+    cam.resize(1280, 800);
+    cam.fit();
+    const labels = placeWaterLabels(water, cam, cam.zoomLevel(), measure, new Placed());
+    console.log(`Pittsburgh seed 8: ${labels.map((l) => `${l.name} @${Math.round(l.x)},${Math.round(l.y)}`).join('; ')}`);
+    const named = (n: string | undefined): WaterLabel[] => labels.filter((l) => l.name === n);
+    expect(named(b.name).length).toBeGreaterThanOrEqual(1);
+    expect(named(main.name).length).toBeGreaterThanOrEqual(1);
+    expect(named(main.nameUpstream).length).toBeGreaterThanOrEqual(1);
+    // the upstream name only above the confluence, the joined name only below it
+    for (const l of named(main.nameUpstream)) expect(chainageNear(main, cam.toWorld(l.x, l.y))).toBeLessThan(main.splitS!);
+    for (const l of named(main.name)) expect(chainageNear(main, cam.toWorld(l.x, l.y))).toBeGreaterThan(main.splitS!);
+    const m0 = cam.toScreen(0, 0), m1 = cam.toScreen(size, size);
+    for (const l of labels) {
+      expect(l.box.x0 >= m0.x && l.box.y0 >= m0.y && l.box.x1 <= m1.x && l.box.y1 <= m1.y, `${l.name} on the map`).toBe(true);
+      expect(corridorMiss(l, bodyOf(water, l.name), cam), `${l.name} along the water`).toBeLessThanOrEqual(0.5);
+    }
+  }, 60000);
+});
+
 describe('water labels at whole-city zoom', () => {
   for (const [seed, size] of [[1, 15000], [1, 4000], [2, 15000]]) {
     it(`seed ${seed} size ${size}: both tributaries named, main river at least twice, labels on the map and along the water`, () => {
@@ -82,7 +131,7 @@ describe('water labels at whole-city zoom', () => {
         const at = `${labels[i].name} at ${Math.round(labels[i].x)},${Math.round(labels[i].y)}`;
         if (!(a.x0 >= 0 && a.y0 >= 0 && a.x1 <= cam.w && a.y1 <= cam.h)) bad.push(`${at} off screen`);
         if (!(a.x0 >= m0.x && a.y0 >= m0.y && a.x1 <= m1.x && a.y1 <= m1.y)) bad.push(`${at} off the map`);
-        const miss = corridorMiss(labels[i], water.find((b) => b.name === labels[i].name)!, cam);
+        const miss = corridorMiss(labels[i], bodyOf(water, labels[i].name), cam);
         if (miss > 0.5) bad.push(`${at} leaves the water by ${miss.toFixed(1)} px`);
         for (let j = i + 1; j < labels.length; j++) {
           const b = labels[j].box;

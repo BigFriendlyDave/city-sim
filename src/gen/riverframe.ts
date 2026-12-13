@@ -4,6 +4,10 @@ import type { Course, Terrain } from '../model/types';
 // A local frame along a river polyline: chainage, downstream tangent and the normal towards the city bank.
 // Rules once written as compass directions (west, north) read this frame instead.
 
+/** project() scans every segment below this many; above, it skips runs of GROUP segments by a bound (same result). */
+const INDEX_FROM = 32;
+const GROUP = 8;
+
 export interface RiverFrame {
   length: number;
   pointAt(s: number): Vec2;
@@ -47,6 +51,24 @@ export function makeRiverFrame(pts: Vec2[], cityNormalSign: 1 | -1): RiverFrame 
     return lo;
   };
 
+  /** Segments in runs of GROUP, each with a bounding circle, built on the first project() of a long polyline. */
+  const lbs = new Float64Array(Math.ceil(nSeg / GROUP));
+  let groups: { gx: Float64Array; gy: Float64Array; gr: Float64Array } | undefined;
+  const buildGroups = (): { gx: Float64Array; gy: Float64Array; gr: Float64Array } => {
+    const nG = Math.ceil(nSeg / GROUP);
+    const gx = new Float64Array(nG), gy = new Float64Array(nG), gr = new Float64Array(nG);
+    for (let g = 0; g < nG; g++) {
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (let k = g * GROUP; k <= Math.min(nSeg, (g + 1) * GROUP); k++) {
+        const p = pts[k];
+        if (p.x < x0) x0 = p.x; if (p.x > x1) x1 = p.x; if (p.y < y0) y0 = p.y; if (p.y > y1) y1 = p.y;
+      }
+      gx[g] = (x0 + x1) / 2; gy[g] = (y0 + y1) / 2;
+      gr[g] = Math.sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0)) / 2;
+    }
+    return { gx, gy, gr };
+  };
+
   const tangentAt = (s: number): Vec2 => {
     const d = dirs[segOf(clampS(s))];
     return { x: d.x, y: d.y };
@@ -66,8 +88,8 @@ export function makeRiverFrame(pts: Vec2[], cityNormalSign: 1 | -1): RiverFrame 
       return { x: n.x * cityNormalSign, y: n.y * cityNormalSign };
     },
     project(q) {
-      let bestD2 = Infinity, bestS = 0, bestSide = 1;
-      for (let i = 0; i < nSeg; i++) {
+      let bestD2 = Infinity, bestI = -1, bestT = 0;
+      const tryOne = (i: number): void => {
         const ax = pts[i].x, ay = pts[i].y;
         const dx = pts[i + 1].x - ax, dy = pts[i + 1].y - ay;
         const l2 = dx * dx + dy * dy;
@@ -75,13 +97,34 @@ export function makeRiverFrame(pts: Vec2[], cityNormalSign: 1 | -1): RiverFrame 
         t = t < 0 ? 0 : t > 1 ? 1 : t;
         const ex = q.x - (ax + dx * t), ey = q.y - (ay + dy * t);
         const d2 = ex * ex + ey * ey;
-        if (d2 < bestD2) {
-          bestD2 = d2;
-          bestS = cum[i] + (cum[i + 1] - cum[i]) * t;
-          // left of travel, as projectToPolyline
-          bestSide = (q.x - ax) * dy - (q.y - ay) * dx >= 0 ? 1 : -1;
+        // the nearest segment, ties to the lowest index (as a scan in order would keep the first)
+        if (d2 < bestD2 || (d2 === bestD2 && i < bestI)) { bestD2 = d2; bestI = i; bestT = t; }
+      };
+      if (nSeg < INDEX_FROM) {
+        for (let i = 0; i < nSeg; i++) tryOne(i);
+      } else {
+        // a lower bound per run of segments: the run nearest by its bound first, then every run whose bound is
+        // not beyond the best distance so far (a run further than that cannot hold the nearest segment, or a tie)
+        const G = groups ??= buildGroups();
+        const nG = G.gx.length;
+        let g0 = 0, lb0 = Infinity;
+        for (let g = 0; g < nG; g++) {
+          const ex = q.x - G.gx[g], ey = q.y - G.gy[g];
+          const lb = Math.sqrt(ex * ex + ey * ey) - G.gr[g];
+          lbs[g] = lb;
+          if (lb < lb0) { lb0 = lb; g0 = g; }
+        }
+        for (let i = g0 * GROUP; i < Math.min(nSeg, (g0 + 1) * GROUP); i++) tryOne(i);
+        for (let g = 0; g < nG; g++) {
+          if (g === g0 || lbs[g] > Math.sqrt(bestD2)) continue;
+          for (let i = g * GROUP; i < Math.min(nSeg, (g + 1) * GROUP); i++) tryOne(i);
         }
       }
+      const i = bestI;
+      const ax = pts[i].x, ay = pts[i].y, dx = pts[i + 1].x - ax, dy = pts[i + 1].y - ay;
+      const bestS = cum[i] + (cum[i + 1] - cum[i]) * bestT;
+      // left of travel, as projectToPolyline
+      const bestSide = (q.x - ax) * dy - (q.y - ay) * dx >= 0 ? 1 : -1;
       return { s: bestS, d: Math.sqrt(bestD2) * bestSide * cityNormalSign };
     },
   };

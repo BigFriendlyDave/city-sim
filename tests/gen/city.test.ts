@@ -57,8 +57,8 @@ describe('generateCity', () => {
     expect(c.transfers.length).toBeGreaterThan(0);
   });
 
-  it('generator version is 2', () => {
-    expect(GENERATOR_VERSION).toBe(2);
+  it('generator version is 3', () => {
+    expect(GENERATOR_VERSION).toBe(3);
   });
 
   it('full size seed 1 finishes within 12 s (logs stage timings) with at least 150,000 plots', () => {
