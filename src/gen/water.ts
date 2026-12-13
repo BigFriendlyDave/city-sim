@@ -4,7 +4,7 @@ import { norm, perp, dist, pointAtChainage, polylineLength, projectToPolyline } 
 import { datan2, dcos, dsin } from '../core/dmath';
 import type { Vec2 } from '../core/geom';
 import { heightAt } from './terrain';
-import { buildNorthSide, buildRiverSide } from './riverside';
+import { buildRiverSide } from './riverside';
 import { floorLevelAt, makeRiverFrame } from './riverframe';
 import type { RiverFrame } from './riverframe';
 import { meanderLine } from './meander';
@@ -68,10 +68,9 @@ export interface Water {
   bodies: WaterBody[];
   graph: { nodes: WaterNode[]; edges: WaterEdge[] };
   isWater(x: number, y: number): boolean;
-  /**
-   * Interim (until the compass-based readers move to region/frame): 1 for the side of 'river' reached from the
-   * top edge ("north"), -1 for the other, valid for looping rivers.
-   */
+  /** Water other than the canal (rivers, tributaries, docks): the city grid stays out of it and bridges the canal. */
+  isOpenWater(x: number, y: number): boolean;
+  /** 1 on the city's region (region 0, where the centre is placed), -1 on every other: stage-1 readers keep working. */
   side(p: Vec2): 1 | -1;
   /** Land region cut out by the river bodies: 0 is the city's (anchor's) region. */
   region(p: Vec2): number;
@@ -252,8 +251,6 @@ export function generateWater(seed: number, t: Terrain): Water {
   const sides = buildRiverSide(size, bodies.slice(), courses.anchor);
   const region = sides.region;
   const frame = makeRiverFrame(riverPts, courses.cityNormalSign);
-  // Interim: the compass-based rules below (and rail, roads, centre via Water.side) still mean north by side 1.
-  const rs = buildNorthSide(size, river);
 
   // ---- Canal, docks and tributaries, placed in river terms: "downstream" is chainage on the main course,
   // the centre is the nominal one (Courses.anchor) and "the city bank" the course frame's normal side.
@@ -369,5 +366,6 @@ export function generateWater(seed: number, t: Terrain): Water {
   }
 
   const raster = rasterise(bodies.map((b) => b.polygon), size);
-  return { bodies, graph: { nodes, edges }, isWater: raster.isWater, side: rs.side, region, frame, riverDist: rs.dist, canalPound };
+  const open = canalBody ? rasterise(bodies.filter((b) => b.kind !== 'canal').map((b) => b.polygon), size) : raster;
+  return { bodies, graph: { nodes, edges }, isWater: raster.isWater, isOpenWater: open.isWater, side: sides.side, region, frame, riverDist: sides.dist, canalPound };
 }

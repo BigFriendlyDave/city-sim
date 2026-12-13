@@ -168,13 +168,18 @@ export function placeOpenSpaces(w: PlotWorld): void {
     const n = Math.floor(L / RIVER_PARK_STEP) + 1;
     /** Ground already inside an earlier strip (the two banks of a tight meander can reach each other). */
     const taken = (x: number, y: number): boolean => openMask[Math.floor(y / PCELL) * PN + Math.floor(x / PCELL)] === 1;
+    /** The strips kept so far: the mask is coarse, so a strip is also checked exactly against them before it is kept. */
+    const strips: Vec2[][] = [];
+    const meets = (poly: Vec2[]): boolean =>
+      strips.some((o) => poly.some((v) => pointInPolygon(v, o)) || o.some((v) => pointInPolygon(v, poly)));
     for (const side of [1, -1]) {
       const ph1 = r.range(0, TAU), ph2 = r.range(0, TAU);
       const inner: Vec2[] = [], outer: Vec2[] = [];
       const flush = (): void => {
         if (outer.length * RIVER_PARK_STEP >= RIVER_PARK_MIN_RUN) {
           const poly = outer.concat(inner.slice().reverse());
-          if (Math.abs(polygonArea(poly)) >= PARK_MIN_AREA) {
+          if (Math.abs(polygonArea(poly)) >= PARK_MIN_AREA && !meets(poly)) {
+            strips.push(poly);
             stampOpen(poly);
             w.registerOpen(poly, w.openSpaces.length);
             w.openSpaces.push({ id: `park-${w.openSpaces.length}`, kind: 'park', polygon: poly, name });
