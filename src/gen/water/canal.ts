@@ -331,7 +331,7 @@ function routeCanalOn(t: Terrain, ctx: RiverContext, junction: Vec2, blocked: Ui
   }
   const reachable = (q: Vec2): boolean => reach[Math.min(n - 1, Math.floor(q.y / GRID)) * n + Math.min(n - 1, Math.floor(q.x / GRID))] === 1;
   const flightFrom = (top: Vec2, heading: number): Vec2[] | null => !reachable(top) ? null : routeCurved(top, junction, {
-    minRadius: R, step, startHeading: heading, maxExpand: 400_000,
+    minRadius: R, step, startHeading: heading, maxExpand: 150_000,
     cost(a, b) {
       const l = dist(a, b);
       const m = Math.max(1, Math.ceil(l / CANAL_SAMPLE));
@@ -395,7 +395,8 @@ function routeCanalOn(t: Terrain, ctx: RiverContext, junction: Vec2, blocked: Ui
       return { pts: pick.canal, pound: { length: pick.poundLen, band } };
     }
   }
-  if (!firstPound || !last) return null;
+  // a small map with no clean route has no canal (the straight flight would cross what the router kept clear of)
+  if (!firstPound || !last || k < 1) return null;
   // nothing clean: the first pound with a straight flight (it can break the radius, but never the network)
   const top = firstPound[firstPound.length - 1];
   const legs = Math.max(2, Math.ceil(dist(top, junction) / step));
