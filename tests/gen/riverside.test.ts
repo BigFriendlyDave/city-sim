@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { buildRiverSide } from '../../src/gen/riverside';
+import { buildNorthSide, buildRiverSide } from '../../src/gen/riverside';
 import { buildToDistricts } from './helpers';
 import { layoutCourses } from '../../src/gen/courses';
 import { norm, perp } from '../../src/core/geom';
@@ -202,3 +202,19 @@ function checkLayout(c: ReturnType<typeof layoutCourses>, S: number, kinds: Set<
   expect(seen.size, tag).toBe(c.kind === 'pittsburgh' ? 3 : 2);
   kinds.add(c.kind);
 }
+
+describe('buildNorthSide (interim, until Tasks 4-7 read regions)', () => {
+  it('keeps the old meaning: 1 is the side reached from the top edge', () => {
+    const river = loopingRiver();
+    const ns = buildNorthSide(SIZE, river);
+    expect(ns.side({ x: 200, y: 200 })).toBe(1);
+    expect(ns.side({ x: 200, y: 3800 })).toBe(-1);
+    expect(ns.side({ x: 2800, y: 1500 })).toBe(-1); // inside the loop, open to the south
+    expect(ns.side({ x: 3500, y: 1965 })).toBe(1);
+    expect(ns.side({ x: 3500, y: 2045 })).toBe(-1);
+    // unlike buildRiverSide, the anchor plays no part: a southern city still reads north as 1
+    const rs = buildRiverSide(SIZE, [river], { x: 200, y: 3800 });
+    expect(rs.side({ x: 200, y: 200 })).toBe(-1);
+    expect(ns.dist({ x: 3500, y: 1706 })).toBeCloseTo(rs.dist({ x: 3500, y: 1706 }), 9);
+  });
+});

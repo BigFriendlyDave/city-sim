@@ -4,7 +4,7 @@ import { norm, perp, dist, pointAtChainage, polylineLength, projectToPolyline } 
 import { datan2, dcos, dsin } from '../core/dmath';
 import type { Vec2 } from '../core/geom';
 import { heightAt } from './terrain';
-import { buildRiverSide } from './riverside';
+import { buildNorthSide } from './riverside';
 import { meanderLine, sinuosity } from './meander';
 import { placeCentre } from './centre';
 import { routeCurved, resample } from './router';
@@ -249,7 +249,7 @@ function selfClear(path: Vec2[], gap: number): boolean {
  * continues from its end, on the same heading, to the junction on a curved route that avoids climbing.
  */
 function routeCanal(
-  t: Terrain, size: number, k: number, rs: RiverSide, riverHalfWidth: (x: number) => number,
+  t: Terrain, size: number, k: number, rs: Pick<RiverSide, 'side' | 'dist'>, riverHalfWidth: (x: number) => number,
   xE: number, xW: number, junction: Vec2,
 ): { pts: Vec2[]; pound: { length: number; band: number } } {
   const R = CANAL_MIN_RADIUS * k;
@@ -447,7 +447,8 @@ export function generateWater(seed: number, t: Terrain): Water {
   const riverW = riverPts.map((p) => widthAt(p.x));
   const river: WaterBody = { id: 'river', kind: 'river', centreline: riverPts, width: riverW, polygon: buffer(riverPts, riverW) };
   const bodies: WaterBody[] = [river];
-  const rs = buildRiverSide(size, [river], t.courses.anchor);
+  // Interim: the compass-based rules below (and rail, roads, centre via Water.side) still mean north by side 1.
+  const rs = buildNorthSide(size, river);
 
   // ---- Canal: a main pound traced along a contour, then a curved lock flight down to the river.
   // The junction is the northmost river vertex within 150 m of the target x, so the flight meets the north bank.
