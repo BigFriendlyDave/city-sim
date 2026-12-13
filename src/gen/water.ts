@@ -447,7 +447,7 @@ export function generateWater(seed: number, t: Terrain): Water {
   const riverW = riverPts.map((p) => widthAt(p.x));
   const river: WaterBody = { id: 'river', kind: 'river', centreline: riverPts, width: riverW, polygon: buffer(riverPts, riverW) };
   const bodies: WaterBody[] = [river];
-  const rs = buildRiverSide(size, river);
+  const rs = buildRiverSide(size, [river], t.courses.anchor);
 
   // ---- Canal: a main pound traced along a contour, then a curved lock flight down to the river.
   // The junction is the northmost river vertex within 150 m of the target x, so the flight meets the north bank.
