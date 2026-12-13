@@ -73,7 +73,7 @@ const START_FREE = 100;
 const RAIL_FREE = 200;
 /** A new route keeps this far from earlier track (m), except at its own start. */
 export const RAIL_CLEAR = 35;
-/** Trunk 1 ends this far (x k) north of the river's mouth. */
+/** Trunk 1 ends this far (x k) from the river's exit along the map edge, on the city's side of it (stage 1: north of the mouth). */
 const VALLEY_END_OFFSET = 700;
 /** Termini sit this far outside the grid outline (m); the ring's corners are cut back by RING_CUT (x k). */
 const RING_OFFSET = 30;
@@ -167,16 +167,20 @@ function degDiff(a: number, b: number): number {
 const radDiff = (a: number, b: number): number => degDiff(a / DEG, b / DEG) * DEG;
 
 /**
- * The network's plan: two termini just outside the grid (north side, and the river-facing south side),
- * 4-6 curved trunks out to the map edge (trunk 1 down the river valley), a connector joining a north
- * trunk to a south trunk at junctions out of town, across the river, and 2-4 branches leaving trunks on
- * turnouts (more can be added with addBranch).
+ * The network's plan: two termini just outside the grid (terminus 0 on the side away from the river, terminus 1
+ * on the river-facing side), 4-6 curved trunks out to the map edge (trunk 1 down the river valley to the exit), a
+ * connector joining a terminus-0 trunk to a terminus-1 trunk at junctions out of town, across the river, and 2-4
+ * branches leaving trunks on turnouts (more can be added with addBranch).
  */
 export function planNetwork(ctx: CostCtx, rng: Rng, centre: Vec2, gridPolygon: Vec2[]): Network {
   const { size, k, water, grid, railMask } = ctx;
   const isWater = water.isWater;
   const ring = makeRing(gridPolygon, k);
   const { u: gu, v: gv } = grid;
+  // the grid's v axis towards the river (ring side 2 faces +v, side 0 faces -v)
+  const near = water.frame.pointAt(water.frame.project(centre).s);
+  const vSign = (near.x - centre.x) * gv.x + (near.y - centre.y) * gv.y >= 0 ? 1 : -1;
+  const vR = { x: gv.x * vSign, y: gv.y * vSign };
   const route = (start: Vec2, goal: Vec2, o: RouteOpts): Vec2[] | null => routeRail(ctx, start, goal, o);
   const inMap = (q: Vec2): boolean => q.x >= 0 && q.y >= 0 && q.x <= size && q.y <= size;
 
@@ -209,7 +213,7 @@ export function planNetwork(ctx: CostCtx, rng: Rng, centre: Vec2, gridPolygon: V
     }
     return pt;
   };
-  const termini = [termAt(0), termAt(2)]; // north, south (river-facing)
+  const termini = vSign > 0 ? [termAt(0), termAt(2)] : [termAt(2), termAt(0)]; // away from the river, river-facing
 
   const river = water.bodies.find((b) => b.kind === 'river')!;
   const edgeTarget = (bearing: number): Vec2 =>
@@ -220,23 +224,28 @@ export function planNetwork(ctx: CostCtx, rng: Rng, centre: Vec2, gridPolygon: V
   const ends: [number, number] = [Math.max(2, Math.round(LINE_ENDS[0] * k)), Math.max(2, Math.round(LINE_ENDS[1] * k))];
   const nBranches = Math.round(rng.int(BRANCHES[0], BRANCHES[1]) * k);
 
-  // Trunk 1 runs down the valley: from the south terminus to the map edge just north of the river mouth.
-  const cl = river.centreline;
-  const mouth = cl[0].x <= cl[cl.length - 1].x ? cl[0] : cl[cl.length - 1];
-  const valleyEnd = dryBoundaryPoint(
-    rayExitSquare({ x: mouth.x + 1, y: Math.max(0, mouth.y - VALLEY_END_OFFSET * k) }, { x: -1, y: 0 }, size), size, isWater,
-  );
+  // Trunk 1 runs down the valley: from the river-facing terminus to the map edge beside the river's exit, on the
+  // city's side of it along that edge.
+  const exit = ctx.t.courses.exit;
+  const along = exit.edge === 0 || exit.edge === 2 ? { x: 1, y: 0 } : { x: 0, y: 1 };
+  const nEnd = water.frame.normalAt(water.frame.length);
+  const citySign = nEnd.x * along.x + nEnd.y * along.y >= 0 ? 1 : -1;
+  const clampEdge = (v: number): number => Math.min(size, Math.max(0, v));
+  const valleyEnd = dryBoundaryPoint({
+    x: exit.edge === 1 ? size : exit.edge === 3 ? 0 : clampEdge(exit.p.x + along.x * citySign * VALLEY_END_OFFSET * k),
+    y: exit.edge === 2 ? size : exit.edge === 0 ? 0 : clampEdge(exit.p.y + along.y * citySign * VALLEY_END_OFFSET * k),
+  }, size, isWater);
   const b1 = bearingOf(valleyEnd);
   const trunks: Piece[] = [];
   const pieces: Piece[] = [];
   const stampPiece = (pts: Vec2[]): void => railMask.stamp(pts, RAIL_CLEAR);
-  /** The north terminus serves the near bank of the river, the south terminus the far bank and the valley line. */
+  /** Terminus 0 serves the city's bank, terminus 1 the other bank(s) and the valley line. */
   const nearBank = water.side(termini[0]);
 
   // Departure fans. At each terminus, headings are measured from its outward normal, positive towards the
   // side of the grid away from trunk 1's valley; lines leave in bearing order so none is boxed in.
   const fanSide = (valleyEnd.x - centre.x) * gu.x + (valleyEnd.y - centre.y) * gu.y < 0 ? 1 : -1;
-  const normals = [{ x: -gv.x, y: -gv.y }, gv];
+  const normals = [{ x: -vR.x, y: -vR.y }, vR];
   const turnSign = normals.map((nv) => (nv.x * gu.y * fanSide - nv.y * gu.x * fanSide > 0 ? 1 : -1));
   const normalDeg = normals.map((nv) => datan2(nv.y, nv.x) / DEG);
   const relOf = (term: number, deg: number): number => turnSign[term] * degDiff(deg, normalDeg[term]);
@@ -254,12 +263,12 @@ export function planNetwork(ctx: CostCtx, rng: Rng, centre: Vec2, gridPolygon: V
       break;
     }
   }
-  // Both termini serve a line (the connector joins their lines): failing that, the north terminus takes the
-  // trunk heading most nearly north.
+  // Both termini serve a line (the connector joins their lines): failing that, terminus 0 takes the trunk heading
+  // most nearly away from the river.
   if (specs.length > 1 && !specs.some((sp) => sp.term === 0)) {
     const up = (sp: (typeof specs)[number]): number => {
       const d = { x: dcos(sp.bearing * DEG), y: dsin(sp.bearing * DEG) };
-      return d.x * -gv.x + d.y * -gv.y;
+      return d.x * -vR.x + d.y * -vR.y;
     };
     specs.slice(1).reduce((best, sp) => (up(sp) > up(best) ? sp : best)).term = 0;
   }

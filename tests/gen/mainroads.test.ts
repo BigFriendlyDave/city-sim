@@ -41,7 +41,7 @@ function build(seed: number, size: number): Built {
   const w = generateWater(seed, t);
   const { centre, gridAngle, gridPolygon } = placeCentre(seed, t, w);
   const g = new RoadGraph(size);
-  buildCentreGrid(seed, t, centre, gridAngle, g, w.isWater);
+  buildCentreGrid(seed, t, centre, gridAngle, g, w.isOpenWater);
   const gridEdges = g.edges.length;
   const gridConnected = gridEdges > 0 && g.componentOf(0).size === g.nodes.length;
   const { radials, rings } = buildMainRoads(seed, t, w, centre, g, gridPolygon);
@@ -112,12 +112,13 @@ function checkMainRoads(b: Built, size: number): void {
 describe('centre and main roads (seed 1, full size)', () => {
   const b = build(1, SIZE);
 
-  it('places the centre on the north bank, 500-1000 m from the river, near the middle', () => {
+  it('places the centre on the city bank, 500-1000 m from the river, near the middle', () => {
     expect(b.w.side(b.centre)).toBe(1);
     const d = b.w.riverDist(b.centre);
     expect(d).toBeGreaterThanOrEqual(500);
     expect(d).toBeLessThanOrEqual(1000);
-    expect(Math.abs(b.centre.x - SIZE / 2)).toBeLessThan(1500);
+    // near the courses' anchor (the city site): within 1.2 km of river chainage of it, and a few hundred metres across
+    expect(Math.hypot(b.centre.x - b.t.courses.anchor.x, b.centre.y - b.t.courses.anchor.y)).toBeLessThan(1700);
   });
 
   it('has a grid polygon about 1.5 km square', () => {
@@ -157,7 +158,7 @@ describe('centre grid hill drops', () => {
     const w = generateWater(4, t);
     const { centre, gridAngle } = placeCentre(4, t, w);
     const g = new RoadGraph(SIZE);
-    buildCentreGrid(4, t, centre, gridAngle, g, w.isWater);
+    buildCentreGrid(4, t, centre, gridAngle, g, w.isOpenWater);
     const dropped = (333 - g.edges.length) / 333;
     expect(dropped).toBeGreaterThanOrEqual(0.03);
     expect(dropped).toBeLessThanOrEqual(0.06);

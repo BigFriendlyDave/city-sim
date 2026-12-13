@@ -111,7 +111,7 @@ function motorStage(seed: number, size: number, hooks: { failSpurConnectors?: bo
   const t = generateTerrain(seed, size), w = generateWater(seed, t);
   const pc = placeCentre(seed, t, w);
   const g = new RoadGraph(size);
-  buildCentreGrid(seed, t, pc.centre, pc.gridAngle, g, w.isWater);
+  buildCentreGrid(seed, t, pc.centre, pc.gridAngle, g, w.isOpenWater);
   buildMainRoads(seed, t, w, pc.centre, g, pc.gridPolygon);
   const removed = (): number => g.edges.filter((e) => g.isRemoved(e.id)).length;
   const r0 = removed(), n0 = g.edges.length;
@@ -389,7 +389,7 @@ describe('motorways, full size seeds 1-6', () => {
     const t = generateTerrain(1, 15000), w = generateWater(1, t);
     const pc = placeCentre(1, t, w);
     const g = new RoadGraph(15000);
-    buildCentreGrid(1, t, pc.centre, pc.gridAngle, g, w.isWater);
+    buildCentreGrid(1, t, pc.centre, pc.gridAngle, g, w.isOpenWater);
     buildMainRoads(1, t, w, pc.centre, g, pc.gridPolygon);
     const t0 = performance.now();
     buildMotorways(1, t, w, pc.gridPolygon, g);

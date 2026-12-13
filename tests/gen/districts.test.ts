@@ -15,7 +15,7 @@ function build(seed: number, size: number) {
   const w = generateWater(seed, t);
   const { centre, gridAngle, gridPolygon } = placeCentre(seed, t, w);
   const g = new RoadGraph(size);
-  buildCentreGrid(seed, t, centre, gridAngle, g, w.isWater);
+  buildCentreGrid(seed, t, centre, gridAngle, g, w.isOpenWater);
   buildMainRoads(seed, t, w, centre, g, gridPolygon);
   buildMotorways(seed, t, w, gridPolygon, g);
   const rail = buildRail(seed, t, w, centre, gridPolygon, g);
