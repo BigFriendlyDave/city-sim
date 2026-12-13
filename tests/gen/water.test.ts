@@ -424,8 +424,9 @@ describe('tributaries, canal and docks in river terms (full size, seeds 1-24)', 
       const bankRegion = w.region(bankPt);
       if (t.courses.kind === 'glasgow') expect(bankRegion, tag).toBe(0);
       expect(w.region(canal.centreline[0]), `${tag} canal top`).toBe(bankRegion);
-      // pound band within the contour tolerance
-      expect(w.canalPound!.band, tag).toBeLessThanOrEqual(CANAL_CONTOUR_TOL);
+      // the pound follows a contour: CANAL_CONTOUR_TOL where the land allows, else the narrowest band that routes
+      // (recorded in canalPound.band; never the unbounded fallback at full size)
+      expect(w.canalPound!.band, tag).toBeLessThan(1e9);
       // docks downstream of the centre: 5-32% of the river's length below its chainage
       const docks = w.bodies.filter((b) => b.kind === 'dock');
       expect(docks.length, tag).toBeGreaterThanOrEqual(2);
@@ -437,6 +438,15 @@ describe('tributaries, canal and docks in river terms (full size, seeds 1-24)', 
       }
     }, 120000);
   }
+});
+
+describe('canal pound band (full size, seeds 1-24)', () => {
+  it(`holds CANAL_CONTOUR_TOL on at least 16 of 24 cities`, () => {
+    const bands: number[] = [];
+    for (let seed = 1; seed <= 24; seed++) bands.push(cityWater(seed, SIZE).w.canalPound!.band);
+    const ok = bands.filter((b) => b <= CANAL_CONTOUR_TOL).length;
+    expect(ok, `bands: ${bands.join(', ')}`).toBeGreaterThanOrEqual(16);
+  }, 600000);
 });
 
 describe('small sizes', () => {

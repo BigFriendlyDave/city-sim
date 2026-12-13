@@ -19,15 +19,16 @@ const CANAL_TOL_MARGIN = 0.3;
 /** Flight cost: extra metres of cost per metre of climb (descent is free). */
 const CANAL_CLIMB_COST = 8;
 /**
- * The pound's land, as fractions of the map size away from the main river (stage 1 ran 0.08-0.38 of the map
- * height with the river at about 0.55): all of it, the upstream start strip and the downstream goal strip.
+ * The pound's land: this far from the main river, as fractions of the map size, and `margin` (x k) inside the map.
+ * Stage 1 ran 0.17-0.47 of the map from its river and 800 m in; the band is wider here because a floor that falls
+ * downstream carries a contour away from the river. If no pound exists on that land, it is relaxed once.
  */
 const CANAL_V_BAND: [number, number] = [0.08, 0.6];
-const CANAL_V_START: [number, number] = [0.08, 0.6];
-const CANAL_V_GOAL: [number, number] = [0.08, 0.6];
-/** The pound keeps this far (x k) inside the map (stage 1: it started 800 m in from the east edge). */
-const CANAL_START_S = 800;
-/** The start strip: land cells within this chainage (x k) of the most upstream land in CANAL_V_START. */
+const CANAL_LAND_LADDER: { margin: number; v: [number, number] }[] = [
+  { margin: 800, v: CANAL_V_BAND },
+  { margin: 200, v: [0.03, 0.9] },
+];
+/** On a short course the start strip is the land within this chainage (x k) of its most upstream cell. */
 const CANAL_START_STRIP = 300;
 /** The pound may end anywhere within this chainage (x k) above the goal chainage; the lock flight carries on from there. */
 const CANAL_GOAL_SPAN = 2000;
@@ -102,7 +103,17 @@ export function canalBank(ctx: RiverContext, s: number): number {
  * start strip down to the goal strip just above the junction; then a curved lock flight from the pound's end,
  * on the same heading, down to the junction.
  */
-export function routeCanal(t: Terrain, ctx: RiverContext, junction: Vec2): { pts: Vec2[]; pound: { length: number; band: number } } {
+export function routeCanal(t: Terrain, ctx: RiverContext, junction: Vec2): CanalRoute | null {
+  for (const landOpts of CANAL_LAND_LADDER) {
+    const r = routeCanalOn(t, ctx, junction, landOpts);
+    if (r) return r;
+  }
+  return null;
+}
+
+export interface CanalRoute { pts: Vec2[]; pound: { length: number; band: number } }
+
+function routeCanalOn(t: Terrain, ctx: RiverContext, junction: Vec2, landOpts: { margin: number; v: [number, number] }): CanalRoute | null {
   const { size, k } = ctx;
   const R = CANAL_MIN_RADIUS * k;
   const step = k < 1 ? Math.max(CANAL_MIN_STEP, 100 * k) : 100;
@@ -125,27 +136,27 @@ export function routeCanal(t: Terrain, ctx: RiverContext, junction: Vec2): { pts
   const isStart = new Uint8Array(n * n), isGoal = new Uint8Array(n * n);
   const land: number[] = [];
   const sOf = new Float64Array(n * n), vOf = new Float64Array(n * n);
-  const margin = CANAL_START_S * k; // stage 1 kept the pound 800 m (x k) inside the map
+  const margin = landOpts.margin * k; // stage 1 kept the pound 800 m (x k) inside the map
   for (let c = 0; c < n * n; c++) {
     const p = at(c);
     if (p.x < margin || p.y < margin || p.x > size - margin || p.y > size - margin) continue;
     const v = ctx.riverDist(p) / size;
-    if (v < CANAL_V_BAND[0] || v > CANAL_V_BAND[1] || ctx.region(p) !== bank) continue;
+    if (v < landOpts.v[0] || v > landOpts.v[1] || ctx.region(p) !== bank) continue;
     const s = ctx.course.project(p).s;
     if (s > sGoal + GRID) continue;
     H[c] = heightAt(t, p.x, p.y);
     sOf[c] = s; vOf[c] = v;
     land.push(c);
   }
-  if (!land.length) throw new Error('canal: no land for the pound');
-  // the start strip is the upstream end of the land (its least chainage) in CANAL_V_START; the goal strip is at sGoal
+  if (!land.length) return null;
+  // the start strip is the upstream end of the land (its least chainage); the goal strip is the land just above sGoal
   let sMin = Infinity;
-  for (const c of land) if (vOf[c] >= CANAL_V_START[0] && vOf[c] <= CANAL_V_START[1] && sOf[c] < sMin) sMin = sOf[c];
+  for (const c of land) if (sOf[c] < sMin) sMin = sOf[c];
   // start: any land at least CANAL_MIN_SPAN (x k) above the goal; on a short course, the upstream end of the land
   const sStartMax = Math.max(sGoal - CANAL_MIN_SPAN * k, sMin + CANAL_START_STRIP * k);
   for (const c of land) {
-    if (sOf[c] <= sStartMax && vOf[c] >= CANAL_V_START[0] && vOf[c] <= CANAL_V_START[1]) isStart[c] = 1;
-    if (sOf[c] >= sGoal - CANAL_GOAL_SPAN * k && vOf[c] >= CANAL_V_GOAL[0] && vOf[c] <= CANAL_V_GOAL[1]) isGoal[c] = 1;
+    if (sOf[c] <= sStartMax) isStart[c] = 1;
+    if (sOf[c] >= sGoal - CANAL_GOAL_SPAN * k) isGoal[c] = 1;
   }
   const sorted = land.map((c) => H[c]).sort((a, b) => a - b);
   const median = sorted[sorted.length >> 1];
@@ -235,6 +246,7 @@ export function routeCanal(t: Terrain, ctx: RiverContext, junction: Vec2): { pts
     });
   };
 
+  const maxHalf = Math.max(...ctx.riverWidth) / 2;
   /** The lock flight: on the bank, inside the map, clear of the river until its final approach; climbing costs. */
   const flightFrom = (top: Vec2, heading: number): Vec2[] | null => routeCurved(top, junction, {
     minRadius: R, step, startHeading: heading, maxExpand: 400_000,
@@ -248,7 +260,9 @@ export function routeCanal(t: Terrain, ctx: RiverContext, junction: Vec2): { pts
         if (p.x < 100 || p.y < 100 || p.x > size - 100 || p.y > size - 100) return Infinity;
         const arriving = dist(p, junction) <= CANAL_ARRIVAL;
         if (!arriving) {
-          if (ctx.riverDist(p) < riverHalfAt(ctx, p) + CANAL_BANK_CLEARANCE) return Infinity;
+          // the exact half width (a projection on the whole river) only where the widest one could matter
+          const dr = ctx.riverDist(p);
+          if (dr < maxHalf + CANAL_BANK_CLEARANCE && dr < riverHalfAt(ctx, p) + CANAL_BANK_CLEARANCE) return Infinity;
           if (ctx.region(p) !== bank) return Infinity;
         }
         const h = heightAt(t, p.x, p.y);
@@ -293,7 +307,7 @@ export function routeCanal(t: Terrain, ctx: RiverContext, junction: Vec2): { pts
       return { pts: pick.canal, pound: { length: pick.poundLen, band } };
     }
   }
-  if (!firstPound) throw new Error('canal: no contour route');
+  if (!firstPound) return null;
   // nothing clean: the first pound with a straight flight (it can break the radius, but never the network)
   const top = firstPound[firstPound.length - 1];
   const legs = Math.max(2, Math.ceil(dist(top, junction) / step));

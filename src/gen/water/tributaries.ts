@@ -40,7 +40,7 @@ export interface TribContext extends RiverContext {
   gridR: number;
   gridEdgeS: number;
   meanderVariation: number;
-  canal: WaterBody;
+  canal: WaterBody | null;
   docks: WaterBody[];
 }
 
@@ -77,9 +77,15 @@ function buildTributary(ctx: TribContext, course: Course, rng: Rng, sLo: number,
     const a = pts[Math.max(0, i - 4)], b = pts[Math.min(pts.length - 1, i + 4)];
     return norm({ x: b.x - a.x, y: b.y - a.y });
   };
+  const maxHalf = Math.max(...ctx.riverWidth) / 2;
+  /** Within the river's half width plus `extra` (the exact half width is only looked up where it could matter). */
+  const nearRiver = (q: Vec2, extra: number): boolean => {
+    const dr = ctx.riverDist(q);
+    return dr < maxHalf + extra && dr < riverHalfAt(ctx, q) + extra;
+  };
   const clearOf = (q: Vec2, wid: number): boolean =>
     ctx.docks.every((d) => projectToPolyline(d.centreline, q).dist >= d.width[0] / 2 + wid / 2 + TRIB_CLEARANCE + 20) &&
-    projectToPolyline(ctx.canal.centreline, q).dist >= ctx.canal.width[0] / 2 + wid / 2 + TRIB_CLEARANCE &&
+    (!ctx.canal || projectToPolyline(ctx.canal.centreline, q).dist >= ctx.canal.width[0] / 2 + wid / 2 + TRIB_CLEARANCE) &&
     others.every((o) => projectToPolyline(o.centreline, q).dist >= TRIB_WIDTH[1] + TRIB_CLEARANCE);
 
   // mouth candidates: river vertices whose final leg starts on the tributary's own bank, best first
@@ -97,7 +103,7 @@ function buildTributary(ctx: TribContext, course: Course, rng: Rng, sLo: number,
       const q = { x: pt.x - h.x * CONFLUENCE_LEG, y: pt.y - h.y * CONFLUENCE_LEG };
       if (ctx.region(q) === home && (legStart === null)) legStart = q;
     }
-    const ok = inWindow && legStart !== null && ctx.riverDist(legStart) >= riverHalfAt(ctx, legStart) + 40 && clearOf(pt, TRIB_WIDTH[1]) && clearOf(legStart, TRIB_WIDTH[1]);
+    const ok = inWindow && legStart !== null && !nearRiver(legStart, 40) && clearOf(pt, TRIB_WIDTH[1]) && clearOf(legStart, TRIB_WIDTH[1]);
     const ct = ctx.course.tangentAt(pr.s);
     const score = Math.abs(pr.s - course.joinS!) + MOUTH_HEADING_PENALTY * (1 - (f.x * ct.x + f.y * ct.y));
     scored.push({ m: { i, pt, legStart: legStart ?? pt }, score, ok, inWindow });
@@ -146,7 +152,7 @@ function buildTributary(ctx: TribContext, course: Course, rng: Rng, sLo: number,
     for (let i = 0; i < cl.length && ok; i++) {
       const p = cl[i];
       if (p.x < 0 || p.y < 0 || p.x > ctx.size || p.y > ctx.size) ok = false;
-      else if (cum[i] < total - 400 && (ctx.region(p) !== home || ctx.riverDist(p) < riverHalfAt(ctx, p) + wid[i] / 2 + 20)) ok = false;
+      else if (cum[i] < total - 400 && (ctx.region(p) !== home || nearRiver(p, wid[i] / 2 + 20))) ok = false;
       else if (dist(p, ctx.gridCentre) < ctx.gridR + GRID_CLEARANCE * ctx.k) ok = false;
       else if (!clearOf(p, wid[i])) ok = false;
     }

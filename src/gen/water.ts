@@ -243,16 +243,20 @@ export function generateWater(seed: number, t: Terrain): Water {
   };
   const jIdx = canalJunction(ctx, makeRng(deriveSeed(seed, 'water.canal')));
   const junction = riverPts[jIdx];
-  const { pts: canalPts, pound: canalPound } = routeCanal(t, ctx, junction);
-  const canalW = canalPts.map(() => 18);
-  const canalBody: WaterBody = { id: 'canal', kind: 'canal', centreline: canalPts, width: canalW, polygon: buffer(canalPts, canalW) };
+  // the canal is required at full size; on a small map with no feasible pound it is dropped (Water.canalPound absent)
+  const canalRoute = routeCanal(t, ctx, junction);
+  if (!canalRoute && k >= 1) throw new Error('canal: no feasible pound at full size');
+  const canalPound = canalRoute?.pound;
+  const canalBody: WaterBody | null = canalRoute
+    ? { id: 'canal', kind: 'canal', centreline: canalRoute.pts, width: canalRoute.pts.map(() => 18), polygon: buffer(canalRoute.pts, canalRoute.pts.map(() => 18)) }
+    : null;
   bodies.push(...placeDocks(ctx, makeRng(deriveSeed(seed, 'water.docks'))));
   const g = gridHalf(size);
   bodies.push(...buildTributaries({
     ...ctx, gridCentre: courses.anchor, gridR: g.r, gridEdgeS: ctx.centreS + g.hu, meanderVariation,
     canal: canalBody, docks: bodies.filter((b) => b.kind === 'dock'),
   }, courses.courses, makeRng(deriveSeed(seed, 'water.tributaries'))));
-  bodies.push(canalBody);
+  if (canalBody) bodies.push(canalBody);
 
   // ---- Graph
   const nodes: WaterNode[] = [];
@@ -288,52 +292,55 @@ export function generateWater(seed: number, t: Terrain): Water {
     ]), 'river');
   }
 
-  // canal locks: level changes of at least LOCK_DROP, filtered to be >= MIN_LOCK_DROP from neighbours
-  const ccum: number[] = [0];
-  for (let i = 1; i < canalPts.length; i++) ccum.push(ccum[i - 1] + dist(canalPts[i - 1], canalPts[i]));
-  const cTotal = ccum[ccum.length - 1];
-  const hAt = (i: number): number => heightAt(t, canalPts[i].x, canalPts[i].y);
-  let lockIdx: number[] = [];
-  let level = hAt(0);
-  for (let i = 1; i < canalPts.length - 1; i++) {
-    const h = hAt(i);
-    if (Math.abs(h - level) < LOCK_DROP) continue;
-    // on a steep stretch the vertex before may sit nearer the drop than the one that overshoots it
-    const hp = hAt(i - 1);
-    const back = i - 1 > (lockIdx[lockIdx.length - 1] ?? 0) && Math.abs(hp - level) >= MIN_LOCK_DROP && LOCK_DROP - Math.abs(hp - level) < Math.abs(h - level) - LOCK_DROP;
-    lockIdx.push(back ? i - 1 : i);
-    level = back ? hp : h;
+  if (canalBody) {
+  const canalPts = canalBody.centreline;
+    // canal locks: level changes of at least LOCK_DROP, filtered to be >= MIN_LOCK_DROP from neighbours
+    const ccum: number[] = [0];
+    for (let i = 1; i < canalPts.length; i++) ccum.push(ccum[i - 1] + dist(canalPts[i - 1], canalPts[i]));
+    const cTotal = ccum[ccum.length - 1];
+    const hAt = (i: number): number => heightAt(t, canalPts[i].x, canalPts[i].y);
+    let lockIdx: number[] = [];
+    let level = hAt(0);
+    for (let i = 1; i < canalPts.length - 1; i++) {
+      const h = hAt(i);
+      if (Math.abs(h - level) < LOCK_DROP) continue;
+      // on a steep stretch the vertex before may sit nearer the drop than the one that overshoots it
+      const hp = hAt(i - 1);
+      const back = i - 1 > (lockIdx[lockIdx.length - 1] ?? 0) && Math.abs(hp - level) >= MIN_LOCK_DROP && LOCK_DROP - Math.abs(hp - level) < Math.abs(h - level) - LOCK_DROP;
+      lockIdx.push(back ? i - 1 : i);
+      level = back ? hp : h;
+    }
+    const endH = hAt(canalPts.length - 1);
+    // the last lock must stand MIN_LOCK_DROP above the river: move it back up the flight if a vertex there still
+    // leaves MIN_LOCK_DROP above it, else drop it
+    while (lockIdx.length && Math.abs(hAt(lockIdx[lockIdx.length - 1]) - endH) < MIN_LOCK_DROP) {
+      const last = lockIdx.pop()!;
+      const prev = lockIdx.length ? lockIdx[lockIdx.length - 1] : 0;
+      const prevH = hAt(prev);
+      let j = last - 1;
+      while (j > prev && (Math.abs(hAt(j) - endH) < MIN_LOCK_DROP || Math.abs(hAt(j) - prevH) < MIN_LOCK_DROP)) j--;
+      if (j > prev) { lockIdx.push(j); break; }
+    }
+    lockIdx = lockIdx.filter((i) => ccum[i] > 25 && ccum[i] < cTotal - 25);
+    // dropping a lock near an end can leave a pound over LOCK_MAX_SPAN: put one back at the last vertex that still
+    // stands MIN_LOCK_DROP above both the pound's level and the river
+    for (let i = 1, lvl = hAt(0), at = 0; i < canalPts.length; i++) {
+      if (lockIdx[at] === i) { lvl = hAt(i); at++; continue; }
+      if (Math.abs(hAt(i) - lvl) <= LOCK_MAX_SPAN) continue;
+      let j = i - 1;
+      while (j > 0 && (Math.abs(hAt(j) - lvl) < MIN_LOCK_DROP || Math.abs(hAt(j) - endH) < MIN_LOCK_DROP || ccum[j] <= 25 || ccum[j] >= cTotal - 25)) j--;
+      if (j > 0 && (at === 0 || lockIdx[at - 1] < j)) { lockIdx.splice(at, 0, j); at++; lvl = hAt(j); i = j; }
+    }
+    const cLand = landingMarks(cTotal, CANAL_LANDING_STEP, lockIdx.map((i) => ccum[i]));
+    cLand.forEach((m) => { m.pt = pointAtChainage(canalPts, m.s).pt; });
+    const cMarks = sortMarks([
+      { s: 0, pt: canalPts[0], kind: 'end' as const },
+      ...lockIdx.map((i): Mark => ({ s: ccum[i], pt: canalPts[i], kind: 'lock' })),
+      ...cLand,
+      { s: cTotal, pt: canalPts[canalPts.length - 1], id: junctionId },
+    ]);
+    addChain(nodes, edges, canalPts, cMarks, 'canal');
   }
-  const endH = hAt(canalPts.length - 1);
-  // the last lock must stand MIN_LOCK_DROP above the river: move it back up the flight if a vertex there still
-  // leaves MIN_LOCK_DROP above it, else drop it
-  while (lockIdx.length && Math.abs(hAt(lockIdx[lockIdx.length - 1]) - endH) < MIN_LOCK_DROP) {
-    const last = lockIdx.pop()!;
-    const prev = lockIdx.length ? lockIdx[lockIdx.length - 1] : 0;
-    const prevH = hAt(prev);
-    let j = last - 1;
-    while (j > prev && (Math.abs(hAt(j) - endH) < MIN_LOCK_DROP || Math.abs(hAt(j) - prevH) < MIN_LOCK_DROP)) j--;
-    if (j > prev) { lockIdx.push(j); break; }
-  }
-  lockIdx = lockIdx.filter((i) => ccum[i] > 25 && ccum[i] < cTotal - 25);
-  // dropping a lock near an end can leave a pound over LOCK_MAX_SPAN: put one back at the last vertex that still
-  // stands MIN_LOCK_DROP above both the pound's level and the river
-  for (let i = 1, lvl = hAt(0), at = 0; i < canalPts.length; i++) {
-    if (lockIdx[at] === i) { lvl = hAt(i); at++; continue; }
-    if (Math.abs(hAt(i) - lvl) <= LOCK_MAX_SPAN) continue;
-    let j = i - 1;
-    while (j > 0 && (Math.abs(hAt(j) - lvl) < MIN_LOCK_DROP || Math.abs(hAt(j) - endH) < MIN_LOCK_DROP || ccum[j] <= 25 || ccum[j] >= cTotal - 25)) j--;
-    if (j > 0 && (at === 0 || lockIdx[at - 1] < j)) { lockIdx.splice(at, 0, j); at++; lvl = hAt(j); i = j; }
-  }
-  const cLand = landingMarks(cTotal, CANAL_LANDING_STEP, lockIdx.map((i) => ccum[i]));
-  cLand.forEach((m) => { m.pt = pointAtChainage(canalPts, m.s).pt; });
-  const cMarks = sortMarks([
-    { s: 0, pt: canalPts[0], kind: 'end' as const },
-    ...lockIdx.map((i): Mark => ({ s: ccum[i], pt: canalPts[i], kind: 'lock' })),
-    ...cLand,
-    { s: cTotal, pt: canalPts[canalPts.length - 1], id: junctionId },
-  ]);
-  addChain(nodes, edges, canalPts, cMarks, 'canal');
 
   const raster = rasterise(bodies.map((b) => b.polygon), size);
   return { bodies, graph: { nodes, edges }, isWater: raster.isWater, side: rs.side, region, frame, riverDist: rs.dist, canalPound };
