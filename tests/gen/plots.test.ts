@@ -363,9 +363,9 @@ describe('buildPlots full size seed 1', () => {
 }, 60000);
 
 describe('riverside park', () => {
-  it('follows the north-west tributary (seed 1, size 6000)', () => {
+  it('follows the city-bank tributary (seed 1, size 6000)', () => {
     const B = build(1, 6000);
-    const trib = B.w.bodies.find((x) => x.id === 'tributary-nw')!;
+    const trib = B.w.bodies.find((x) => x.id === 'tributary-city')!;
     expect(trib.name).toBeTruthy();
     const stem = trib.name!.replace(/^River |^White | Water$/g, '');
     const parks = B.openSpaces.filter((o) => o.kind === 'park' && o.name === `${stem} Park`);

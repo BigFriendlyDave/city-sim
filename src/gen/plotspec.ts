@@ -44,7 +44,7 @@ export const PARK_TRIES = 18;
 /** No plot footprint comes this close (m) to the riverside-park tributary's centreline. */
 export const RIVER_CLEAR = 40;
 /** Id of the water body that gets the riverside park and the plot keep-out. */
-export const RIVER_PARK_BODY = 'tributary-nw';
+export const RIVER_PARK_BODY = 'tributary-city';
 /** Riverside park: half-span (m) of the line read for the local heading; offset (m) past the bank at which the district is judged; march step (m) outward from the bank. */
 export const RIVER_PARK_HEADING_SPAN = 6;
 export const RIVER_PARK_BANK_OFFSET = 4;

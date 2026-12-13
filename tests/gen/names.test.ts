@@ -250,7 +250,7 @@ describe('rivers are named', () => {
   for (const seed of [1, 2, 3, 4, 5]) {
     it(`seed ${seed}`, () => {
       const bodies = named(seed);
-      expect(bodies.map((b) => b.id).sort()).toEqual(['river', 'tributary-nw', 'tributary-s']);
+      expect(bodies.map((b) => b.id).sort()).toEqual(['river', 'tributary-city', 'tributary-far']);
       const names = bodies.map((b) => b.name);
       for (const n of names) {
         expect(n).toMatch(/^(River \w+|\w+ Water|White \w+)$/);
@@ -266,3 +266,21 @@ describe('rivers are named', () => {
     }, 60000);
   }
 });
+
+describe('Pittsburgh-like rivers are named', () => {
+  it('seed 8 (size 6000): river-b is named, distinctly; an upstream name for river A, if any, is distinct too', () => {
+    const p = runPipeline(8, { size: 6000, until: 'names' }) as Required<Pipeline>;
+    expect(p.t.courses.kind).toBe('pittsburgh');
+    const bodies = p.w.bodies.filter((b) => b.kind === 'river' || b.kind === 'tributary');
+    const rb = bodies.find((b) => b.id === 'river-b')!;
+    const main = bodies.find((b) => b.id === 'river')!;
+    expect(rb.name).toMatch(/^(River \w+|\w+ Water|White \w+)$/);
+    const names = bodies.map((b) => b.name!);
+    if (main.nameUpstream !== undefined) {
+      expect(main.splitS).toBeGreaterThan(0);
+      names.push(main.nameUpstream);
+    }
+    expect(new Set(names).size).toBe(names.length);
+  }, 120000);
+});
+

@@ -210,7 +210,7 @@ function buildTributary(
 const nearestDist = (p: Vec2, lines: Vec2[][]): number => Math.min(...lines.map((l) => projectToPolyline(l, p).dist));
 
 /** Half-extents of the grid footprint (along the river, across it) and the radius of its circle. */
-function gridHalf(size: number): { hu: number; hv: number; r: number } {
+export function gridHalf(size: number): { hu: number; hv: number; r: number } {
   const { nu, nv } = gridDims(size);
   const hu = (nu * GRID_DU) / 2, hv = (nv * GRID_DV) / 2;
   return { hu, hv, r: Math.sqrt(hu * hu + hv * hv) };

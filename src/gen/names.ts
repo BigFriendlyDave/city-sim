@@ -154,8 +154,13 @@ export const RIVER_STEMS: readonly string[] = [
   'Allan', 'Bervie', 'Cowie', 'Muick', 'Gairn', 'Feugh', 'Bogie', 'Urie', 'Carron',
 ].filter((s) => !REAL_GLASGOW.includes(s.toLowerCase()));
 const RIVER_FORMS: readonly ((stem: string) => string)[] = [(s) => `River ${s}`, (s) => `${s} Water`, (s) => `White ${s}`];
-/** Body ids that get names, in drawing order. */
-const NAMED_RIVERS = ['river', 'tributary-nw', 'tributary-s'];
+/**
+ * Body ids that get names, in drawing order. 'river-b' comes last so Glasgow-like cities keep the names they had;
+ * a Pittsburgh-like city may then draw one more stem, for river A above the confluence.
+ */
+const NAMED_RIVERS = ['river', 'tributary-city', 'tributary-far', 'river-b'];
+/** Pittsburgh-like: the chance that the joined river keeps river A's name all the way (else A gets its own above the confluence). */
+const JOINED_KEEPS_A_NAME = 0.5;
 
 /** The stem inside a river name ("River Esk", "Esk Water", "White Esk" -> "Esk"). */
 export function riverStem(name: string): string {
@@ -163,9 +168,11 @@ export function riverStem(name: string): string {
 }
 
 /**
- * Name the main river and the two tributaries: three distinct stems, three distinct forms
- * ("River <Stem>", "<Stem> Water", "White <Stem>"). Sets `name` on bodies with ids river,
- * tributary-nw and tributary-s; any other body is left alone.
+ * Name the rivers: distinct stems, forms ("River <Stem>", "<Stem> Water", "White <Stem>") cycled in a seeded order.
+ * Sets `name` on bodies with ids river, tributary-city, tributary-far and river-b; any other body is left alone.
+ * In a Pittsburgh-like city (a 'river-b' body), the joined river keeps river A's name with probability
+ * JOINED_KEEPS_A_NAME; otherwise 'river' gets `nameUpstream` (another stem) for its reach above `splitS`, the
+ * chainage where river-b joins it.
  */
 export function nameRivers(seed: number, bodies: WaterBody[]): void {
   const rng = makeRng(deriveSeed(seed, 'river-names'));
@@ -174,10 +181,25 @@ export function nameRivers(seed: number, bodies: WaterBody[]): void {
   for (let i = forms.length - 1; i > 0; i--) { const j = rng.int(0, i); const f = forms[i]; forms[i] = forms[j]; forms[j] = f; }
   NAMED_RIVERS.forEach((id, k) => {
     const body = bodies.find((b) => b.id === id);
+    if (id === 'river-b' && !body) return; // Glasgow-like: no further draws, so their names never change
     const j = rng.int(0, stems.length - 1);
     const stem = stems.splice(j, 1)[0];
     if (body) body.name = forms[k % forms.length](stem);
   });
+  const main = bodies.find((b) => b.id === 'river');
+  const rb = bodies.find((b) => b.id === 'river-b');
+  if (main && rb && !rng.chance(JOINED_KEEPS_A_NAME)) {
+    const end = rb.centreline[rb.centreline.length - 1];
+    let best = Infinity, s = 0, acc = 0;
+    for (let i = 0; i < main.centreline.length; i++) {
+      if (i > 0) acc += Math.sqrt((main.centreline[i].x - main.centreline[i - 1].x) ** 2 + (main.centreline[i].y - main.centreline[i - 1].y) ** 2);
+      const d = (main.centreline[i].x - end.x) ** 2 + (main.centreline[i].y - end.y) ** 2;
+      if (d < best) { best = d; s = acc; }
+    }
+    const stem = stems.splice(rng.int(0, stems.length - 1), 1)[0];
+    main.nameUpstream = forms[NAMED_RIVERS.length % forms.length](stem);
+    main.splitS = s;
+  }
 }
 
 // ---- streets ----

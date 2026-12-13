@@ -120,7 +120,7 @@ describe('SearchIndex', () => {
   });
 
   it('finds the north-west tributary by name, at a point on its centreline', () => {
-    const trib = city.water.find((w) => w.id === 'tributary-nw')!;
+    const trib = city.water.find((w) => w.id === 'tributary-city')!;
     expect(trib.name).toBeTruthy();
     const r = idx.search(trib.name!);
     expect(r.length).toBe(1);
