@@ -1,0 +1,367 @@
+import { dist, norm, perp, polylineLength, projectToPolyline } from '../../core/geom';
+import { datan2 } from '../../core/dmath';
+import type { Vec2 } from '../../core/geom';
+import type { Rng } from '../../core/rng';
+import { heightAt } from '../terrain';
+import { routeCurved } from '../router';
+import type { Terrain, WaterBody } from '../../model/types';
+import { buffer, riverHalfAt, selfClear } from './shared';
+import type { RiverContext } from './shared';
+// The canal and the docks, placed in river terms: "downstream" is chainage along the main course and "the city
+// bank" is the land region on the course frame's normal side.
+
+/** Minimum canal curve radius at full size (x k), metres. */
+export const CANAL_MIN_RADIUS = 150;
+/** The main pound stays within this many metres of its level. */
+export const CANAL_CONTOUR_TOL = 3;
+/** The main pound keeps this far inside CANAL_CONTOUR_TOL of its level (the smoothed path strays a little from the routed chords). */
+const CANAL_TOL_MARGIN = 0.3;
+/** Flight cost: extra metres of cost per metre of climb (descent is free). */
+const CANAL_CLIMB_COST = 8;
+/**
+ * The pound's land, as fractions of the map size away from the main river (stage 1 ran 0.08-0.38 of the map
+ * height with the river at about 0.55): all of it, the upstream start strip and the downstream goal strip.
+ */
+const CANAL_V_BAND: [number, number] = [0.08, 0.6];
+const CANAL_V_START: [number, number] = [0.08, 0.6];
+const CANAL_V_GOAL: [number, number] = [0.08, 0.6];
+/** The pound keeps this far (x k) inside the map (stage 1: it started 800 m in from the east edge). */
+const CANAL_START_S = 800;
+/** The start strip: land cells within this chainage (x k) of the most upstream land in CANAL_V_START. */
+const CANAL_START_STRIP = 300;
+/** The pound may end anywhere within this chainage (x k) above the goal chainage; the lock flight carries on from there. */
+const CANAL_GOAL_SPAN = 2000;
+/** The pound starts at least this far (x k) of main-course chainage above its goal. */
+const CANAL_MIN_SPAN = 7000;
+/** The canal's bank is read this far (x k) off the main course on its city side, clear of the meander belt. */
+const CANAL_BANK_PROBE = 1500;
+/** The pound ends this fraction of the map size upstream of the junction; the flight carries on down to it (stage 1: 0.02). */
+const CANAL_GOAL_BACK = 0.02;
+/** The junction lies this far (x k) down the main course from the centre (spec 1.5-3 km, with a margin). */
+const CANAL_JUNCTION_S: [number, number] = [1700, 2800];
+/** The junction is the river vertex furthest towards the city bank within this chainage of the target (m). */
+const CANAL_JUNCTION_WINDOW = 150;
+/** The flight stays this far (beyond the river's half width) from the river until within CANAL_ARRIVAL of the junction, metres. */
+const CANAL_BANK_CLEARANCE = 40;
+const CANAL_ARRIVAL = 300;
+/** Levels tried, as offsets from the median height of the pound's land; widths tried as multiples of CANAL_CONTOUR_TOL. */
+const CANAL_LEVEL_OFFSETS = [0, 0.25, -0.25, 0.5, -0.5, 0.75, -0.75, 1, -1, 1.5, -1.5, 2, -2, 3, -3, 4, -4, 6, -6];
+const CANAL_BAND_LADDER = [1, 1.5, 2, 3, 5, 8, Infinity];
+/** Levels also tried from the goal strip's heights: its 1/n .. (n-1)/n quantiles. */
+const CANAL_GOAL_LEVELS = 10;
+/** Feasible levels routed (largest connected area first) per band; the median-length clean route among them is kept. */
+const CANAL_LEVELS_TRIED = 6;
+/** Safety cap on the states a pound search expands. */
+const POUND_MAX_EXPAND = 200_000;
+/** Two passes of the canal keep at least this far apart (centre to centre), metres. */
+const CANAL_SELF_GAP = 70;
+/** Failed lock flights before the straight-flight fallback (each failure is a full router search). */
+const CANAL_FLIGHT_FAIL_LIMIT = 2;
+/** Smallest routing step on small maps, metres. */
+const CANAL_MIN_STEP = 62;
+/** Cell of the height grid used to find a feasible level, metres. */
+const GRID = 50;
+/** Spacing at which a route segment is checked against the terrain, metres. */
+const CANAL_SAMPLE = 20;
+
+/** Docks need the river to run this close to its valley's direction (cosine) where they meet it. */
+const DOCK_MIN_COS = 0.85;
+/** Dock window: this share of the main course's length below the centre (stage 1: x 5-32% of the map from the mouth end). */
+const DOCK_WINDOW: [number, number] = [0.05, 0.32];
+
+/**
+ * The canal's junction: on 'river' CANAL_JUNCTION_S (x k) below the centre's chainage, the vertex furthest
+ * towards the city bank (by the course frame) within CANAL_JUNCTION_WINDOW of the target, so the flight meets
+ * the city bank. Returns its index in ctx.riverPts.
+ */
+export function canalJunction(ctx: RiverContext, rng: Rng): number {
+  const sT = Math.min(ctx.course.length - 1000 * ctx.k, ctx.centreS + rng.range(CANAL_JUNCTION_S[0], CANAL_JUNCTION_S[1]) * ctx.k);
+  let best = 0, bestScore = Infinity;
+  for (let i = 0; i < ctx.riverPts.length; i++) {
+    const pr = ctx.course.project(ctx.riverPts[i]);
+    const off = Math.abs(pr.s - sT);
+    const score = off <= CANAL_JUNCTION_WINDOW ? -pr.d : 1e9 + off;
+    if (score < bestScore) { bestScore = score; best = i; }
+  }
+  return best;
+}
+
+/** The land region on the city side of the main course at chainage s (read clear of the meander belt). */
+export function canalBank(ctx: RiverContext, s: number): number {
+  const p = ctx.course.pointAt(s), nrm = ctx.course.normalAt(s);
+  for (const f of [1, 1.5, 0.7, 2]) {
+    const q = { x: p.x + nrm.x * CANAL_BANK_PROBE * ctx.k * f, y: p.y + nrm.y * CANAL_BANK_PROBE * ctx.k * f };
+    if (q.x >= 0 && q.y >= 0 && q.x <= ctx.size && q.y <= ctx.size) return ctx.region(q);
+  }
+  return 0;
+}
+
+/**
+ * Route the canal (upper end first, ending on the junction): a main pound that stays within CANAL_CONTOUR_TOL
+ * of one level across the junction's bank region, between the bands CANAL_V_* from the river, from the upstream
+ * start strip down to the goal strip just above the junction; then a curved lock flight from the pound's end,
+ * on the same heading, down to the junction.
+ */
+export function routeCanal(t: Terrain, ctx: RiverContext, junction: Vec2): { pts: Vec2[]; pound: { length: number; band: number } } {
+  const { size, k } = ctx;
+  const R = CANAL_MIN_RADIUS * k;
+  const step = k < 1 ? Math.max(CANAL_MIN_STEP, 100 * k) : 100;
+  const endHeading = (p: Vec2[]): number => {
+    const e = p[p.length - 1];
+    let i = p.length - 2;
+    while (i > 0 && dist(p[i], e) < 3) i--;
+    return datan2(e.y - p[i].y, e.x - p[i].x);
+  };
+  // the junction's bank: the city side of the main course there, read clear of the meander belt
+  const sJ = ctx.course.project(junction).s;
+  const bank = canalBank(ctx, sJ);
+  const sGoal = sJ - CANAL_GOAL_BACK * size;
+
+  // Height grid over the pound's land: map cells on the bank, CANAL_V_BAND from the river, between the start and
+  // goal chainages. A level is feasible within a band when the cells of that band join a start to a goal cell.
+  const n = Math.max(1, Math.ceil(size / GRID));
+  const at = (c: number): Vec2 => ({ x: (c % n) * GRID + GRID / 2, y: Math.floor(c / n) * GRID + GRID / 2 });
+  const H = new Float64Array(n * n).fill(NaN);
+  const isStart = new Uint8Array(n * n), isGoal = new Uint8Array(n * n);
+  const land: number[] = [];
+  const sOf = new Float64Array(n * n), vOf = new Float64Array(n * n);
+  const margin = CANAL_START_S * k; // stage 1 kept the pound 800 m (x k) inside the map
+  for (let c = 0; c < n * n; c++) {
+    const p = at(c);
+    if (p.x < margin || p.y < margin || p.x > size - margin || p.y > size - margin) continue;
+    const v = ctx.riverDist(p) / size;
+    if (v < CANAL_V_BAND[0] || v > CANAL_V_BAND[1] || ctx.region(p) !== bank) continue;
+    const s = ctx.course.project(p).s;
+    if (s > sGoal + GRID) continue;
+    H[c] = heightAt(t, p.x, p.y);
+    sOf[c] = s; vOf[c] = v;
+    land.push(c);
+  }
+  if (!land.length) throw new Error('canal: no land for the pound');
+  // the start strip is the upstream end of the land (its least chainage) in CANAL_V_START; the goal strip is at sGoal
+  let sMin = Infinity;
+  for (const c of land) if (vOf[c] >= CANAL_V_START[0] && vOf[c] <= CANAL_V_START[1] && sOf[c] < sMin) sMin = sOf[c];
+  // start: any land at least CANAL_MIN_SPAN (x k) above the goal; on a short course, the upstream end of the land
+  const sStartMax = Math.max(sGoal - CANAL_MIN_SPAN * k, sMin + CANAL_START_STRIP * k);
+  for (const c of land) {
+    if (sOf[c] <= sStartMax && vOf[c] >= CANAL_V_START[0] && vOf[c] <= CANAL_V_START[1]) isStart[c] = 1;
+    if (sOf[c] >= sGoal - CANAL_GOAL_SPAN * k && vOf[c] >= CANAL_V_GOAL[0] && vOf[c] <= CANAL_V_GOAL[1]) isGoal[c] = 1;
+  }
+  const sorted = land.map((c) => H[c]).sort((a, b) => a - b);
+  const median = sorted[sorted.length >> 1];
+  // levels tried: about the land's median (stage 1), then the goal strip's own heights (a pound that ends on lower
+  // land, e.g. where the valley widens into a plain near the junction)
+  const goalH = land.filter((c) => isGoal[c]).map((c) => H[c]).sort((x, y) => x - y);
+  const levels = CANAL_LEVEL_OFFSETS.map((dl) => median + dl);
+  for (let q = 1; q < CANAL_GOAL_LEVELS; q++) if (goalH.length) levels.push(goalH[Math.floor((q * goalH.length) / CANAL_GOAL_LEVELS)]);
+  const inLand = (c: number): boolean => H[c] === H[c];
+  const cellOf = (q: Vec2): number => {
+    const i = Math.floor(q.x / GRID), j = Math.floor(q.y / GRID);
+    return i < 0 || j < 0 || i >= n || j >= n ? -1 : j * n + i;
+  };
+
+  /** Start and goal cells joined within |h - level| <= band (nearest the level first), or null. */
+  const joined = (level: number, band: number): { start: Vec2; goal: Vec2; size: number; heuristic: (p: Vec2) => number } | null => {
+    const ok = (c: number): boolean => inLand(c) && Math.abs(H[c] - level) <= band;
+    const seen = new Uint8Array(n * n);
+    const stack: number[] = [];
+    for (const c of land) if (isStart[c] && ok(c)) { seen[c] = 1; stack.push(c); }
+    let count = 0;
+    while (stack.length) {
+      const c = stack.pop()!;
+      count++;
+      const i = c % n, j = (c - i) / n;
+      for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+        const ni = i + di, nj = j + dj;
+        if (ni < 0 || nj < 0 || ni >= n || nj >= n) continue;
+        const m = nj * n + ni;
+        if (!seen[m] && ok(m)) { seen[m] = 1; stack.push(m); }
+      }
+    }
+    const best = (cells: number[]): number | null =>
+      cells.reduce<number | null>((b, c) => (b === null || Math.abs(H[c] - level) < Math.abs(H[b] - level) || (Math.abs(H[c] - level) === Math.abs(H[b] - level) && c < b) ? c : b), null);
+    const goal = best(land.filter((c) => isGoal[c] && seen[c]));
+    const start = best(land.filter((c) => isStart[c] && seen[c]));
+    if (goal === null || start === null) return null;
+    /** Remaining distance to the goal through the band's cells (octile steps, Dial's buckets in units of 0.1 cell). */
+    const heuristic = (): ((p: Vec2) => number) => {
+      const INF = 1e9;
+      const d = new Float64Array(n * n).fill(INF);
+      const buckets: number[][] = [];
+      const put = (c: number, v: number): void => { d[c] = v; (buckets[v] ??= []).push(c); };
+      put(goal, 0);
+      for (let v = 0; v < buckets.length; v++) {
+        for (const c of buckets[v] ?? []) {
+          if (d[c] !== v) continue;
+          const i = c % n, j = (c - i) / n;
+          for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) {
+            const ni = i + di, nj = j + dj;
+            if ((!di && !dj) || ni < 0 || nj < 0 || ni >= n || nj >= n) continue;
+            const m = nj * n + ni;
+            const w = v + (di && dj ? 14 : 10);
+            if (ok(m) && w < d[m]) put(m, w);
+          }
+        }
+      }
+      // cells are centre-snapped: take off a cell's diagonal so the estimate stays below the true remaining distance
+      return (q) => {
+        const c = cellOf(q);
+        if (c < 0) return 0;
+        const v = d[c];
+        return v >= INF ? 0 : Math.max(0, (v * GRID) / 10 - 1.5 * GRID);
+      };
+    };
+    return { start: at(start), goal: at(goal), size: count, heuristic: ((): ((p: Vec2) => number) => { let h: ((p: Vec2) => number) | null = null; return (q) => (h ??= heuristic())(q); })() };
+  };
+
+  /** The pound: the shortest curved route on the pound's land that stays within `band` of the start's level. */
+  const poundFrom = (start: Vec2, goal: Vec2, band: number, heuristic: (p: Vec2) => number): Vec2[] | null => {
+    const level = heightAt(t, start.x, start.y);
+    return routeCurved(start, goal, {
+      minRadius: R, step, heuristic,
+      // the band heuristic keeps successful searches far below this cap; it only stops a hopeless one
+      maxExpand: POUND_MAX_EXPAND,
+      cost(a, b) {
+        const l = dist(a, b);
+        const m = Math.max(1, Math.ceil(l / CANAL_SAMPLE));
+        for (let i = 0; i <= m; i++) {
+          const x = a.x + ((b.x - a.x) * i) / m, y = a.y + ((b.y - a.y) * i) / m;
+          const c = cellOf({ x, y });
+          if (c < 0 || !inLand(c)) return Infinity;
+          if (Math.abs(heightAt(t, x, y) - level) > band) return Infinity;
+        }
+        return l;
+      },
+    });
+  };
+
+  /** The lock flight: on the bank, inside the map, clear of the river until its final approach; climbing costs. */
+  const flightFrom = (top: Vec2, heading: number): Vec2[] | null => routeCurved(top, junction, {
+    minRadius: R, step, startHeading: heading, maxExpand: 400_000,
+    cost(a, b) {
+      const l = dist(a, b);
+      const m = Math.max(1, Math.ceil(l / CANAL_SAMPLE));
+      let climb = 0;
+      let prev = heightAt(t, a.x, a.y);
+      for (let i = 0; i <= m; i++) {
+        const p = { x: a.x + ((b.x - a.x) * i) / m, y: a.y + ((b.y - a.y) * i) / m };
+        if (p.x < 100 || p.y < 100 || p.x > size - 100 || p.y > size - 100) return Infinity;
+        const arriving = dist(p, junction) <= CANAL_ARRIVAL;
+        if (!arriving) {
+          if (ctx.riverDist(p) < riverHalfAt(ctx, p) + CANAL_BANK_CLEARANCE) return Infinity;
+          if (ctx.region(p) !== bank) return Infinity;
+        }
+        const h = heightAt(t, p.x, p.y);
+        if (h > prev) climb += h - prev;
+        prev = h;
+      }
+      return l + CANAL_CLIMB_COST * climb;
+    },
+  });
+
+  // Bands from the tolerance up (rough country, small maps): the canal stays within the narrowest that routes
+  // to the river with its two ends and every pass clear of the rest of it.
+  let firstPound: Vec2[] | null = null;
+  let flightFails = 0;
+  bands: for (const mult of CANAL_BAND_LADDER) {
+    const band = mult === Infinity ? 1e9 : CANAL_CONTOUR_TOL * mult - (mult === 1 ? CANAL_TOL_MARGIN : 0);
+    const found: { start: Vec2; goal: Vec2; size: number; heuristic: (p: Vec2) => number; dl: number }[] = [];
+    for (const lv of levels) {
+      const j = joined(lv, band);
+      if (j) found.push({ ...j, dl: lv - median });
+    }
+    found.sort((p, q) => q.size - p.size || Math.abs(p.dl) - Math.abs(q.dl) || p.dl - q.dl);
+    // Clean routes (every pass clear of the rest) from the levels tried; the median by length is taken, so
+    // the canal is neither the leanest nor the most sprawling the band allows.
+    const clean: { canal: Vec2[]; len: number; poundLen: number; idx: number }[] = [];
+    for (const f of found.slice(0, CANAL_LEVELS_TRIED)) {
+      const pound = poundFrom(f.start, f.goal, band, f.heuristic);
+      if (!pound) continue;
+      firstPound = firstPound ?? pound;
+      const flight = flightFrom(pound[pound.length - 1], endHeading(pound));
+      if (!flight) {
+        // a junction no flight reaches fails every try (each a full router search): give up early for the fallback
+        if (++flightFails >= CANAL_FLIGHT_FAIL_LIMIT && !clean.length) break bands;
+        continue;
+      }
+      const canal = pound.concat(flight.slice(1));
+      if (selfClear(canal, CANAL_SELF_GAP)) clean.push({ canal, len: polylineLength(canal), poundLen: polylineLength(pound), idx: clean.length });
+    }
+    clean.sort((a, b) => a.len - b.len || a.idx - b.idx);
+    if (clean.length) {
+      const pick = clean[clean.length >> 1];
+      return { pts: pick.canal, pound: { length: pick.poundLen, band } };
+    }
+  }
+  if (!firstPound) throw new Error('canal: no contour route');
+  // nothing clean: the first pound with a straight flight (it can break the radius, but never the network)
+  const top = firstPound[firstPound.length - 1];
+  const legs = Math.max(2, Math.ceil(dist(top, junction) / step));
+  const pts = firstPound.concat(Array.from({ length: legs }, (_, i) => ({ x: top.x + ((junction.x - top.x) * (i + 1)) / legs, y: top.y + ((junction.y - top.y) * (i + 1)) / legs })));
+  return { pts, pound: { length: polylineLength(firstPound), band: Infinity } };
+}
+
+/**
+ * Docks: rectangular basins cut square to the bank on the city side of 'river', where the river runs within
+ * DOCK_MIN_COS of its valley's direction, at DOCK_WINDOW of the main course's length below the centre. A position
+ * qualifies if the whole basin (at its largest) stays on one bank and clear of the river's other bends.
+ */
+export function placeDocks(ctx: RiverContext, rng: Rng): WaterBody[] {
+  const { riverPts: pts, k, course } = ctx;
+  const nDock = rng.int(2, 4);
+  const dk = Math.max(k, 0.4);
+  const window0 = ctx.centreS + DOCK_WINDOW[0] * course.length, window1 = ctx.centreS + DOCK_WINDOW[1] * course.length;
+  const dockGap = Math.min(700 * k, (window1 - window0) / (nDock + 1));
+  const maxLen = 600 * dk, maxWid = 140 * dk;
+  const rcum: number[] = [0];
+  for (let i = 1; i < pts.length; i++) rcum.push(rcum[i - 1] + dist(pts[i - 1], pts[i]));
+  /** At vertex i: the basin's mouth point and its direction (square to the bank, towards the city side), or null. */
+  const mouth = (i: number): { start: Vec2; dir: Vec2 } | null => {
+    if (i < 4 || i > pts.length - 5) return null;
+    const a = pts[i - 4], b = pts[i + 4];
+    const tdir = norm({ x: b.x - a.x, y: b.y - a.y });
+    const pr = course.project(pts[i]);
+    if (pr.s < window0 || pr.s > window1) return null;
+    const ct = course.tangentAt(pr.s), cn = course.normalAt(pr.s);
+    if (tdir.x * ct.x + tdir.y * ct.y < DOCK_MIN_COS) return null;
+    let dir = perp(tdir);
+    if (dir.x * cn.x + dir.y * cn.y < 0) dir = { x: -dir.x, y: -dir.y };
+    const half = ctx.riverWidth[i] / 2;
+    const start = { x: pts[i].x + dir.x * (half - 40), y: pts[i].y + dir.y * (half - 40) };
+    const bankRegion = ctx.region({ x: pts[i].x + dir.x * (half + 60), y: pts[i].y + dir.y * (half + 60) });
+    for (let d = 100; d <= maxLen + 25; d += 25) {
+      const off = Math.min(d, maxLen);
+      const q = { x: start.x + dir.x * off, y: start.y + dir.y * off };
+      if (q.x < 0 || q.y < 0 || q.x > ctx.size || q.y > ctx.size) return null;
+      // this bank must stay the nearest part of the river along the basin
+      const need = Math.min(0.8 * dist(pts[i], q), half + maxWid / 2 + 20);
+      if (ctx.region(q) !== bankRegion || ctx.riverDist(q) < need) return null;
+    }
+    return { start, dir };
+  };
+  const valid: number[] = [];
+  for (let i = 0; i < pts.length; i++) if (mouth(i)) valid.push(i);
+  const chosen: number[] = [];
+  for (let tries = 0; chosen.length < nDock && tries < 200 && valid.length; tries++) {
+    const i = rng.pick(valid);
+    if (chosen.every((o) => Math.abs(rcum[o] - rcum[i]) >= dockGap)) chosen.push(i);
+  }
+  // fallback: greedy over the valid positions with the spacing relaxed
+  for (let gap = dockGap / 2; chosen.length < nDock && gap >= 25; gap /= 2) {
+    for (const i of valid) {
+      if (chosen.length >= nDock) break;
+      if (chosen.every((o) => Math.abs(rcum[o] - rcum[i]) >= gap)) chosen.push(i);
+    }
+  }
+  chosen.sort((a, b) => a - b);
+  return chosen.map((i, idx) => {
+    const len = rng.range(300, 600) * dk;
+    const wid = rng.range(80, 140) * dk;
+    const { start, dir } = mouth(i)!;
+    const cl = [start, { x: start.x + dir.x * len, y: start.y + dir.y * len }];
+    return { id: `dock-${idx}`, kind: 'dock' as const, centreline: cl, width: [wid, wid], polygon: buffer(cl, [wid, wid]) };
+  });
+}
+
+/** Nearest distance from p to any dock's centreline. */
+export const dockDist = (docks: WaterBody[], p: Vec2): number => Math.min(Infinity, ...docks.map((d) => projectToPolyline(d.centreline, p).dist - d.width[0] / 2));

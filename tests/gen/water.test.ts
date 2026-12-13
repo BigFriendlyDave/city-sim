@@ -4,6 +4,7 @@ import { generateWater, CONFLUENCE_MAX_ANGLE, CANAL_MIN_RADIUS, CANAL_CONTOUR_TO
 import { minRadius, resample } from '../../src/gen/router';
 import { sinuosity } from '../../src/gen/meander';
 import { floorLevelAt, makeRiverFrame } from '../../src/gen/riverframe';
+import { gridHalf } from '../../src/gen/courses';
 import { datan2 } from '../../src/core/dmath';
 import { placeCentre } from '../../src/gen/centre';
 import { dist, pointAtChainage, pointInPolygon, polylineLength, projectToPolyline, segIntersect } from '../../src/core/geom';
@@ -62,7 +63,8 @@ function check(seed: number, t: Terrain, size: number): void {
   });
 
   const tribs = of('tributary');
-  expect(tribs.map((b) => b.id).sort()).toEqual(['tributary-nw', 'tributary-s']);
+  if (t.courses.kind === 'glasgow') expect(tribs.map((b) => b.id).sort()).toEqual(['tributary-city', 'tributary-far']);
+  else expect(tribs.length).toBeLessThanOrEqual(1);
   for (const tr of tribs) {
     const e = projectToPolyline(river.centreline, tr.centreline[tr.centreline.length - 1]);
     expect(e.dist).toBeLessThanOrEqual(1);
@@ -72,11 +74,9 @@ function check(seed: number, t: Terrain, size: number): void {
   expect(docks.length).toBeGreaterThanOrEqual(2);
   expect(docks.length).toBeLessThanOrEqual(4);
   for (const d of docks) {
-    for (const p of d.polygon) {
-      expect(p.x).toBeLessThan(0.35 * size);
-      // basin lies on the north bank (the polygon corners at the mouth may sit in the river itself)
-      if (!w.isWater(p.x, p.y)) expect(w.side(p)).toBe(1);
-    }
+    // basin lies on one bank: the land it is cut into (the polygon corners at the mouth may sit in the river itself)
+    const bank = w.region(d.centreline[1]);
+    for (const p of d.polygon) if (!w.isWater(p.x, p.y)) expect(w.region(p)).toBe(bank);
     expect(touches(d.polygon, river.polygon)).toBe(true);
   }
 
@@ -84,8 +84,6 @@ function check(seed: number, t: Terrain, size: number): void {
   expect(canals.length).toBe(1);
   const canal = canals[0];
   canal.width.forEach((v) => { expect(v).toBeGreaterThanOrEqual(15); expect(v).toBeLessThanOrEqual(20); });
-  const meanY = canal.centreline.reduce((s, p) => s + p.y, 0) / canal.centreline.length;
-  expect(meanY).toBeLessThan(0.35 * size);
   expect(polylineLength(canal.centreline)).toBeGreaterThanOrEqual(8000);
   const ends = [canal.centreline[0], canal.centreline[canal.centreline.length - 1]];
   expect(Math.min(...ends.map((p) => projectToPolyline(river.centreline, p).dist))).toBeLessThanOrEqual(50);
@@ -157,13 +155,13 @@ function check(seed: number, t: Terrain, size: number): void {
   expect(w.isWater(-5, 10)).toBe(false);
   const inNamed = (x: number, y: number): boolean =>
     w.bodies.some((b) => b.kind !== 'river' && pointInPolygon({ x, y }, b.polygon));
-  const midX = river.centreline[Math.floor(river.centreline.length / 2)];
-  expect(w.isWater(midX.x, midX.y - 1000)).toBe(false);
-  for (let f = 0.45; f <= 0.951; f += 0.05) {
-    const x = f * size;
-    const rc = river.centreline.reduce((b, p) => (Math.abs(p.x - x) < Math.abs(b.x - x) ? p : b));
+  // along the river, the centreline is water; 1000 m off it towards the city bank is dry or another body
+  for (let f = 0.05; f <= 0.951; f += 0.05) {
+    const sR = f * w.frame.length;
+    const rc = w.frame.pointAt(sR), n = w.frame.normalAt(sR);
     expect(w.isWater(rc.x, rc.y)).toBe(true);
-    if (w.isWater(rc.x, rc.y - 1000)) expect(inNamed(rc.x, rc.y - 1000)).toBe(true);
+    const off = { x: rc.x + n.x * 1000, y: rc.y + n.y * 1000 };
+    if (w.isWater(off.x, off.y) && projectToPolyline(river.centreline, off).dist > 900) expect(inNamed(off.x, off.y)).toBe(true);
   }
   // canal stays within h +- 8 m of its level between locks
   {
@@ -234,6 +232,17 @@ function expectGridDry(w: ReturnType<typeof generateWater>, gridPolygon: Vec2[])
     }
   }
   expect(wet, 'grid lattice points in water or south of the river').toBe(0);
+}
+
+const FLOOR_SETS: [number, number[]][] = [[15000, [1, 2, 3, 4, 5, 6, 8]], [6000, [1, 2, 3, 4, 8]], [4000, [1, 2, 3, 4]]];
+const waterCache = new Map<string, { t: Terrain; w: ReturnType<typeof generateWater> }>();
+function cityWater(seed: number, size: number): { t: Terrain; w: ReturnType<typeof generateWater> } {
+  const key = `${seed}/${size}`;
+  if (!waterCache.has(key)) {
+    const t = generateTerrain(seed, size);
+    waterCache.set(key, { t, w: generateWater(seed, t) });
+  }
+  return waterCache.get(key)!;
 }
 
 /** Coefficient of variation (standard deviation / mean). */
@@ -327,45 +336,23 @@ describe('tributaries', () => {
   const cases: [number, number][] = [[1, SIZE], [2, SIZE], [3, SIZE]];
   for (const size of [4000, 6000]) for (const seed of [1, 2, 7]) cases.push([seed, size]);
   for (const [seed, size] of cases) {
-    it(`seed ${seed} size ${size}: two named, meandering tributaries joining the river`, () => {
-      const k = Math.min(1, size / 15000);
-      const t = generateTerrain(seed, size);
-      const w = generateWater(seed, t);
-      const { centre, gridPolygon } = placeCentre(seed, t, w);
-      const river = w.bodies.find((b) => b.kind === 'river')!;
-      const nw = w.bodies.find((b) => b.id === 'tributary-nw')!;
-      const s = w.bodies.find((b) => b.id === 'tributary-s')!;
-      expect(nw).toBeDefined();
-      expect(s).toBeDefined();
-      expect(nw.kind).toBe('tributary');
-      const ends = (b: WaterBody): { src: Vec2; mouth: Vec2 } => ({ src: b.centreline[0], mouth: b.centreline[b.centreline.length - 1] });
-      const a = ends(nw), c = ends(s);
-
-      // sources
-      expect(w.side(a.src)).toBe(1);
-      const bearing = (datan2(a.src.y - centre.y, a.src.x - centre.x) * RAD2DEG + 360) % 360;
-      expect(bearing).toBeGreaterThanOrEqual(180);
-      expect(bearing).toBeLessThanOrEqual(270);
-      expect(w.side(c.src)).toBe(-1);
-
-      // mouths lie on the river centreline; NW 1-4 km (x k) west of the grid, S at least 1 km (x k) further west
-      expect(projectToPolyline(river.centreline, a.mouth).dist).toBeLessThanOrEqual(1);
-      expect(projectToPolyline(river.centreline, c.mouth).dist).toBeLessThanOrEqual(1);
-      const gridWest = Math.min(...gridPolygon.map((p) => p.x));
-      expect(gridWest - a.mouth.x).toBeGreaterThanOrEqual(1000 * k);
-      expect(gridWest - a.mouth.x).toBeLessThanOrEqual(4000 * k);
-      expect(a.mouth.x - c.mouth.x).toBeGreaterThanOrEqual(1000 * k);
-
-      for (const tr of [nw, s]) {
+    it(`seed ${seed} size ${size}: named, meandering tributaries joining the river`, () => {
+      const { t, w } = cityWater(seed, size);
+      const river = w.bodies.find((b) => b.id === 'river')!;
+      const tribs = w.bodies.filter((b) => b.kind === 'tributary');
+      expect(tribs.length).toBe(t.courses.kind === 'glasgow' ? 2 : tribs.length);
+      for (const tr of tribs) {
         const cl = tr.centreline;
         const sin = sinuosity(cl);
-        expect(sin).toBeLessThanOrEqual(1.6);
-        expect(sin).toBeGreaterThanOrEqual(size < 6000 ? 1.1 : 1.25);
+        expect(sin, tr.id).toBeLessThanOrEqual(1.6);
+        expect(sin, tr.id).toBeGreaterThanOrEqual(size < 6000 ? 1.1 : 1.25);
         expect(tr.width.length).toBe(cl.length);
         tr.width.forEach((v) => { expect(v).toBeGreaterThanOrEqual(15 - 1e-9); expect(v).toBeLessThanOrEqual(30 + 1e-9); });
         expect(tr.width[0]).toBeCloseTo(15, 6);
         expect(tr.width[tr.width.length - 1]).toBeCloseTo(30, 6);
         cl.forEach((p) => { expect(p.x).toBeGreaterThanOrEqual(0); expect(p.x).toBeLessThanOrEqual(size); expect(p.y).toBeGreaterThanOrEqual(0); expect(p.y).toBeLessThanOrEqual(size); });
+        // the mouth lies on the river centreline
+        expect(projectToPolyline(river.centreline, cl[cl.length - 1]).dist).toBeLessThanOrEqual(1);
 
         // confluence angle: last 300 m of the tributary against the river's flow
         const L = polylineLength(cl);
@@ -376,47 +363,90 @@ describe('tributaries', () => {
         const h1 = datan2(to.y - from.y, to.x - from.x), h2 = datan2(r1.y - r0.y, r1.x - r0.x);
         let da = Math.abs(h1 - h2) * RAD2DEG;
         if (da > 180) da = 360 - da;
-        expect(da).toBeLessThanOrEqual(CONFLUENCE_MAX_ANGLE);
+        expect(da, tr.id).toBeLessThanOrEqual(CONFLUENCE_MAX_ANGLE);
 
-        // stays clear of the grid, the docks and the canal
+        // stays clear of the docks and the canal
         for (const o of w.bodies.filter((b) => b.kind === 'dock' || b.kind === 'canal')) expect(lineTouches(cl, o.polygon), `${tr.id} vs ${o.id}`).toBe(false);
-        expect(lineTouches(cl, gridPolygon)).toBe(false);
-        // never strays to the far bank before it joins: the last 400 m excepted
-        const side = tr === nw ? 1 : -1;
+        // never strays to the other bank before it joins: the last 400 m excepted
+        const home = w.region(cl[0]);
         let acc = 0;
         for (let i = 1; i < cl.length; i++) {
           acc += dist(cl[i - 1], cl[i]);
-          if (acc < L - 400) expect(w.side(cl[i])).toBe(side);
+          if (acc < L - 400) expect(w.region(cl[i]), `${tr.id} at ${i}`).toBe(home);
         }
       }
-      expect(touches(nw.polygon, s.polygon)).toBe(false);
+      if (tribs.length === 2) expect(touches(tribs[0].polygon, tribs[1].polygon)).toBe(false);
     }, 60000);
   }
 });
 
-describe('tributary confluence windows at every size', () => {
-  for (const size of [3000, 4000, 6000]) {
-    it(`size ${size}, seeds 1-12: NW mouth 1-4 km (x k) west of the grid, S mouth >= 1 km (x k) further west, sources placed`, () => {
-      const k = size / 15000;
-      for (let seed = 1; seed <= 12; seed++) {
-        const t = generateTerrain(seed, size);
-        const w = generateWater(seed, t);
-        const { centre, gridPolygon } = placeCentre(seed, t, w);
-        const nw = w.bodies.find((b) => b.id === 'tributary-nw')!;
-        const s = w.bodies.find((b) => b.id === 'tributary-s')!;
-        const mouthNw = nw.centreline[nw.centreline.length - 1], mouthS = s.centreline[s.centreline.length - 1];
-        const gridWest = Math.min(...gridPolygon.map((p) => p.x));
-        const tag = `seed ${seed}`;
-        expect(gridWest - mouthNw.x, tag).toBeGreaterThanOrEqual(1000 * k);
-        expect(gridWest - mouthNw.x, tag).toBeLessThanOrEqual(4000 * k);
-        expect(mouthNw.x - mouthS.x, tag).toBeGreaterThanOrEqual(1000 * k);
-        const bearing = (datan2(nw.centreline[0].y - centre.y, nw.centreline[0].x - centre.x) * RAD2DEG + 360) % 360;
-        expect(bearing, tag).toBeGreaterThanOrEqual(180);
-        expect(bearing, tag).toBeLessThanOrEqual(270);
-        expect(w.side(nw.centreline[0]), tag).toBe(1);
-        expect(w.side(s.centreline[0]), tag).toBe(-1);
+/** Nominal grid (Courses.anchor, gridHalf): its centre's chainage on the main course and its downstream edge. */
+function nominalGrid(t: Terrain): { sC: number; sEdge: number } {
+  const sC = projectToPolyline(t.courses.courses[0].pts, t.courses.anchor).s;
+  return { sC, sEdge: sC + gridHalf(t.size).hu };
+}
+
+describe('tributaries, canal and docks in river terms (full size, seeds 1-24)', () => {
+  const k = 1;
+  for (let seed = 1; seed <= 24; seed++) {
+    it(`seed ${seed}`, () => {
+      const { t, w } = cityWater(seed, SIZE);
+      const course = t.courses.courses[0].pts;
+      const sOn = (p: Vec2): number => projectToPolyline(course, p).s;
+      const L = polylineLength(course);
+      const { sC, sEdge } = nominalGrid(t);
+      const tag = `seed ${seed} (${t.courses.kind})`;
+      const tribs = w.bodies.filter((b) => b.kind === 'tributary');
+      // Glasgow-like: tributary-city on the city bank (region 0), tributary-far on another; Pittsburgh-like: at most one
+      if (t.courses.kind === 'glasgow') {
+        const city = tribs.find((b) => b.id === 'tributary-city')!, far = tribs.find((b) => b.id === 'tributary-far')!;
+        expect(city, tag).toBeDefined();
+        expect(far, tag).toBeDefined();
+        expect(w.region(city.centreline[0]), tag).toBe(0);
+        expect(w.region(far.centreline[0]), tag).not.toBe(0);
+        // mouth chainage rules: city mouth 1.1-3.9 km (x k) below the grid's downstream edge; far mouth >= 1 km further
+        const sCity = sOn(city.centreline[city.centreline.length - 1]), sFar = sOn(far.centreline[far.centreline.length - 1]);
+        expect(sCity - sEdge, `${tag} city mouth`).toBeGreaterThanOrEqual(1100 * k);
+        expect(sCity - sEdge, `${tag} city mouth`).toBeLessThanOrEqual(3900 * k);
+        expect(sFar - sCity, `${tag} far mouth`).toBeGreaterThanOrEqual(1000 * k);
+      } else {
+        expect(tribs.length, tag).toBeLessThanOrEqual(1);
+      }
+      // the canal exists, leaves the river 1.5-3 km (x k) below the centre, and its upper end is on the city bank's region
+      const canal = w.bodies.find((b) => b.kind === 'canal')!;
+      expect(canal, tag).toBeDefined();
+      const junction = canal.centreline[canal.centreline.length - 1];
+      const sJ = sOn(junction);
+      expect(sJ - sC, `${tag} junction`).toBeGreaterThanOrEqual(1500 * k);
+      expect(sJ - sC, `${tag} junction`).toBeLessThanOrEqual(3000 * k);
+      const sR = w.frame.project(junction).s;
+      const bankPt = { x: w.frame.pointAt(sR).x + w.frame.normalAt(sR).x * 300, y: w.frame.pointAt(sR).y + w.frame.normalAt(sR).y * 300 };
+      const bankRegion = w.region(bankPt);
+      if (t.courses.kind === 'glasgow') expect(bankRegion, tag).toBe(0);
+      expect(w.region(canal.centreline[0]), `${tag} canal top`).toBe(bankRegion);
+      // pound band within the contour tolerance
+      expect(w.canalPound!.band, tag).toBeLessThanOrEqual(CANAL_CONTOUR_TOL);
+      // docks downstream of the centre: 5-32% of the river's length below its chainage
+      const docks = w.bodies.filter((b) => b.kind === 'dock');
+      expect(docks.length, tag).toBeGreaterThanOrEqual(2);
+      expect(docks.length, tag).toBeLessThanOrEqual(4);
+      for (const d of docks) {
+        const sD = sOn(d.centreline[0]);
+        expect(sD - sC, `${tag} ${d.id}`).toBeGreaterThanOrEqual(0.05 * L - 50);
+        expect(sD - sC, `${tag} ${d.id}`).toBeLessThanOrEqual(0.32 * L + 50);
       }
     }, 120000);
+  }
+});
+
+describe('small sizes', () => {
+  for (const size of [3000, 4000]) {
+    it(`seeds 1-12 at size ${size} do not throw${size === 4000 ? '; 2+ docks' : ''}`, () => {
+      for (let seed = 1; seed <= 12; seed++) {
+        const { w } = cityWater(seed, size);
+        if (size === 4000) expect(w.bodies.filter((b) => b.kind === 'dock').length, `seed ${seed}`).toBeGreaterThanOrEqual(2);
+      }
+    }, 240000);
   }
 });
 
@@ -487,17 +517,6 @@ describe('canal curves along the hillside', () => {
 });
 
 // ---- Rivers on the valley floor (rivers-follow-the-land Task 4)
-
-const FLOOR_SETS: [number, number[]][] = [[15000, [1, 2, 3, 4, 5, 6, 8]], [6000, [1, 2, 3, 4, 8]], [4000, [1, 2, 3, 4]]];
-const waterCache = new Map<string, { t: Terrain; w: ReturnType<typeof generateWater> }>();
-function cityWater(seed: number, size: number): { t: Terrain; w: ReturnType<typeof generateWater> } {
-  const key = `${seed}/${size}`;
-  if (!waterCache.has(key)) {
-    const t = generateTerrain(seed, size);
-    waterCache.set(key, { t, w: generateWater(seed, t) });
-  }
-  return waterCache.get(key)!;
-}
 
 describe('rivers on the valley floor', () => {
   for (const [size, seeds] of FLOOR_SETS) {

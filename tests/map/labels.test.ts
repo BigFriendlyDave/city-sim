@@ -72,8 +72,8 @@ describe('water labels at whole-city zoom', () => {
       const river = water.find((b) => b.kind === 'river')!;
       console.log(`seed ${seed} size ${size} z ${z}: ${labels.map((l) => `${l.name} @${Math.round(l.x)},${Math.round(l.y)} ${Math.round((l.angle * 180) / Math.PI)}deg`).join('; ')}`);
       expect(count(river.id)).toBeGreaterThanOrEqual(2);
-      expect(count('tributary-nw')).toBeGreaterThanOrEqual(1);
-      expect(count('tributary-s')).toBeGreaterThanOrEqual(1);
+      expect(count('tributary-city')).toBeGreaterThanOrEqual(1);
+      expect(count('tributary-far')).toBeGreaterThanOrEqual(1);
       // no two placed labels overlap; each lies on screen and on the map, along its water
       const m0 = cam.toScreen(0, 0), m1 = cam.toScreen(size, size);
       const bad: string[] = [];
