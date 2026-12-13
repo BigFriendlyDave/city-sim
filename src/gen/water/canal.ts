@@ -58,6 +58,17 @@ const POUND_MAX_EXPAND = 200_000;
 const CANAL_SELF_GAP = 70;
 /** Failed lock flights before the straight-flight fallback (each failure is a full router search). */
 const CANAL_FLIGHT_FAIL_LIMIT = 2;
+/** Levels per band whose cells join but whose curved pound fails, before the band is given up (each is a full search). */
+const CANAL_POUND_FAIL_LIMIT = 2;
+/**
+ * The city-bank tributary comes down to the river across the canal's bank, so the canal keeps out of a corridor
+ * about its course: the course's half width plus this gap (x k), metres. Its junction is held this far upstream of
+ * where that corridor comes within CANAL_TRIB_NEAR (x k) of the main course.
+ */
+const CANAL_TRIB_GAP = 300;
+const CANAL_TRIB_NEAR = 1500;
+/** The pound's goal cells lie within this (x k) of the junction, so the lock flight down to it stays short. */
+const CANAL_GOAL_REACH = 2500;
 /** Smallest routing step on small maps, metres. */
 const CANAL_MIN_STEP = 62;
 /** Cell of the height grid used to find a feasible level, metres. */
@@ -75,8 +86,17 @@ const DOCK_WINDOW: [number, number] = [0.05, 0.32];
  * towards the city bank (by the course frame) within CANAL_JUNCTION_WINDOW of the target, so the flight meets
  * the city bank. Returns its index in ctx.riverPts.
  */
-export function canalJunction(ctx: RiverContext, rng: Rng): number {
-  const sT = Math.min(ctx.course.length - 1000 * ctx.k, ctx.centreS + rng.range(CANAL_JUNCTION_S[0], CANAL_JUNCTION_S[1]) * ctx.k);
+export function canalJunction(ctx: RiverContext, rng: Rng, avoid: CanalAvoid[] = []): number {
+  let sT = Math.min(ctx.course.length - 1000 * ctx.k, ctx.centreS + rng.range(CANAL_JUNCTION_S[0], CANAL_JUNCTION_S[1]) * ctx.k);
+  // upstream of where a tributary corridor nears the river (the canal never crosses one); the chainage rule gives way
+  for (const a of avoid) {
+    let sNear = Infinity;
+    for (const p of a.pts) {
+      const pr = ctx.course.project(p);
+      if (Math.abs(pr.d) <= CANAL_TRIB_NEAR * ctx.k) sNear = Math.min(sNear, pr.s);
+    }
+    if (sNear < Infinity) sT = Math.min(sT, sNear - a.halfWidth - CANAL_TRIB_GAP * ctx.k);
+  }
   let best = 0, bestScore = Infinity;
   for (let i = 0; i < ctx.riverPts.length; i++) {
     const pr = ctx.course.project(ctx.riverPts[i]);
@@ -103,17 +123,55 @@ export function canalBank(ctx: RiverContext, s: number): number {
  * start strip down to the goal strip just above the junction; then a curved lock flight from the pound's end,
  * on the same heading, down to the junction.
  */
-export function routeCanal(t: Terrain, ctx: RiverContext, junction: Vec2): CanalRoute | null {
+export function routeCanal(t: Terrain, ctx: RiverContext, junction: Vec2, avoid: CanalAvoid[] = []): CanalRoute | null {
+  const blocked = blockedCells(ctx, avoid);
+  // The tolerance first on each rung of land in turn; then the wider bands, where the narrowest found wins (the
+  // stricter land on a tie). The unlimited band (and the straight flight) is only for the last rung.
+  const last = CANAL_LAND_LADDER.length - 1;
   for (const landOpts of CANAL_LAND_LADDER) {
-    const r = routeCanalOn(t, ctx, junction, landOpts);
+    const r = routeCanalOn(t, ctx, junction, blocked, landOpts, [1], false);
     if (r) return r;
   }
-  return null;
+  let best: CanalRoute | null = null;
+  for (let i = 0; i <= last; i++) {
+    const mults = CANAL_BAND_LADDER.slice(1).filter((m) => (m !== Infinity || i === last) && (!best || CANAL_CONTOUR_TOL * m < best.pound.band));
+    if (!mults.length) break;
+    const r = routeCanalOn(t, ctx, junction, blocked, CANAL_LAND_LADDER[i], mults, i === last);
+    if (r && (!best || r.pound.band < best.pound.band)) best = r;
+  }
+  return best;
 }
 
 export interface CanalRoute { pts: Vec2[]; pound: { length: number; band: number } }
+/** A course the canal keeps clear of: its points and half width. */
+export interface CanalAvoid { pts: Vec2[]; halfWidth: number }
 
-function routeCanalOn(t: Terrain, ctx: RiverContext, junction: Vec2, landOpts: { margin: number; v: [number, number] }): CanalRoute | null {
+/** Cells (GRID) within an avoided course's half width plus CANAL_TRIB_GAP (x k) of its line. */
+function blockedCells(ctx: RiverContext, avoid: CanalAvoid[]): Uint8Array {
+  const n = Math.max(1, Math.ceil(ctx.size / GRID));
+  const out = new Uint8Array(n * n);
+  for (const a of avoid) {
+    const r = a.halfWidth + CANAL_TRIB_GAP * ctx.k;
+    const rc = Math.ceil(r / GRID) + 1;
+    for (let i = 1; i < a.pts.length; i++) {
+      const p0 = a.pts[i - 1], p1 = a.pts[i];
+      const m = Math.max(1, Math.ceil(dist(p0, p1) / (GRID / 2)));
+      for (let j = 0; j <= m; j++) {
+        const q = { x: p0.x + ((p1.x - p0.x) * j) / m, y: p0.y + ((p1.y - p0.y) * j) / m };
+        const cx = Math.floor(q.x / GRID), cy = Math.floor(q.y / GRID);
+        for (let y = Math.max(0, cy - rc); y <= Math.min(n - 1, cy + rc); y++) {
+          for (let x = Math.max(0, cx - rc); x <= Math.min(n - 1, cx + rc); x++) {
+            const dx = x * GRID + GRID / 2 - q.x, dy = y * GRID + GRID / 2 - q.y;
+            if (dx * dx + dy * dy <= r * r) out[y * n + x] = 1;
+          }
+        }
+      }
+    }
+  }
+  return out;
+}
+
+function routeCanalOn(t: Terrain, ctx: RiverContext, junction: Vec2, blocked: Uint8Array, landOpts: { margin: number; v: [number, number] }, mults: number[], last: boolean): CanalRoute | null {
   const { size, k } = ctx;
   const R = CANAL_MIN_RADIUS * k;
   const step = k < 1 ? Math.max(CANAL_MIN_STEP, 100 * k) : 100;
@@ -139,7 +197,7 @@ function routeCanalOn(t: Terrain, ctx: RiverContext, junction: Vec2, landOpts: {
   const margin = landOpts.margin * k; // stage 1 kept the pound 800 m (x k) inside the map
   for (let c = 0; c < n * n; c++) {
     const p = at(c);
-    if (p.x < margin || p.y < margin || p.x > size - margin || p.y > size - margin) continue;
+    if (p.x < margin || p.y < margin || p.x > size - margin || p.y > size - margin || blocked[c]) continue;
     const v = ctx.riverDist(p) / size;
     if (v < landOpts.v[0] || v > landOpts.v[1] || ctx.region(p) !== bank) continue;
     const s = ctx.course.project(p).s;
@@ -156,7 +214,7 @@ function routeCanalOn(t: Terrain, ctx: RiverContext, junction: Vec2, landOpts: {
   const sStartMax = Math.max(sGoal - CANAL_MIN_SPAN * k, sMin + CANAL_START_STRIP * k);
   for (const c of land) {
     if (sOf[c] <= sStartMax) isStart[c] = 1;
-    if (sOf[c] >= sGoal - CANAL_GOAL_SPAN * k) isGoal[c] = 1;
+    if (sOf[c] >= sGoal - CANAL_GOAL_SPAN * k && dist(at(c), junction) <= CANAL_GOAL_REACH * k) isGoal[c] = 1;
   }
   const sorted = land.map((c) => H[c]).sort((a, b) => a - b);
   const median = sorted[sorted.length >> 1];
@@ -248,7 +306,31 @@ function routeCanalOn(t: Terrain, ctx: RiverContext, junction: Vec2, landOpts: {
 
   const maxHalf = Math.max(...ctx.riverWidth) / 2;
   /** The lock flight: on the bank, inside the map, clear of the river until its final approach; climbing costs. */
-  const flightFrom = (top: Vec2, heading: number): Vec2[] | null => routeCurved(top, junction, {
+  // Cells a flight could cross (on the bank, inside the map, clear of the corridors), flood-filled from the
+  // junction: a pound ending outside them cannot be reached and its (costly) flight search is skipped.
+  const reach = new Uint8Array(n * n);
+  {
+    const jc = Math.min(n - 1, Math.floor(junction.y / GRID)) * n + Math.min(n - 1, Math.floor(junction.x / GRID));
+    const passable = (c: number): boolean => {
+      if (blocked[c]) return false;
+      const p = at(c);
+      if (p.x < 100 || p.y < 100 || p.x > size - 100 || p.y > size - 100) return false;
+      return ctx.region(p) === bank || dist(p, junction) <= CANAL_ARRIVAL;
+    };
+    const queue = [jc];
+    reach[jc] = 1;
+    for (let h = 0; h < queue.length; h++) {
+      const c = queue[h], x = c % n, y = (c - x) / n;
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const nx = x + dx, ny = y + dy;
+        if (nx < 0 || ny < 0 || nx >= n || ny >= n) continue;
+        const d = ny * n + nx;
+        if (!reach[d] && passable(d)) { reach[d] = 1; queue.push(d); }
+      }
+    }
+  }
+  const reachable = (q: Vec2): boolean => reach[Math.min(n - 1, Math.floor(q.y / GRID)) * n + Math.min(n - 1, Math.floor(q.x / GRID))] === 1;
+  const flightFrom = (top: Vec2, heading: number): Vec2[] | null => !reachable(top) ? null : routeCurved(top, junction, {
     minRadius: R, step, startHeading: heading, maxExpand: 400_000,
     cost(a, b) {
       const l = dist(a, b);
@@ -265,6 +347,7 @@ function routeCanalOn(t: Terrain, ctx: RiverContext, junction: Vec2, landOpts: {
           if (dr < maxHalf + CANAL_BANK_CLEARANCE && dr < riverHalfAt(ctx, p) + CANAL_BANK_CLEARANCE) return Infinity;
           if (ctx.region(p) !== bank) return Infinity;
         }
+        if (blocked[Math.floor(p.y / GRID) * n + Math.floor(p.x / GRID)]) return Infinity;
         const h = heightAt(t, p.x, p.y);
         if (h > prev) climb += h - prev;
         prev = h;
@@ -277,7 +360,7 @@ function routeCanalOn(t: Terrain, ctx: RiverContext, junction: Vec2, landOpts: {
   // to the river with its two ends and every pass clear of the rest of it.
   let firstPound: Vec2[] | null = null;
   let flightFails = 0;
-  bands: for (const mult of CANAL_BAND_LADDER) {
+  bands: for (const mult of mults) {
     const band = mult === Infinity ? 1e9 : CANAL_CONTOUR_TOL * mult - (mult === 1 ? CANAL_TOL_MARGIN : 0);
     const found: { start: Vec2; goal: Vec2; size: number; heuristic: (p: Vec2) => number; dl: number }[] = [];
     for (const lv of levels) {
@@ -288,9 +371,14 @@ function routeCanalOn(t: Terrain, ctx: RiverContext, junction: Vec2, landOpts: {
     // Clean routes (every pass clear of the rest) from the levels tried; the median by length is taken, so
     // the canal is neither the leanest nor the most sprawling the band allows.
     const clean: { canal: Vec2[]; len: number; poundLen: number; idx: number }[] = [];
+    let poundFails = 0;
     for (const f of found.slice(0, CANAL_LEVELS_TRIED)) {
       const pound = poundFrom(f.start, f.goal, band, f.heuristic);
-      if (!pound) continue;
+      if (!pound) {
+        // a level the cells join but no curved route holds is costly to find out: a few per band, then wider
+        if (++poundFails >= CANAL_POUND_FAIL_LIMIT && !clean.length) continue bands;
+        continue;
+      }
       firstPound = firstPound ?? pound;
       const flight = flightFrom(pound[pound.length - 1], endHeading(pound));
       if (!flight) {
@@ -307,7 +395,7 @@ function routeCanalOn(t: Terrain, ctx: RiverContext, junction: Vec2, landOpts: {
       return { pts: pick.canal, pound: { length: pick.poundLen, band } };
     }
   }
-  if (!firstPound) return null;
+  if (!firstPound || !last) return null;
   // nothing clean: the first pound with a straight flight (it can break the radius, but never the network)
   const top = firstPound[firstPound.length - 1];
   const legs = Math.max(2, Math.ceil(dist(top, junction) / step));
@@ -320,8 +408,12 @@ function routeCanalOn(t: Terrain, ctx: RiverContext, junction: Vec2, landOpts: {
  * DOCK_MIN_COS of its valley's direction, at DOCK_WINDOW of the main course's length below the centre. A position
  * qualifies if the whole basin (at its largest) stays on one bank and clear of the river's other bends.
  */
-export function placeDocks(ctx: RiverContext, rng: Rng): WaterBody[] {
+export function placeDocks(ctx: RiverContext, rng: Rng, avoid: CanalAvoid[] = []): WaterBody[] {
   const { riverPts: pts, k, course } = ctx;
+  // the tributaries' corridors: a basin is never cut where one comes down to the river
+  const blocked = blockedCells(ctx, avoid);
+  const gn = Math.max(1, Math.ceil(ctx.size / GRID));
+  const isBlocked = (q: Vec2): boolean => blocked[Math.floor(q.y / GRID) * gn + Math.floor(q.x / GRID)] === 1;
   const nDock = rng.int(2, 4);
   const dk = Math.max(k, 0.4);
   const window0 = ctx.centreS + DOCK_WINDOW[0] * course.length, window1 = ctx.centreS + DOCK_WINDOW[1] * course.length;
@@ -350,6 +442,8 @@ export function placeDocks(ctx: RiverContext, rng: Rng): WaterBody[] {
       // this bank must stay the nearest part of the river along the basin
       const need = Math.min(0.8 * dist(pts[i], q), half + maxWid / 2 + 20);
       if (ctx.region(q) !== bankRegion || ctx.riverDist(q) < need) return null;
+      const side = perp(dir);
+      for (const f of [-0.5, 0, 0.5]) if (isBlocked({ x: q.x + side.x * maxWid * f, y: q.y + side.y * maxWid * f })) return null;
     }
     return { start, dir };
   };
@@ -376,6 +470,3 @@ export function placeDocks(ctx: RiverContext, rng: Rng): WaterBody[] {
     return { id: `dock-${idx}`, kind: 'dock' as const, centreline: cl, width: [wid, wid], polygon: buffer(cl, [wid, wid]) };
   });
 }
-
-/** Nearest distance from p to any dock's centreline. */
-export const dockDist = (docks: WaterBody[], p: Vec2): number => Math.min(Infinity, ...docks.map((d) => projectToPolyline(d.centreline, p).dist - d.width[0] / 2));

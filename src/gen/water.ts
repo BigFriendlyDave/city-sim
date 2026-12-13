@@ -241,16 +241,19 @@ export function generateWater(seed: number, t: Terrain): Water {
     size, k, riverPts, riverWidth: river.width, riverFrame: frame, course: courseFrame,
     region, riverDist: sides.dist, centreS: courseFrame.project(courses.anchor).s,
   };
-  const jIdx = canalJunction(ctx, makeRng(deriveSeed(seed, 'water.canal')));
+  // the city-bank tributary crosses the canal's bank to reach the river: the canal keeps clear of its course
+  const canalAvoid = courses.courses.filter((c) => c.id === 'tributary-city').map((c) => ({ pts: c.pts, halfWidth: c.halfWidth }));
+  const jIdx = canalJunction(ctx, makeRng(deriveSeed(seed, 'water.canal')), canalAvoid);
   const junction = riverPts[jIdx];
   // the canal is required at full size; on a small map with no feasible pound it is dropped (Water.canalPound absent)
-  const canalRoute = routeCanal(t, ctx, junction);
+  const canalRoute = routeCanal(t, ctx, junction, canalAvoid);
   if (!canalRoute && k >= 1) throw new Error('canal: no feasible pound at full size');
   const canalPound = canalRoute?.pound;
   const canalBody: WaterBody | null = canalRoute
     ? { id: 'canal', kind: 'canal', centreline: canalRoute.pts, width: canalRoute.pts.map(() => 18), polygon: buffer(canalRoute.pts, canalRoute.pts.map(() => 18)) }
     : null;
-  bodies.push(...placeDocks(ctx, makeRng(deriveSeed(seed, 'water.docks'))));
+  const tribCourses = courses.courses.filter((c) => c.id.startsWith('tributary-')).map((c) => ({ pts: c.pts, halfWidth: c.halfWidth }));
+  bodies.push(...placeDocks(ctx, makeRng(deriveSeed(seed, 'water.docks')), tribCourses));
   const g = gridHalf(size);
   bodies.push(...buildTributaries({
     ...ctx, gridCentre: courses.anchor, gridR: g.r, gridEdgeS: ctx.centreS + g.hu, meanderVariation,
