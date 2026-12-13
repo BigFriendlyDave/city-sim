@@ -106,8 +106,18 @@ function check(seed: number, size: number) {
         const fp = g.edgesAt(t!.roadNode).map((id) => g.edges[id]).filter((e) => e.cls === 'footpath');
         expect(fp.length).toBeGreaterThan(0);
         const e = fp[0];
-        const far = g.nodes[e.a === t!.roadNode ? e.b : e.a];
-        // its far end is a street node (some non-footpath, non-motorway edge, no motorway edge)
+        // its far end is a street node (some non-footpath, non-motorway edge, no motorway edge); a later footpath
+        // (a landing's) may cross the link and split it at a footpath-only node: the link goes straight on there
+        let far = g.nodes[e.a === t!.roadNode ? e.b : e.a];
+        let at = e, from = g.nodes[t!.roadNode];
+        for (let hop = 0; hop < 4 && g.edgesAt(far.id).every((id) => g.edges[id].cls === 'footpath'); hop++) {
+          const dx = far.x - from.x, dy = far.y - from.y;
+          const on = g.edgesAt(far.id).map((id) => g.edges[id]).filter((x) => x.id !== at.id)
+            .map((x) => ({ x, n: g.nodes[x.a === far.id ? x.b : x.a] }))
+            .sort((p, q) => ((q.n.x - far.x) * dx + (q.n.y - far.y) * dy) / dist(q.n, far) - ((p.n.x - far.x) * dx + (p.n.y - far.y) * dy) / dist(p.n, far));
+          if (!on.length) break;
+          from = far; at = on[0].x; far = on[0].n;
+        }
         const cls = g.edgesAt(far.id).map((id) => g.edges[id].cls);
         expect(cls.some((c) => c === 'main' || c === 'local' || c === 'lane')).toBe(true);
         expect(cls.includes('motorway')).toBe(false);

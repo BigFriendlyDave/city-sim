@@ -4,7 +4,7 @@ import { generateWater } from '../../src/gen/water';
 import type { Water } from '../../src/gen/water';
 import { RoadGraph } from '../../src/gen/roadgraph';
 import { placeCentre, buildCentreGrid } from '../../src/gen/centre';
-import { buildMainRoads } from '../../src/gen/mainroads';
+import { buildMainRoads, waterBarrier } from '../../src/gen/mainroads';
 import { buildMotorways } from '../../src/gen/motorways';
 import { buildRail } from '../../src/gen/rail';
 import { stationChainages } from '../../src/gen/rail/stations';
@@ -356,13 +356,24 @@ function check(b: Built, full: boolean): void {
   for (const re of g.edges) {
     if (!re.bridge || re.cls === 'motorway') continue;
     const L = polylineLength(re.pts);
-    let wet = false;
-    for (let s = 0; s <= L; s += 2) { const p = pointAtChainage(re.pts, s).pt; if (w.isWater(p.x, p.y)) wet = true; }
-    if (wet) continue;
+    /** Wet as the road builder sees it: <= 10 m steps along each segment, each tested by waterBarrier (RoadGraph.markCrossings). */
+    const wetAlong = (pts: Vec2[]): boolean => {
+      const wetStep = waterBarrier(w.isWater);
+      for (let i = 1; i < pts.length; i++) {
+        const a = pts[i - 1], b = pts[i];
+        const m = Math.max(1, Math.ceil(dist(a, b) / 10));
+        for (let j = 0; j < m; j++) {
+          const p = { x: a.x + ((b.x - a.x) * j) / m, y: a.y + ((b.y - a.y) * j) / m };
+          const q = { x: a.x + ((b.x - a.x) * (j + 1)) / m, y: a.y + ((b.y - a.y) * (j + 1)) / m };
+          if (wetStep(p, q)) return true;
+        }
+      }
+      return false;
+    };
+    if (wetAlong(re.pts)) continue;
     if (isDryGapBridge(re.pts, L, w.isWater)) continue;
     // a short dry piece of a water bridge split at a node (a slanted crossing of the canal in town): part of it
-    if (L <= 25 && g.edges.some((o) => o.id !== re.id && o.bridge && !g.isRemoved(o.id) && (o.a === re.a || o.b === re.a || o.a === re.b || o.b === re.b) &&
-      o.pts.some((q, i) => i > 0 && [0.25, 0.5, 0.75].some((f) => w.isWater(o.pts[i - 1].x + (q.x - o.pts[i - 1].x) * f, o.pts[i - 1].y + (q.y - o.pts[i - 1].y) * f))))) continue;
+    if (L <= 25 && g.edges.some((o) => o.id !== re.id && o.bridge && !g.isRemoved(o.id) && (o.a === re.a || o.b === re.a || o.a === re.b || o.b === re.b) && wetAlong(o.pts))) continue;
     railBridges++;
     const rb = boxOf(re.pts, 1);
     let hits = 0;
@@ -714,8 +725,8 @@ describe('low-level lines at size 6000, seeds 1-20', () => {
   for (let seed = 13; seed <= 20; seed++) {
     it(`seed ${seed}: network check`, () => check(build(seed, 6000), false), 60000);
   }
-  it('seed 99 needs the last resort, and passes under its rules', () => {
-    const b = build(99, 6000);
+  it('seed 23 needs the last resort, and passes under its rules', () => {
+    const b = build(23, 6000);
     expect(b.rail.lines.some((l) => l.kind === 'lowlevel' && l.lastResort)).toBe(true);
     checkLowLevel(b);
     check(b, false);
@@ -723,7 +734,7 @@ describe('low-level lines at size 6000, seeds 1-20', () => {
 });
 
 describe('low-level lines at sizes 6000 and 4000', () => {
-  for (const [seed, size] of [[1, 6000], [5, 6000], [8, 6000], [4, 4000]]) {
+  for (const [seed, size] of [[1, 6000], [5, 6000], [8, 6000], [6, 4000]]) {
     it(`a low-level line with portals, tunnel and underground stations (seed ${seed}, size ${size})`, () => {
       const b = build(seed, size);
       checkModel(b);

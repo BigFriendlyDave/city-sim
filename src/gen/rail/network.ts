@@ -93,7 +93,7 @@ const TERM_APART = 0.25;
 /** A routed piece of track: a trunk from its terminus, or a branch from its junction, out to the map edge. */
 export interface Piece {
   pts: Vec2[];
-  /** Terminus node: 0 north, 1 south. */
+  /** Terminus node: 0 away from the river, 1 river-facing. */
   terminus: number;
   /** The parent trunk's index (branch), or -1 (trunk). */
   parent: number;
@@ -108,7 +108,7 @@ export interface Piece {
 export interface JunctionAt { trunk: number; s: number }
 
 /**
- * The connector between a north-terminus trunk and a south-terminus trunk; it carries no line. In a small
+ * The connector between a terminus-0 trunk and a terminus-1 trunk; it carries no line. In a small
  * city where that cannot be laid, `a` may be a terminus itself (`terminus` set, `a.trunk` -1): the connector
  * then runs from that terminus to a junction on a line of the other.
  */
@@ -378,7 +378,7 @@ export function planNetwork(ctx: CostCtx, rng: Rng, centre: Vec2, gridPolygon: V
     return true;
   };
 
-  // ---- the connector: a north trunk to a south trunk, junctions out of town, preferably across the river ----
+  // ---- the connector: a terminus-0 trunk to a terminus-1 trunk, junctions out of town, preferably across the river ----
   let connector: Connector | null = null;
   {
     interface End { ti: number; s: number; P: Vec2; h: number }
@@ -411,9 +411,9 @@ export function planNetwork(ctx: CostCtx, rng: Rng, centre: Vec2, gridPolygon: V
     /** Candidate pairs of ends, junctions sMin or more from the termini, best first. */
     const candidates = (sMin: number): Cand[] => {
       const cands: Cand[] = [];
-      const north = endsOf(0, sMin), south = endsOf(1, sMin);
-      for (const a of south) {
-        for (const b of north) {
+      const ends0 = endsOf(0, sMin), ends1 = endsOf(1, sMin);
+      for (const a of ends1) {
+        for (const b of ends0) {
           if (!adjacent(a.ti, b.ti) || dist(a.P, b.P) > 3 * (CONNECTOR_MIN + CONNECTOR_SPAN) * k) continue;
           const cross = water.side(a.P) !== water.side(b.P);
           // each end leaves its trunk outwards or inwards, turning either way; best: short, little turning,
@@ -455,7 +455,7 @@ export function planNetwork(ctx: CostCtx, rng: Rng, centre: Vec2, gridPolygon: V
         const endA = c.ha + c.sa * TURNOUT_ANGLE, endB = c.hb + c.sb * TURNOUT_ANGLE + PI;
         if (!clearAhead(A, endA) || !clearAhead(B, endB - PI)) continue;
         const mid = route(A, B, {
-          radius, startHeading: endA, endHeading: endB, gridFree: 0, railFree: 0, dryGoal: true, aroundGrid: true,
+          radius, startHeading: endA, endHeading: endB, gridFree: 0, railFree: 0, dryGoal: true, aroundGrid: true, square: true,
           maxExpand: small ? CONNECTOR_SMALL_EXPAND : CONNECTOR_EXPAND[tries < CONNECTOR_TRIES / 2 ? 0 : 1] * k,
         });
         tries++;
@@ -492,7 +492,7 @@ export function planNetwork(ctx: CostCtx, rng: Rng, centre: Vec2, gridPolygon: V
               if (!clearAhead(B, endB - PI)) continue;
               tries++;
               const mid = route(T, B, {
-                radius: THROAT_RADIUS, endHeading: endB, gridFree: START_FREE, railFree: RAIL_FREE, dryGoal: true, aroundGrid: true,
+                radius: THROAT_RADIUS, endHeading: endB, gridFree: START_FREE, railFree: RAIL_FREE, dryGoal: true, aroundGrid: true, square: true,
                 maxExpand: CONNECTOR_SMALL_EXPAND,
               });
               if (!mid) continue;
