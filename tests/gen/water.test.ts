@@ -6,7 +6,7 @@ import { sinuosity } from '../../src/gen/meander';
 import { floorLevelAt, makeRiverFrame } from '../../src/gen/riverframe';
 import { gridHalf } from '../../src/gen/courses';
 import { datan2 } from '../../src/core/dmath';
-import { placeCentre } from '../../src/gen/centre';
+import { centreBand, placeCentre } from '../../src/gen/centre';
 import { dist, pointAtChainage, pointInPolygon, polylineLength, projectToPolyline, segIntersect } from '../../src/core/geom';
 import type { Vec2 } from '../../src/core/geom';
 import type { Terrain, WaterBody } from '../../src/model/types';
@@ -231,10 +231,10 @@ function expectGridDry(w: ReturnType<typeof generateWater>, gridPolygon: Vec2[])
   for (let i = 0; i <= nu; i++) {
     for (let j = 0; j <= nv; j++) {
       const x = a.x + ((b.x - a.x) * i) / nu + ((d.x - a.x) * j) / nv, y = a.y + ((b.y - a.y) * i) / nu + ((d.y - a.y) * j) / nv;
-      if (w.isWater(x, y) || w.region({ x, y }) !== 0) wet++;
+      if (w.isOpenWater(x, y) || w.region({ x, y }) !== 0) wet++;
     }
   }
-  expect(wet, 'grid lattice points in water or off the city bank').toBe(0);
+  expect(wet, 'grid lattice points in open water (the canal is bridged) or off the city bank').toBe(0);
 }
 
 const FLOOR_SETS: [number, number[]][] = [[15000, [1, 2, 3, 4, 5, 6, 8]], [6000, [1, 2, 3, 4, 8]], [4000, [1, 2, 3, 4]]];
@@ -314,7 +314,7 @@ describe('main river meanders', () => {
       }
       const { centre: c, gridPolygon } = placeCentre(seed, t, w);
       expectGridDry(w, gridPolygon);
-      expect(w.side(c)).toBe(1);
+      expect(w.region(c)).toBe(0);
     }, 60000);
   }
   for (const size of [3000, 4000]) {
@@ -637,9 +637,13 @@ describe('centre along the river', () => {
         const { t, w } = cityWater(seed, size);
         const { centre, gridAngle, gridPolygon } = placeCentre(seed, t, w);
         expect(w.region(centre), 'centre region').toBe(0);
+        // 780-980 m (x k); where the grid's size floor needs more room (small maps), the band moves out
         const d = w.riverDist(centre);
-        expect(d, 'centre to river').toBeGreaterThanOrEqual(780 * k - 1e-6);
-        expect(d, 'centre to river').toBeLessThanOrEqual(980 * k + 1e-6);
+        const half = Math.max(...w.bodies.filter((b) => b.kind === 'river').flatMap((b) => b.width)) / 2;
+        const [lo, hi] = centreBand(size, half);
+        if (lo > 780 * k) expect(size, 'band moved only on small maps').toBeLessThan(15000);
+        expect(d, 'centre to river').toBeGreaterThanOrEqual(lo - 1e-6);
+        expect(d, 'centre to river').toBeLessThanOrEqual(hi + 1e-6);
         expectGridDry(w, gridPolygon);
         // the local river bearing: the chord of the river 600 m (x k) either side of the centre's chainage
         const sC = w.frame.project(centre).s;

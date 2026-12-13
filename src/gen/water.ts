@@ -12,7 +12,6 @@ import { gridHalf } from './courses';
 import { buffer, lerp } from './water/shared';
 import type { RiverContext } from './water/shared';
 import { canalJunction, placeDocks, routeCanal } from './water/canal';
-import type { CanalAvoid } from './water/canal';
 import { buildTributaries } from './water/tributaries';
 export { CANAL_MIN_RADIUS, CANAL_CONTOUR_TOL } from './water/canal';
 export { CONFLUENCE_MAX_ANGLE, TRIB_SINUOSITY } from './water/tributaries';
@@ -22,8 +21,6 @@ const STEP = 50; // centreline sampling, metres
 const MASK_CELL = 10;
 const LOCK_DROP = 6; // metres of level change that forces a lock
 const MIN_LOCK_DROP = 4;
-/** The canal keeps CANAL_TRIB_GAP (x k) less this from the planned grid's rectangle (150 m x k clear), metres. */
-const CANAL_GRID_GAP_LESS = 150;
 /** Longest gap between canal vertices, metres, and the most height they may differ by (up to CANAL_VERTEX_SPLITS pieces). */
 const CANAL_VERTEX_GAP = 25;
 const CANAL_VERTEX_RISE = 0.4;
@@ -71,6 +68,8 @@ export interface Water {
   bodies: WaterBody[];
   graph: { nodes: WaterNode[]; edges: WaterEdge[] };
   isWater(x: number, y: number): boolean;
+  /** Water other than the canal (rivers, tributaries, docks): the city grid stays out of it and bridges the canal. */
+  isOpenWater(x: number, y: number): boolean;
   /**
    * Interim (until the compass-based readers move to region/frame): 1 for the side of 'river' reached from the
    * top edge ("north"), -1 for the other, valid for looping rivers.
@@ -266,17 +265,11 @@ export function generateWater(seed: number, t: Terrain): Water {
     region, riverDist: sides.dist, centreS: courseFrame.project(courses.anchor).s,
   };
   // the city-bank tributary crosses the canal's bank to reach the river: the canal keeps clear of its course
-  const canalAvoid: CanalAvoid[] = courses.courses.filter((c) => c.id === 'tributary-city').map((c) => ({ pts: c.pts, halfWidth: c.halfWidth, reachesRiver: true }));
-  // and the city's grid: the canal goes round it (the centre is placed beside the anchor, after the water)
-  const gh = gridHalf(size), gt = courseFrame.tangentAt(ctx.centreS);
-  const gridAvoid: CanalAvoid = {
-    pts: [{ x: courses.anchor.x - gt.x * gh.hu, y: courses.anchor.y - gt.y * gh.hu }, { x: courses.anchor.x + gt.x * gh.hu, y: courses.anchor.y + gt.y * gh.hu }],
-    halfWidth: gh.hv - CANAL_GRID_GAP_LESS * k, reachesRiver: false,
-  };
+  const canalAvoid = courses.courses.filter((c) => c.id === 'tributary-city').map((c) => ({ pts: c.pts, halfWidth: c.halfWidth }));
   const jIdx = canalJunction(ctx, makeRng(deriveSeed(seed, 'water.canal')), canalAvoid);
   const junction = riverPts[jIdx];
   // the canal is required at full size; on a small map with no feasible pound it is dropped (Water.canalPound absent)
-  const canalRoute = routeCanal(t, ctx, junction, [...canalAvoid, gridAvoid]);
+  const canalRoute = routeCanal(t, ctx, junction, canalAvoid);
   if (!canalRoute && k >= 1) throw new Error('canal: no feasible pound at full size');
   const canalPound = canalRoute?.pound;
   // vertices at most CANAL_VERTEX_GAP apart, so locks (placed on vertices) never leave more than LOCK_MAX_SPAN between them
@@ -378,5 +371,6 @@ export function generateWater(seed: number, t: Terrain): Water {
   }
 
   const raster = rasterise(bodies.map((b) => b.polygon), size);
-  return { bodies, graph: { nodes, edges }, isWater: raster.isWater, side: rs.side, region, frame, riverDist: rs.dist, canalPound };
+  const open = canalBody ? rasterise(bodies.filter((b) => b.kind !== 'canal').map((b) => b.polygon), size) : raster;
+  return { bodies, graph: { nodes, edges }, isWater: raster.isWater, isOpenWater: open.isWater, side: rs.side, region, frame, riverDist: rs.dist, canalPound };
 }

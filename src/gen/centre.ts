@@ -5,7 +5,7 @@ import { slopeAt } from './terrain';
 import type { Water } from './water';
 import type { Terrain } from '../model/types';
 import type { RoadGraph } from './roadgraph';
-import { GRID_DU, GRID_DV, gridDims } from './courses';
+import { GRID_DU, GRID_DV, gridDims, gridHalf } from './courses';
 
 const DEG = 3.141592653589793 / 180;
 /** Grid street spacing along the grid axis and across it (metres). */
@@ -31,6 +31,21 @@ const CENTRE_S_STEP = 100;
 const CENTRE_S_STEPS = 12;
 const CENTRE_D: [number, number] = [780, 980];
 const CENTRE_D_STEP = 40;
+/** Clear gap between the grid's near edge and the river bank, metres (sets the band where the grid is too deep for it). */
+const CENTRE_BANK_GAP = 40;
+
+/**
+ * The centre's distance band from the river centreline: 780-980 m x k, unless on a small map the grid (whose size
+ * shrinks less than k, and has a floor) would then reach the river: the band then starts at the grid's half depth (plus what a 5 deg turn
+ * brings a corner in by) + the river's half width + CENTRE_BANK_GAP, and keeps its width.
+ */
+export function centreBand(size: number, riverHalf: number): [number, number] {
+  const k = Math.min(1, size / 15000);
+  // the grid turns up to 5 deg off the river: a corner comes in by hu sin(5 deg) (0.1 hu, rounded up)
+  const { hu, hv } = gridHalf(size);
+  const lo = k < 1 ? Math.max(CENTRE_D[0] * k, hv + 0.1 * hu + riverHalf + CENTRE_BANK_GAP) : CENTRE_D[0];
+  return [lo, lo + (CENTRE_D[1] - CENTRE_D[0]) * k];
+}
 /** The local river bearing is the chord of the river this far (x k) either side of the centre's chainage. */
 const BEARING_SPAN = 600;
 
@@ -50,6 +65,8 @@ export function placeCentre(seed: number, t: Terrain, water: Water): { centre: V
   const f = water.frame;
   const anchor = t.courses.anchor;
   const s0 = f.project(anchor).s;
+  // the widest river reach sets the band (the grid must clear it wherever the centre lands)
+  const riverHalf = Math.max(...water.bodies.filter((b) => b.kind === 'river').flatMap((b) => b.width)) / 2;
   const bearing = (s: number): number => {
     const p0 = f.pointAt(Math.max(0, s - BEARING_SPAN * k)), p1 = f.pointAt(Math.min(f.length, s + BEARING_SPAN * k));
     return datan2(p1.y - p0.y, p1.x - p0.x);
@@ -62,16 +79,19 @@ export function placeCentre(seed: number, t: Terrain, water: Water): { centre: V
     const angle = bearing(s) + jitter;
     const { u, v } = axes(angle);
     const base = f.pointAt(s), nrm = f.normalAt(s);
-    for (let d = CENTRE_D[0]; d <= CENTRE_D[1]; d += CENTRE_D_STEP) {
-      const c = { x: base.x + nrm.x * d * k, y: base.y + nrm.y * d * k };
+    const [dLo, dHi] = centreBand(size, riverHalf);
+    const nd = Math.round((dHi - dLo) / (CENTRE_D_STEP * k));
+    for (let i = 0; i <= nd; i++) {
+      const d = dLo + ((dHi - dLo) * i) / nd;
+      const c = { x: base.x + nrm.x * d, y: base.y + nrm.y * d };
       // another reach of a meandering river (or a second river) can come nearer than the one stepped out from
       const rd = water.riverDist(c);
-      const offBand = rd < CENTRE_D[0] * k - 1e-6 || rd > CENTRE_D[1] * k + 1e-6;
+      const offBand = rd < dLo - 1e-6 || rd > dHi + 1e-6;
       let wet = 0, slope = 0, ns = 0;
       for (let a = -hu - 30; a <= hu + 30; a += 50) {
         for (let b = -hv - 30; b <= hv + 30; b += 50) {
           const p = at(c, u, v, a, b);
-          if (p.x < 0 || p.y < 0 || p.x > size || p.y > size || water.isWater(p.x, p.y) || water.region(p) !== 0) wet++;
+          if (p.x < 0 || p.y < 0 || p.x > size || p.y > size || water.isOpenWater(p.x, p.y) || water.region(p) !== 0) wet++;
         }
       }
       for (let a = -hu; a <= hu; a += 110) {
@@ -97,7 +117,8 @@ export function placeCentre(seed: number, t: Terrain, water: Water): { centre: V
 
 /**
  * Centre street grid, 110 m along the grid axis x 140 m across, rotated by angle, as local roads.
- * Block sides touching water are left out. Hills break the grid: every side steeper than 12% is
+ * Block sides touching open water (Water.isOpenWater) are left out; sides over the canal stay, and become
+ * bridges when the main roads mark water crossings. Hills break the grid: every side steeper than 12% is
  * dropped; if that drops fewer than 3% of the sides, the steepest remaining sides over 6% are
  * dropped too until about 5% are gone (steepest first, ties by index). A side is never dropped if
  * that would disconnect its two ends from each other.

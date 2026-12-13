@@ -96,7 +96,6 @@ export function canalJunction(ctx: RiverContext, rng: Rng, avoid: CanalAvoid[] =
   let sT = Math.min(ctx.course.length - 1000 * ctx.k, ctx.centreS + rng.range(CANAL_JUNCTION_S[0], CANAL_JUNCTION_S[1]) * ctx.k);
   // upstream of where a tributary corridor nears the river (the canal never crosses one); the chainage rule gives way
   for (const a of avoid) {
-    if (!a.reachesRiver) continue;
     let sNear = Infinity;
     for (const p of a.pts) {
       const pr = ctx.course.project(p);
@@ -151,11 +150,8 @@ export function routeCanal(t: Terrain, ctx: RiverContext, junction: Vec2, avoid:
 }
 
 export interface CanalRoute { pts: Vec2[]; pound: { length: number; band: number } }
-/**
- * A course or area the canal keeps clear of: its points and half width (plus CANAL_TRIB_GAP x k). A course that
- * comes down to the river (`reachesRiver`) also holds the canal's junction upstream of it.
- */
-export interface CanalAvoid { pts: Vec2[]; halfWidth: number; reachesRiver: boolean }
+/** A course the canal keeps clear of: its points and half width. */
+export interface CanalAvoid { pts: Vec2[]; halfWidth: number }
 /** Lock flights that failed in one canal search: how many, and their starts (cell and heading) so none is retried. */
 interface FlightBudget { fails: number; dead: Set<string> }
 
@@ -224,34 +220,10 @@ function routeCanalOn(t: Terrain, ctx: RiverContext, junction: Vec2, blocked: Ui
   let sMin = Infinity;
   for (const c of land) if (sOf[c] < sMin) sMin = sOf[c];
   // start: any land at least CANAL_MIN_SPAN (x k) above the goal; on a short course, the upstream end of the land
-  // Cells a flight could cross (on the bank, inside the map, clear of the corridors), flood-filled from the
-  // junction: a pound ending outside them cannot be reached and its (costly) flight search is skipped.
-  const reach = new Uint8Array(n * n);
-  {
-    const jc = Math.min(n - 1, Math.floor(junction.y / GRID)) * n + Math.min(n - 1, Math.floor(junction.x / GRID));
-    const passable = (c: number): boolean => {
-      if (blocked[c]) return false;
-      const p = at(c);
-      if (p.x < 100 || p.y < 100 || p.x > size - 100 || p.y > size - 100) return false;
-      return ctx.region(p) === bank || dist(p, junction) <= CANAL_ARRIVAL;
-    };
-    const queue = [jc];
-    reach[jc] = 1;
-    for (let h = 0; h < queue.length; h++) {
-      const c = queue[h], x = c % n, y = (c - x) / n;
-      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-        const nx = x + dx, ny = y + dy;
-        if (nx < 0 || ny < 0 || nx >= n || ny >= n) continue;
-        const d = ny * n + nx;
-        if (!reach[d] && passable(d)) { reach[d] = 1; queue.push(d); }
-      }
-    }
-  }
-  const reachable = (q: Vec2): boolean => reach[Math.min(n - 1, Math.floor(q.y / GRID)) * n + Math.min(n - 1, Math.floor(q.x / GRID))] === 1;
   const sStartMax = Math.max(sGoal - CANAL_MIN_SPAN * k, sMin + CANAL_START_STRIP * k);
   for (const c of land) {
     if (sOf[c] <= sStartMax) isStart[c] = 1;
-    if (sOf[c] >= sGoal - CANAL_GOAL_SPAN * k && dist(at(c), junction) <= CANAL_GOAL_REACH * k && reach[c]) isGoal[c] = 1;
+    if (sOf[c] >= sGoal - CANAL_GOAL_SPAN * k && dist(at(c), junction) <= CANAL_GOAL_REACH * k) isGoal[c] = 1;
   }
   const sorted = land.map((c) => H[c]).sort((a, b) => a - b);
   const median = sorted[sorted.length >> 1];
@@ -343,6 +315,30 @@ function routeCanalOn(t: Terrain, ctx: RiverContext, junction: Vec2, blocked: Ui
 
   const maxHalf = Math.max(...ctx.riverWidth) / 2;
   /** The lock flight: on the bank, inside the map, clear of the river until its final approach; climbing costs. */
+  // Cells a flight could cross (on the bank, inside the map, clear of the corridors), flood-filled from the
+  // junction: a pound ending outside them cannot be reached and its (costly) flight search is skipped.
+  const reach = new Uint8Array(n * n);
+  {
+    const jc = Math.min(n - 1, Math.floor(junction.y / GRID)) * n + Math.min(n - 1, Math.floor(junction.x / GRID));
+    const passable = (c: number): boolean => {
+      if (blocked[c]) return false;
+      const p = at(c);
+      if (p.x < 100 || p.y < 100 || p.x > size - 100 || p.y > size - 100) return false;
+      return ctx.region(p) === bank || dist(p, junction) <= CANAL_ARRIVAL;
+    };
+    const queue = [jc];
+    reach[jc] = 1;
+    for (let h = 0; h < queue.length; h++) {
+      const c = queue[h], x = c % n, y = (c - x) / n;
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const nx = x + dx, ny = y + dy;
+        if (nx < 0 || ny < 0 || nx >= n || ny >= n) continue;
+        const d = ny * n + nx;
+        if (!reach[d] && passable(d)) { reach[d] = 1; queue.push(d); }
+      }
+    }
+  }
+  const reachable = (q: Vec2): boolean => reach[Math.min(n - 1, Math.floor(q.y / GRID)) * n + Math.min(n - 1, Math.floor(q.x / GRID))] === 1;
   const flightFrom = (top: Vec2, heading: number): Vec2[] | null => !reachable(top) ? null : routeCurved(top, junction, {
     minRadius: R, step, startHeading: heading, maxExpand: Math.round(FLIGHT_MAX_EXPAND * Math.max(0.1, k * k)),
     cost(a, b) {

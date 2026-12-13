@@ -90,7 +90,7 @@ export function runPipeline(seed: number, opts: RunOptions = {}): Partial<Pipeli
       const c = placeCentre(seed, p.t!, p.w!);
       p.centre = c.centre; p.gridAngle = c.gridAngle; p.gridPolygon = c.gridPolygon;
       p.g = new RoadGraph(size);
-      buildCentreGrid(seed, p.t!, c.centre, c.gridAngle, p.g, p.w!.isWater);
+      buildCentreGrid(seed, p.t!, c.centre, c.gridAngle, p.g, p.w!.isOpenWater);
     },
     roads: () => {
       p.main = buildMainRoads(seed, p.t!, p.w!, p.centre!, p.g!, p.gridPolygon!);
