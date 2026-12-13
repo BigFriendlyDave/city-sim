@@ -76,8 +76,6 @@ export function placeCentre(seed: number, t: Terrain, water: Water): { centre: V
   for (let si = -CENTRE_S_STEPS; si <= CENTRE_S_STEPS; si++) {
     const s = s0 + si * CENTRE_S_STEP * k;
     if (s < 0 || s > f.length) continue;
-    const angle = bearing(s) + jitter;
-    const { u, v } = axes(angle);
     const base = f.pointAt(s), nrm = f.normalAt(s);
     const [dLo, dHi] = centreBand(size, riverHalf);
     const nd = Math.round((dHi - dLo) / (CENTRE_D_STEP * k));
@@ -87,6 +85,9 @@ export function placeCentre(seed: number, t: Terrain, water: Water): { centre: V
       // another reach of a meandering river (or a second river) can come nearer than the one stepped out from
       const rd = water.riverDist(c);
       const offBand = rd < dLo - 1e-6 || rd > dHi + 1e-6;
+      // the grid squares to the river at the centre's own chainage (the nearest reach may not be the one stepped from)
+      const angle = bearing(f.project(c).s) + jitter;
+      const { u, v } = axes(angle);
       let wet = 0, slope = 0, ns = 0;
       for (let a = -hu - 30; a <= hu + 30; a += 50) {
         for (let b = -hv - 30; b <= hv + 30; b += 50) {
