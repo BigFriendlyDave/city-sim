@@ -18,19 +18,6 @@ const MIN_DROP = 0.03;
 const TARGET_DROP = 0.05;
 const GRID_WIDTH = 9;
 
-/** River centreline y at x (linear interpolation; clamped to the map). */
-export function riverYAt(water: Water, x: number): number {
-  const cl = water.bodies.find((b) => b.kind === 'river')!.centreline;
-  let best = cl[0].y, bd = Infinity;
-  for (let i = 1; i < cl.length; i++) {
-    const a = cl[i - 1], b = cl[i];
-    if ((a.x - x) * (b.x - x) <= 0 && a.x !== b.x) return a.y + ((x - a.x) / (b.x - a.x)) * (b.y - a.y);
-    const d = Math.abs(a.x - x);
-    if (d < bd) { bd = d; best = a.y; }
-  }
-  return best;
-}
-
 function axes(angle: number): { u: Vec2; v: Vec2 } {
   const c = dcos(angle), s = dsin(angle);
   return { u: { x: c, y: s }, v: { x: -s, y: c } };
@@ -39,9 +26,19 @@ function axes(angle: number): { u: Vec2; v: Vec2 } {
 const at = (c: Vec2, u: Vec2, v: Vec2, a: number, b: number): Vec2 =>
   ({ x: c.x + u.x * a + v.x * b, y: c.y + u.y * a + v.y * b });
 
+/** The centre's search: chainage steps (x k) either side of the anchor's, and offsets from the river (x k), metres. */
+const CENTRE_S_STEP = 100;
+const CENTRE_S_STEPS = 12;
+const CENTRE_D: [number, number] = [780, 980];
+const CENTRE_D_STEP = 40;
+/** The local river bearing is the chord of the river this far (x k) either side of the centre's chainage. */
+const BEARING_SPAN = 600;
+
 /**
- * Centre point north of the river near the middle of the map, the grid rotation
- * (local river bearing +-5 deg) and the grid outline.
+ * Centre point on the city bank (region 0) 780-980 m (x k) from the river, within 1.2 km (x k) of river chainage of
+ * the courses' anchor; the grid rotation (local river bearing +-5 deg) and the grid outline. Candidates step along
+ * the river frame and out along its normal (towards the city bank); the cheapest has a dry grid on the city bank
+ * (wet lattice points x 10), gentle ground, and lies near the anchor (with a seeded tiebreak).
  */
 export function placeCentre(seed: number, t: Terrain, water: Water): { centre: Vec2; gridAngle: number; gridPolygon: Vec2[] } {
   const size = t.size;
@@ -50,24 +47,31 @@ export function placeCentre(seed: number, t: Terrain, water: Water): { centre: V
   const jitter = rng.range(-5, 5) * DEG;
   const { nu, nv } = gridDims(size);
   const hu = (nu * DU) / 2, hv = (nv * DV) / 2;
-  const span = 600 * k;
-  const bearing = (x: number): number => {
-    const x1 = Math.max(0, x - span), x2 = Math.min(size, x + span);
-    return datan2(riverYAt(water, x2) - riverYAt(water, x1), x2 - x1);
+  const f = water.frame;
+  const anchor = t.courses.anchor;
+  const s0 = f.project(anchor).s;
+  const bearing = (s: number): number => {
+    const p0 = f.pointAt(Math.max(0, s - BEARING_SPAN * k)), p1 = f.pointAt(Math.min(f.length, s + BEARING_SPAN * k));
+    return datan2(p1.y - p0.y, p1.x - p0.x);
   };
 
   let best: { cost: number; c: Vec2; angle: number } | null = null;
-  for (let xi = -12; xi <= 12; xi++) {
-    const x = size / 2 + xi * 100 * k;
-    const angle = bearing(x) + jitter;
+  for (let si = -CENTRE_S_STEPS; si <= CENTRE_S_STEPS; si++) {
+    const s = s0 + si * CENTRE_S_STEP * k;
+    if (s < 0 || s > f.length) continue;
+    const angle = bearing(s) + jitter;
     const { u, v } = axes(angle);
-    for (let d = 780; d <= 980; d += 40) {
-      const c = { x, y: riverYAt(water, x) - d * k };
+    const base = f.pointAt(s), nrm = f.normalAt(s);
+    for (let d = CENTRE_D[0]; d <= CENTRE_D[1]; d += CENTRE_D_STEP) {
+      const c = { x: base.x + nrm.x * d * k, y: base.y + nrm.y * d * k };
+      // another reach of a meandering river (or a second river) can come nearer than the one stepped out from
+      const rd = water.riverDist(c);
+      const offBand = rd < CENTRE_D[0] * k - 1e-6 || rd > CENTRE_D[1] * k + 1e-6;
       let wet = 0, slope = 0, ns = 0;
       for (let a = -hu - 30; a <= hu + 30; a += 50) {
         for (let b = -hv - 30; b <= hv + 30; b += 50) {
           const p = at(c, u, v, a, b);
-          if (p.x < 0 || p.y < 0 || p.x > size || p.y > size || water.isWater(p.x, p.y) || water.side(p) !== 1) wet++;
+          if (p.x < 0 || p.y < 0 || p.x > size || p.y > size || water.isWater(p.x, p.y) || water.region(p) !== 0) wet++;
         }
       }
       for (let a = -hu; a <= hu; a += 110) {
@@ -77,7 +81,8 @@ export function placeCentre(seed: number, t: Terrain, water: Water): { centre: V
           ns++;
         }
       }
-      const cost = wet * 10 + (100 * slope) / ns + 0.0005 * Math.abs(x - size / 2) + rng.next();
+      const da = c.x - anchor.x, db = c.y - anchor.y;
+      const cost = (offBand ? 1e6 : 0) + wet * 10 + (100 * slope) / ns + 0.0005 * Math.sqrt(da * da + db * db) + rng.next();
       if (!best || cost < best.cost) best = { cost, c, angle };
     }
   }

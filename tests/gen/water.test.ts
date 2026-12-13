@@ -231,10 +231,10 @@ function expectGridDry(w: ReturnType<typeof generateWater>, gridPolygon: Vec2[])
   for (let i = 0; i <= nu; i++) {
     for (let j = 0; j <= nv; j++) {
       const x = a.x + ((b.x - a.x) * i) / nu + ((d.x - a.x) * j) / nv, y = a.y + ((b.y - a.y) * i) / nu + ((d.y - a.y) * j) / nv;
-      if (w.isWater(x, y) || w.side({ x, y }) !== 1) wet++;
+      if (w.isWater(x, y) || w.region({ x, y }) !== 0) wet++;
     }
   }
-  expect(wet, 'grid lattice points in water or south of the river').toBe(0);
+  expect(wet, 'grid lattice points in water or off the city bank').toBe(0);
 }
 
 const FLOOR_SETS: [number, number[]][] = [[15000, [1, 2, 3, 4, 5, 6, 8]], [6000, [1, 2, 3, 4, 8]], [4000, [1, 2, 3, 4]]];
@@ -624,4 +624,52 @@ describe('rivers on the valley floor', () => {
       }
     }, 60000);
   }
+});
+
+// ---- Centre placed along the river (rivers-follow-the-land Task 6)
+
+describe('centre along the river', () => {
+  const sets: [number, number[]][] = [[15000, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]], [6000, [1, 2, 3, 4, 5, 6, 7, 8]], [4000, [1, 2, 3, 4, 5, 6, 7, 8]]];
+  for (const [size, seeds] of sets) {
+    const k = Math.min(1, size / 15000);
+    for (const seed of seeds) {
+      it(`size ${size} seed ${seed}: city bank, 780-980 m (x k) from the river, grid dry and square to it`, () => {
+        const { t, w } = cityWater(seed, size);
+        const { centre, gridAngle, gridPolygon } = placeCentre(seed, t, w);
+        expect(w.region(centre), 'centre region').toBe(0);
+        const d = w.riverDist(centre);
+        expect(d, 'centre to river').toBeGreaterThanOrEqual(780 * k - 1e-6);
+        expect(d, 'centre to river').toBeLessThanOrEqual(980 * k + 1e-6);
+        expectGridDry(w, gridPolygon);
+        // the local river bearing: the chord of the river 600 m (x k) either side of the centre's chainage
+        const sC = w.frame.project(centre).s;
+        const p0 = w.frame.pointAt(Math.max(0, sC - 600 * k)), p1 = w.frame.pointAt(Math.min(w.frame.length, sC + 600 * k));
+        let da = Math.abs(gridAngle - datan2(p1.y - p0.y, p1.x - p0.x)) * RAD2DEG % 180;
+        if (da > 90) da = 180 - da;
+        expect(da, 'grid against the river').toBeLessThanOrEqual(5 + 1e-6);
+      }, 60000);
+    }
+  }
+
+  it('Pittsburgh-like: the centre is in region 0, the point between the upstream rivers', () => {
+    let found = 0;
+    for (let seed = 1; seed <= 24 && found < 2; seed++) {
+      const { t, w } = cityWater(seed, 15000);
+      if (t.courses.kind !== 'pittsburgh') continue;
+      found++;
+      // the confluence and the bisector of the two upstream reaches, 1.5 km into the point between them
+      const rb = w.bodies.find((b) => b.id === 'river-b')!.centreline;
+      const conf = rb[rb.length - 1];
+      const ra = w.bodies.find((b) => b.id === 'river')!.centreline;
+      const sConf = projectToPolyline(ra, conf).s;
+      const up = (pts: Vec2[], s: number): Vec2 => { const q = pointAtChainage(pts, Math.max(0, s - 1500)).pt; const l = dist(q, conf); return { x: (q.x - conf.x) / l, y: (q.y - conf.y) / l }; };
+      const ua = up(ra, sConf), ub = up(rb, polylineLength(rb));
+      const bis = { x: ua.x + ub.x, y: ua.y + ub.y };
+      const bl = Math.hypot(bis.x, bis.y);
+      const probe = { x: conf.x + (bis.x / bl) * 1500, y: conf.y + (bis.y / bl) * 1500 };
+      expect(w.region(probe), `seed ${seed} bisector region`).toBe(0);
+      expect(w.region(placeCentre(seed, t, w).centre), `seed ${seed} centre region`).toBe(0);
+    }
+    expect(found).toBeGreaterThanOrEqual(1);
+  }, 120000);
 });

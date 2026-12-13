@@ -2,8 +2,8 @@ import { describe, it, expect } from 'vitest';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-describe('riverYAt callers', () => {
-  it('is used only by centre placement (and its own definition)', () => {
+describe('riverYAt', () => {
+  it('is gone from src (the centre is placed along the river, not by x)', () => {
     const dir = join(__dirname, '../../src');
     const hits: string[] = [];
     const walk = (d: string): void => {
@@ -14,6 +14,6 @@ describe('riverYAt callers', () => {
       }
     };
     walk(dir);
-    expect(hits).toEqual(['gen/centre.ts']);
+    expect(hits).toEqual([]);
   });
 });
