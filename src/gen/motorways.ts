@@ -390,7 +390,7 @@ export function buildMotorways(
   const m = 30;
   const inMap = (p: Vec2): boolean => p.x >= m && p.y >= m && p.x <= size - m && p.y <= size - m;
 
-  // Grid frame: u along the grid's first side (about east), v across it (about south).
+  // Grid frame: u along the grid's first side, v across it (the grid follows the river at any angle).
   const [p0, p1, , p3] = gridPolygon;
   const u = norm({ x: p1.x - p0.x, y: p1.y - p0.y });
   const v = norm({ x: p3.x - p0.x, y: p3.y - p0.y });
@@ -507,28 +507,36 @@ export function buildMotorways(
   };
 
   // ---- inner motorway ----
-  // Sides 0..3 = north, east, south, west, travelled clockwise: frame normal of each (its travel direction is the next one's).
+  // Grid sides 0..3 = -v, +u, +v, -u (grid frame, not compass), travelled clockwise: frame normal of each (its travel direction is the next one's).
   const NRM = [{ x: 0, y: -1 }, { x: 1, y: 0 }, { x: 0, y: 1 }, { x: -1, y: 0 }];
   const single = rng.next() < SINGLE_SIDE_P;
   const s0 = rng.int(0, 3);
-  const sides = single ? [s0] : [s0, (s0 + 1) % 4];
+  // The seed's sides first; where no inner motorway routes on them (a side lying along the river, the grid on its
+  // bank), the other single sides and corner pairs in turn from s0.
+  const sideOpts: number[][] = [single ? [s0] : [s0, (s0 + 1) % 4]];
+  for (let i = 0; i < 4; i++) {
+    for (const o of [[(s0 + i) % 4], [(s0 + i) % 4, (s0 + i + 1) % 4]]) if (!sideOpts.some((x) => x.join() === o.join())) sideOpts.push(o);
+  }
+  let sides = sideOpts[0];
   // Guide: off from each chosen side, round the corner between two (an arc of radius off), on straight to the boundary.
-  const mid: Vec2[] = [];
-  sides.forEach((si, idx) => {
-    const nr = NRM[si], dr = NRM[(si + 1) % 4];
-    const hn = si % 2 === 0 ? hv : hu, hd = si % 2 === 0 ? hu : hv;
-    mid.push(G(nr.x * (hn + off) - dr.x * hd, nr.y * (hn + off) - dr.y * hd));
-    mid.push(G(nr.x * (hn + off) + dr.x * hd, nr.y * (hn + off) + dr.y * hd));
-    if (idx === 0 && sides.length === 2) {
-      const c = { x: nr.x * hn + dr.x * hd, y: nr.y * hn + dr.y * hd };
-      for (let i = 1; i < ARC_POINTS; i++) {
-        const th = ((PI / 2) * i) / ARC_POINTS;
-        const ct = dcos(th), st = dsin(th);
-        mid.push(G(c.x + off * (nr.x * ct + dr.x * st), c.y + off * (nr.y * ct + dr.y * st)));
+  const guideOf = (): { mid: Vec2[]; dFirst: Vec2; dLast: Vec2 } => {
+    const mid: Vec2[] = [];
+    sides.forEach((si, idx) => {
+      const nr = NRM[si], dr = NRM[(si + 1) % 4];
+      const hn = si % 2 === 0 ? hv : hu, hd = si % 2 === 0 ? hu : hv;
+      mid.push(G(nr.x * (hn + off) - dr.x * hd, nr.y * (hn + off) - dr.y * hd));
+      mid.push(G(nr.x * (hn + off) + dr.x * hd, nr.y * (hn + off) + dr.y * hd));
+      if (idx === 0 && sides.length === 2) {
+        const c = { x: nr.x * hn + dr.x * hd, y: nr.y * hn + dr.y * hd };
+        for (let i = 1; i < ARC_POINTS; i++) {
+          const th = ((PI / 2) * i) / ARC_POINTS;
+          const ct = dcos(th), st = dsin(th);
+          mid.push(G(c.x + off * (nr.x * ct + dr.x * st), c.y + off * (nr.y * ct + dr.y * st)));
+        }
       }
-    }
-  });
-  const dFirst = NRM[(sides[0] + 1) % 4], dLast = NRM[(sides[sides.length - 1] + 1) % 4];
+    });
+    return { mid, dFirst: NRM[(sides[0] + 1) % 4], dLast: NRM[(sides[sides.length - 1] + 1) % 4] };
+  };
   /** The bank most of a side's offset line is on (dry samples), so its end stays on it. */
   const sideBank = (from: Vec2, to: Vec2): number => {
     let n = 0, wetN = 0;
@@ -601,42 +609,47 @@ export function buildMotorways(
     }
     return [boundaryTarget(c, dir, want)];
   };
-  const bank0 = sideBank(mid[0], mid[1]), bank1 = sideBank(mid[mid.length - 2], mid[mid.length - 1]);
-  const c0 = mid[0], dir0 = W({ x: -dFirst.x, y: -dFirst.y }), c1 = mid[mid.length - 1], dir1 = W(dLast);
-  // End option pairs, best first: room for the most spurs, ends on their sides' banks, the preferred radials.
-  const endBank = (e: EndOpt, want: number): number => (e.id >= 0 ? bank(roads.nodes[e.id]) : want);
-  const pairs: { a: EndOpt; b: EndOpt; n: number; miss: number; pref: number }[] = [];
-  for (const ea of endOptions(c0, dir0, bank0)) {
-    for (const eb of endOptions(c1, dir1, bank1)) {
-      if (ea.id >= 0 && ea.id === eb.id) continue;
-      // planned end bearings shift a little once routed: plan with END_PLAN_MARGIN
-      const n = maxSpurs(spurCands([ea.b, eb.b], [ea.id, eb.id], END_PLAN_MARGIN));
-      const miss = Number(endBank(ea, bank0) !== bank0) + Number(endBank(eb, bank1) !== bank1);
-      pairs.push({ a: ea, b: eb, n, miss, pref: ea.pref + eb.pref });
-    }
-  }
-  pairs.sort((p, q) => q.n - p.n || p.miss - q.miss || p.pref - q.pref || p.a.id - q.a.id || p.b.id - q.b.id);
   let inner: Vec2[] | null = null;
-  let firstRouted: { pts: Vec2[]; pr: typeof pairs[number] } | null = null;
-  for (const pr of pairs.slice(0, INNER_TRIES)) {
-    const pts = routeGuide([...endGuide(c0, dir0, bank0, pr.a).reverse(), ...mid, ...endGuide(c1, dir1, bank1, pr.b)], { gridKeep: GRID_KEEP * off });
-    if (!pts) { dropped.push(`inner: ends ${pr.a.id}/${pr.b.id} not routed`); continue; }
-    if (pts.some(besideOtherSide)) { dropped.push(`inner: ends ${pr.a.id}/${pr.b.id} run along another grid side`); continue; }
-    firstRouted ??= { pts, pr };
-    // an alignment with a gap between interchanges that no connector would close is passed over while others remain
-    const cr = crossings(roads, pts, isWater);
-    const ics = cr.filter((c) => c.ok).map((c) => ({ s: c.s, fixed: false }));
-    if (!addConnectors(roads, pts, chooseInterchanges(ics).map((i) => ics[i].s), cr, isWater, true).closed) {
-      dropped.push(`inner: ends ${pr.a.id}/${pr.b.id} leave an interchange gap`);
-      continue;
+  for (const opt of sideOpts) {
+    sides = opt;
+    const { mid, dFirst, dLast } = guideOf();
+    const bank0 = sideBank(mid[0], mid[1]), bank1 = sideBank(mid[mid.length - 2], mid[mid.length - 1]);
+    const c0 = mid[0], dir0 = W({ x: -dFirst.x, y: -dFirst.y }), c1 = mid[mid.length - 1], dir1 = W(dLast);
+    // End option pairs, best first: room for the most spurs, ends on their sides' banks, the preferred radials.
+    const endBank = (e: EndOpt, want: number): number => (e.id >= 0 ? bank(roads.nodes[e.id]) : want);
+    const pairs: { a: EndOpt; b: EndOpt; n: number; miss: number; pref: number }[] = [];
+    for (const ea of endOptions(c0, dir0, bank0)) {
+      for (const eb of endOptions(c1, dir1, bank1)) {
+        if (ea.id >= 0 && ea.id === eb.id) continue;
+        // planned end bearings shift a little once routed: plan with END_PLAN_MARGIN
+        const n = maxSpurs(spurCands([ea.b, eb.b], [ea.id, eb.id], END_PLAN_MARGIN));
+        const miss = Number(endBank(ea, bank0) !== bank0) + Number(endBank(eb, bank1) !== bank1);
+        pairs.push({ a: ea, b: eb, n, miss, pref: ea.pref + eb.pref });
+      }
     }
-    inner = pts;
-    for (const e of [pr.a, pr.b]) if (e.id >= 0) usedEnds.push(e.id);
-    break;
-  }
-  if (!inner && firstRouted) {
-    inner = firstRouted.pts;
-    for (const e of [firstRouted.pr.a, firstRouted.pr.b]) if (e.id >= 0) usedEnds.push(e.id);
+    pairs.sort((p, q) => q.n - p.n || p.miss - q.miss || p.pref - q.pref || p.a.id - q.a.id || p.b.id - q.b.id);
+    let firstRouted: { pts: Vec2[]; pr: typeof pairs[number] } | null = null;
+    for (const pr of pairs.slice(0, INNER_TRIES)) {
+      const pts = routeGuide([...endGuide(c0, dir0, bank0, pr.a).reverse(), ...mid, ...endGuide(c1, dir1, bank1, pr.b)], { gridKeep: GRID_KEEP * off });
+      if (!pts) { dropped.push(`inner: ends ${pr.a.id}/${pr.b.id} not routed`); continue; }
+      if (pts.some(besideOtherSide)) { dropped.push(`inner: ends ${pr.a.id}/${pr.b.id} run along another grid side`); continue; }
+      firstRouted ??= { pts, pr };
+      // an alignment with a gap between interchanges that no connector would close is passed over while others remain
+      const cr = crossings(roads, pts, isWater);
+      const ics = cr.filter((c) => c.ok).map((c) => ({ s: c.s, fixed: false }));
+      if (!addConnectors(roads, pts, chooseInterchanges(ics).map((i) => ics[i].s), cr, isWater, true).closed) {
+        dropped.push(`inner: ends ${pr.a.id}/${pr.b.id} leave an interchange gap`);
+        continue;
+      }
+      inner = pts;
+      for (const e of [pr.a, pr.b]) if (e.id >= 0) usedEnds.push(e.id);
+      break;
+    }
+    if (!inner && firstRouted) {
+      inner = firstRouted.pts;
+      for (const e of [firstRouted.pr.a, firstRouted.pr.b]) if (e.id >= 0) usedEnds.push(e.id);
+    }
+    if (inner) break;
   }
   if (!inner) {
     dropped.push('inner: no route');
@@ -672,8 +685,12 @@ export function buildMotorways(
   interface SpurPlan { s: number; pts: Vec2[]; end: number }
   const branchAt: number[] = [];
   const spurEnds: number[] = [];
-  /** Plan a spur beside the radial ending at `end`: branch chainage on the inner, routed points. */
-  const planSpur = (end: number): SpurPlan | null => {
+  /**
+   * Plan a spur beside the radial ending at `end`: branch chainage on the inner, routed points. `round`: the join
+   * leg may not be straight - the route takes it round the grid (a radial on the far side of the grid from the
+   * inner motorway, the grid on the river bank); tried only once the straight join leg has failed.
+   */
+  const planSpur = (end: number, round = false): SpurPlan | null => {
     const o = besideLine(end, inner!);
     if (!o) return null;
     const oc = cumulative(o);
@@ -714,7 +731,7 @@ export function buildMotorways(
       // the join leg must stay clear of the grid and other motorways (beyond the branch)
       let ok = true;
       const l = dist(start, q.q);
-      for (let d = START_FREE; d <= l && ok; d += SAMPLE) {
+      for (let d = START_FREE; d <= l && ok && !round; d += SAMPLE) {
         const x = start.x + ((q.q.x - start.x) * d) / l, y = start.y + ((q.q.y - start.y) * d) / l;
         if (motorMask.at(x, y) || nearGrid(x, y, SPUR_GRID_KEEP * off)) ok = false;
       }
@@ -744,7 +761,7 @@ export function buildMotorways(
     const ci = queue.length ? queue.shift()! : backups[bi++];
     const c = cands[ci];
     if (spurEnds.some((e) => bearingGap(c.b, e) < sepPlan)) continue;
-    const sp = planSpur(c.id);
+    const sp = planSpur(c.id) ?? planSpur(c.id, true);
     if (!sp) { dropped.push(`spur at ${(c.b / DEG).toFixed(0)} deg: no route`); continue; }
     spurs.push(sp);
     branchAt.push(sp.s);

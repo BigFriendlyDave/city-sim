@@ -4,7 +4,7 @@ import { generateWater } from '../../src/gen/water';
 import type { Water } from '../../src/gen/water';
 import { RoadGraph } from '../../src/gen/roadgraph';
 import { placeCentre, buildCentreGrid } from '../../src/gen/centre';
-import { buildMainRoads } from '../../src/gen/mainroads';
+import { buildMainRoads, waterBarrier } from '../../src/gen/mainroads';
 import { buildMotorways } from '../../src/gen/motorways';
 import { buildRail } from '../../src/gen/rail';
 import { stationChainages } from '../../src/gen/rail/stations';
@@ -13,10 +13,10 @@ import type { Pipeline } from '../../src/gen/city';
 import { dcos, dsin } from '../../src/core/dmath';
 import { dist, pointAtChainage, pointInPolygon, polylineLength, segIntersect } from '../../src/core/geom';
 import type { Vec2 } from '../../src/core/geom';
-import type { RailEdge, RailLine, RailNode } from '../../src/model/types';
+import type { RailEdge, RailLine, RailNode, Terrain } from '../../src/model/types';
 
 interface Built {
-  size: number; w: Water; g: RoadGraph; gridPolygon: Vec2[];
+  size: number; w: Water; t?: Terrain; centre?: Vec2; g: RoadGraph; gridPolygon: Vec2[];
   rail: { nodes: RailNode[]; edges: RailEdge[]; lines: RailLine[]; corridor(x: number, y: number): boolean };
 }
 
@@ -25,11 +25,11 @@ function build(seed: number, size: number): Built {
   const w = generateWater(seed, t);
   const { centre, gridAngle, gridPolygon } = placeCentre(seed, t, w);
   const g = new RoadGraph(size);
-  buildCentreGrid(seed, t, centre, gridAngle, g, w.isWater);
+  buildCentreGrid(seed, t, centre, gridAngle, g, w.isOpenWater);
   buildMainRoads(seed, t, w, centre, g, gridPolygon);
   buildMotorways(seed, t, w, gridPolygon, g);
   const rail = buildRail(seed, t, w, centre, gridPolygon, g);
-  return { size, w, g, gridPolygon, rail };
+  return { size, w, t, centre, g, gridPolygon, rail };
 }
 
 /**
@@ -122,7 +122,7 @@ function connectorRadii(pts: Vec2[], k: number): { mainline: number; all: number
 }
 
 /**
- * The connector: junctions on a north-terminus line and a south-terminus line, each 1.5 km x k or more out.
+ * The connector: junctions on a line from each terminus (away from and facing the river), each 1.5 km x k or more out.
  * Small cities (k < 1) may fall back to junctions nearer the termini, or to one end at a terminus.
  */
 function checkConnector(b: Built): Vec2[] {
@@ -152,6 +152,26 @@ function checkConnector(b: Built): Vec2[] {
 }
 
 /** Radius of the circle through three points (Infinity when collinear). */
+/** The connector: on both banks (regions), and its unlined river bridges square-on (>= 60 deg). */
+function checkConnectorSquare(b: Built): void {
+  const { rail, w } = b;
+  const pts = checkConnector(b);
+  expect(w.side(pts[0]), 'connector ends on both banks').not.toBe(w.side(pts[pts.length - 1]));
+  const cl = w.bodies.find((x) => x.kind === 'river')!.centreline;
+  const free = rail.edges.filter((e) => e.lineIds.length === 0 && e.bridge && w.side(e.pts[0]) !== w.side(e.pts[e.pts.length - 1]));
+  expect(free.length).toBeGreaterThan(0);
+  for (const e of free) {
+    const a = e.pts[0], c = e.pts[e.pts.length - 1];
+    const m = { x: (a.x + c.x) / 2, y: (a.y + c.y) / 2 };
+    let i = 0;
+    for (let j = 1; j < cl.length - 1; j++) if (dist(cl[j], m) < dist(cl[i], m)) i = j;
+    const t = { x: cl[Math.min(cl.length - 1, i + 1)].x - cl[Math.max(0, i - 1)].x, y: cl[Math.min(cl.length - 1, i + 1)].y - cl[Math.max(0, i - 1)].y };
+    const d = { x: c.x - a.x, y: c.y - a.y };
+    const sin = Math.abs(t.x * d.y - t.y * d.x) / (Math.hypot(t.x, t.y) * Math.hypot(d.x, d.y));
+    expect(sin, `connector bridge ${e.id} angle`).toBeGreaterThanOrEqual(Math.sin(60 * Math.PI / 180));
+  }
+}
+
 function circumradius(a: Vec2, b: Vec2, c: Vec2): number {
   const cr = Math.abs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x));
   return cr < 1e-9 ? Infinity : (dist(a, b) * dist(b, c) * dist(a, c)) / (2 * cr);
@@ -336,10 +356,24 @@ function check(b: Built, full: boolean): void {
   for (const re of g.edges) {
     if (!re.bridge || re.cls === 'motorway') continue;
     const L = polylineLength(re.pts);
-    let wet = false;
-    for (let s = 0; s <= L; s += 2) { const p = pointAtChainage(re.pts, s).pt; if (w.isWater(p.x, p.y)) wet = true; }
-    if (wet) continue;
+    /** Wet as the road builder sees it: <= 10 m steps along each segment, each tested by waterBarrier (RoadGraph.markCrossings). */
+    const wetAlong = (pts: Vec2[]): boolean => {
+      const wetStep = waterBarrier(w.isWater);
+      for (let i = 1; i < pts.length; i++) {
+        const a = pts[i - 1], b = pts[i];
+        const m = Math.max(1, Math.ceil(dist(a, b) / 10));
+        for (let j = 0; j < m; j++) {
+          const p = { x: a.x + ((b.x - a.x) * j) / m, y: a.y + ((b.y - a.y) * j) / m };
+          const q = { x: a.x + ((b.x - a.x) * (j + 1)) / m, y: a.y + ((b.y - a.y) * (j + 1)) / m };
+          if (wetStep(p, q)) return true;
+        }
+      }
+      return false;
+    };
+    if (wetAlong(re.pts)) continue;
     if (isDryGapBridge(re.pts, L, w.isWater)) continue;
+    // a short dry piece of a water bridge split at a node (a slanted crossing of the canal in town): part of it
+    if (L <= 25 && g.edges.some((o) => o.id !== re.id && o.bridge && !g.isRemoved(o.id) && (o.a === re.a || o.b === re.a || o.a === re.b || o.b === re.b) && wetAlong(o.pts))) continue;
     railBridges++;
     const rb = boxOf(re.pts, 1);
     let hits = 0;
@@ -466,7 +500,7 @@ function lowLevelRadii(rail: Built['rail'], lp: LinePath, k: number): { surface:
 
 /**
  * Low-level lines: 1-2 (at size 6000+), each junction - surface - portal - tunnel - portal - surface - junction;
- * portals dry on the north bank 400-1500 m x k from the grid, clear of roads; 2-4 underground stations by the
+ * portals dry on the city bank (side 1) 400-1500 m x k from the grid, clear of roads; 2-4 underground stations by the
  * grid, one by a terminus; the throat radius; no bridge in a tunnel; cuttings in the corridor.
  */
 function checkLowLevel(b: Built): void {
@@ -573,22 +607,7 @@ describe('rail (full size)', () => {
       });
 
       it('the connector crosses the river square-on on a bridge', () => {
-        const { rail, w } = B[seed];
-        const pts = checkConnector(B[seed]);
-        expect(w.side(pts[0]), 'connector ends on both banks').not.toBe(w.side(pts[pts.length - 1]));
-        const cl = w.bodies.find((x) => x.kind === 'river')!.centreline;
-        const free = rail.edges.filter((e) => e.lineIds.length === 0 && e.bridge && w.side(e.pts[0]) !== w.side(e.pts[e.pts.length - 1]));
-        expect(free.length).toBeGreaterThan(0);
-        for (const e of free) {
-          const a = e.pts[0], c = e.pts[e.pts.length - 1];
-          const m = { x: (a.x + c.x) / 2, y: (a.y + c.y) / 2 };
-          let i = 0;
-          for (let j = 1; j < cl.length - 1; j++) if (dist(cl[j], m) < dist(cl[i], m)) i = j;
-          const t = { x: cl[Math.min(cl.length - 1, i + 1)].x - cl[Math.max(0, i - 1)].x, y: cl[Math.min(cl.length - 1, i + 1)].y - cl[Math.max(0, i - 1)].y };
-          const d = { x: c.x - a.x, y: c.y - a.y };
-          const sin = Math.abs(t.x * d.y - t.y * d.x) / (Math.hypot(t.x, t.y) * Math.hypot(d.x, d.y));
-          expect(sin, `connector bridge ${e.id} angle`).toBeGreaterThanOrEqual(Math.sin(60 * Math.PI / 180));
-        }
+        checkConnectorSquare(B[seed]);
       });
 
       it('6-9 line ends at the map edge, 50-80 stations, spacing 1-1.5 km', () => {
@@ -615,7 +634,7 @@ describe('rail (full size)', () => {
         check(B[seed], true);
       }, 60000);
 
-      it('low-level lines: tunnel between dry north-bank portals, underground stations by the grid', () => {
+      it('low-level lines: tunnel between dry city-bank portals, underground stations by the grid', () => {
         checkLowLevel(B[seed]);
       });
 
@@ -706,8 +725,8 @@ describe('low-level lines at size 6000, seeds 1-20', () => {
   for (let seed = 13; seed <= 20; seed++) {
     it(`seed ${seed}: network check`, () => check(build(seed, 6000), false), 60000);
   }
-  it('seed 99 needs the last resort, and passes under its rules', () => {
-    const b = build(99, 6000);
+  it('seed 23 needs the last resort, and passes under its rules', () => {
+    const b = build(23, 6000);
     expect(b.rail.lines.some((l) => l.kind === 'lowlevel' && l.lastResort)).toBe(true);
     checkLowLevel(b);
     check(b, false);
@@ -715,7 +734,7 @@ describe('low-level lines at size 6000, seeds 1-20', () => {
 });
 
 describe('low-level lines at sizes 6000 and 4000', () => {
-  for (const [seed, size] of [[1, 6000], [5, 6000], [8, 6000], [4, 4000]]) {
+  for (const [seed, size] of [[1, 6000], [5, 6000], [8, 6000], [6, 4000]]) {
     it(`a low-level line with portals, tunnel and underground stations (seed ${seed}, size ${size})`, () => {
       const b = build(seed, size);
       checkModel(b);
@@ -754,4 +773,95 @@ describe('stationChainages', () => {
     const after = st.filter((s) => s > 7500);
     for (const g of gaps(after[0], after).slice(1)) expect(g).toBeLessThanOrEqual(1500);
   });
+});
+
+// ---- Rail follows any river layout (rivers-follow-the-land Task 7)
+
+/** The stage-1 network checks: radii, 50-80 stations, connected, the connector bridging square-on, >= 1 low-level line. */
+function networkChecks(b: Built): void {
+  for (const l of mainlines(b.rail)) {
+    const r = lineRadii(b.rail, linePath(b.rail, l), 1);
+    expect(r.mainline, `${l.id} mainline`).toBeGreaterThanOrEqual(380);
+    expect(r.all, `${l.id} overall`).toBeGreaterThanOrEqual(190);
+  }
+  const stations = b.rail.nodes.filter((n) => n.station).length;
+  expect(stations, 'stations').toBeGreaterThanOrEqual(50);
+  expect(stations, 'stations').toBeLessThanOrEqual(80);
+  expect(connected(b.rail), 'connected').toBe(true);
+  checkModel(b);
+  checkConnectorSquare(b);
+  expect(b.rail.lines.filter((l) => l.kind === 'lowlevel').length, 'low-level lines').toBeGreaterThanOrEqual(1);
+  checkLowLevel(b);
+}
+
+/**
+ * Termini in river terms: both in the city's region; one on the grid's side away from the river, one on its
+ * river-facing side. Trunk 1 reaches the map edge near the river's exit, on the city's side of it along that edge.
+ */
+function checkRiverTermini(b: Built): void {
+  const { w, rail, centre, t } = b;
+  const termini = rail.nodes.filter((n) => n.station?.terminus);
+  expect(termini.length).toBe(2);
+  const f = w.frame;
+  const near = f.pointAt(f.project(centre!).s);
+  const toRiver = { x: near.x - centre!.x, y: near.y - centre!.y };
+  const facing = termini.map((n) => Math.sign((n.x - centre!.x) * toRiver.x + (n.y - centre!.y) * toRiver.y));
+  expect(facing.sort(), 'one terminus away from the river, one facing it').toEqual([-1, 1]);
+  for (const n of termini) expect(w.region(n), `terminus ${n.id} region`).toBe(0);
+  // trunk 1: a line end on the exit's map edge, within 2 km (x k) of the exit, on the city's side of it
+  const k = Math.min(1, b.size / 15000);
+  const exit = t!.courses.exit;
+  const nrm = f.normalAt(f.length);
+  const along = exit.edge === 0 || exit.edge === 2 ? { x: 1, y: 0 } : { x: 0, y: 1 };
+  const citySign = Math.sign(nrm.x * along.x + nrm.y * along.y) || 1;
+  const ends = mainlines(rail).map((l) => rail.nodes[l.nodeIds[l.nodeIds.length - 1]]);
+  const onExitEdge = ends.filter((p) => {
+    const off = ((p.x - exit.p.x) * along.x + (p.y - exit.p.y) * along.y) * citySign;
+    const edgeGap = exit.edge === 0 ? p.y : exit.edge === 2 ? b.size - p.y : exit.edge === 3 ? p.x : b.size - p.x;
+    return edgeGap <= 60 && off > 0 && off <= 2000 * k;
+  });
+  expect(onExitEdge.length, 'trunk 1 ends by the exit, on the city side').toBeGreaterThanOrEqual(1);
+}
+
+describe('rail follows the river', () => {
+  /** First seed in 1-48 at full size matching `pick`. */
+  const find = (pick: (t: Terrain) => boolean): number => {
+    for (let seed = 1; seed <= 48; seed++) if (pick(generateTerrain(seed, 15000))) return seed;
+    return -1;
+  };
+  for (const edge of [0, 1, 2, 3]) {
+    it(`rail for entry edge ${edge}`, () => {
+      const seed = find((t) => t.courses.entry[0].edge === edge);
+      expect(seed, `a seed entering on edge ${edge}`).toBeGreaterThan(0);
+      const b = build(seed, 15000);
+      networkChecks(b);
+      checkRiverTermini(b);
+    }, 240000);
+  }
+  for (const sign of [1, -1]) {
+    it(`mirror-image city: cityNormalSign ${sign}`, () => {
+      const seed = find((t) => t.courses.cityNormalSign === sign);
+      const b = build(seed, 15000);
+      networkChecks(b);
+      checkRiverTermini(b);
+    }, 240000);
+  }
+  it('Pittsburgh-like city: rail connected across the regions that hold stations', () => {
+    const seed = find((t) => t.courses.kind === 'pittsburgh');
+    expect(seed).toBeGreaterThan(0);
+    const b = build(seed, 15000);
+    expect(connected(b.rail), 'connected').toBe(true);
+    const regions = new Set(b.rail.nodes.filter((n) => n.station).map((n) => b.w.region(n)));
+    expect(regions.size, 'regions with stations').toBeGreaterThanOrEqual(2);
+    checkRiverTermini(b);
+  }, 240000);
+  for (const size of [3000, 4000, 6000]) {
+    it(`size ${size} seeds 1-8: connected${size === 6000 ? ', with a low-level line' : ''}`, () => {
+      for (let seed = 1; seed <= 8; seed++) {
+        const b = build(seed, size);
+        expect(connected(b.rail), `seed ${seed} connected`).toBe(true);
+        if (size === 6000) expect(b.rail.lines.some((l) => l.kind === 'lowlevel'), `seed ${seed} low-level`).toBe(true);
+      }
+    }, 240000);
+  }
 });

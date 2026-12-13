@@ -6,6 +6,8 @@ import { routeCurved } from '../router';
 import type { Water } from '../water';
 import type { Terrain } from '../../model/types';
 
+/** A `square` route's steps over the river cross it at least this steeply (sine; 62 deg: the bridge chord, 60 deg, with slack). */
+const SQUARE_SIN = 0.883;
 /** Cost per metre of track is 1 + GRADE_W x gradient (rise over run). */
 const GRADE_W = 30;
 /** Extra cost per metre over water: long, oblique crossings cost more than short square ones. */
@@ -106,6 +108,8 @@ export interface RouteOpts {
   /** Estimate the distance to go round the grid (a route whose ends lie on different sides of it). */
   aroundGrid?: boolean;
   maxExpand?: number;
+  /** Over the river, every step crosses it square-on (>= SQUARE_SIN to the river frame): the connector. */
+  square?: boolean;
   /**
    * A route that starts underground: inside `inside` it is in tunnel (any ground, cost by length alone); it
    * comes up once, at a point `portalOk` accepts, and never goes back down.
@@ -135,6 +139,9 @@ export function routeRail(ctx: CostCtx, start: Vec2, goal: Vec2, o: RouteOpts): 
   const band = VALLEY_BAND * k;
   const g2 = o.gridFree * o.gridFree, r2 = o.railFree * o.railFree;
   const d2 = START_DRY * START_DRY;
+  const river = water.bodies.find((b) => b.kind === 'river')!;
+  /** Within this distance of the river frame, wet means the river (not a canal or dock beside it). */
+  const riverReach = Math.max(...river.width) / 2 + START_DRY;
   const surface = (a: Vec2, b: Vec2): number => {
     const l = dist(a, b);
     if (l === 0) return 0;
@@ -152,6 +159,13 @@ export function routeRail(ctx: CostCtx, start: Vec2, goal: Vec2, o: RouteOpts): 
       if (ds >= g2 && grid.near(x, y)) return Infinity;
       if (ds >= r2 && railMask.at(x, y)) return Infinity;
       if (roadMask.at(x, y)) near++;
+    }
+    if (o.square && wet > 0) {
+      const f = water.frame.project({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+      if (Math.abs(f.d) <= riverReach) {
+        const tg = water.frame.tangentAt(f.s);
+        if (Math.abs(tg.x * (b.y - a.y) - tg.y * (b.x - a.x)) / l < SQUARE_SIN) return Infinity;
+      }
     }
     const grade = Math.abs(heightAt(t, b.x, b.y) - heightAt(t, a.x, a.y)) / l;
     let c = l * (1 + GRADE_W * grade) + (l * (WET_W * wet + ROAD_W * near)) / (n + 1) + (wet > 0 && wet <= n ? BANK_W : 0);
@@ -177,7 +191,6 @@ export function routeRail(ctx: CostCtx, start: Vec2, goal: Vec2, o: RouteOpts): 
     if (!tn.portalOk(q)) return Infinity;
     return dist(a, q) + surface(q, b);
   };
-  const river = water.bodies.find((b) => b.kind === 'river')!;
   const crossMin = WET_W * Math.min(...river.width) + 2 * BANK_W;
   const goalSide = water.side(goal);
   const around = o.aroundGrid ? grid.around(goal) : null;

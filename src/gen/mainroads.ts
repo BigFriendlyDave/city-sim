@@ -128,15 +128,16 @@ export function traceRadial(t: Terrain, water: Water, start: Vec2, target: Vec2,
   const gradeW = opts.gradeW ?? 1, extra = opts.extra;
   const size = t.size;
   const isWater = water.isWater;
-  const side = (q: Vec2): boolean => water.side(q) === 1;
-  const targetNorth = side(target);
+  /** The land region (bank) q is on: a radial crosses the river only to reach a target in another region. */
+  const side = (q: Vec2): number => water.region(q);
+  const targetBank = side(target);
   const nearRiver = (q: Vec2): boolean => water.riverDist(q) < RIVER_NEAR;
   /** Metres along d from p to the first dry point on the target's bank (probed every 10 m, max 600). */
   const toFarBank = (q: Vec2, d: Vec2): number => {
     let l = 0;
     for (; l < 600; l += 10) {
       const x = q.x + d.x * (l + 5), y = q.y + d.y * (l + 5);
-      if (!isWater(x, y) && side({ x, y }) === targetNorth) break;
+      if (!isWater(x, y) && side({ x, y }) === targetBank) break;
     }
     return l;
   };
@@ -146,7 +147,7 @@ export function traceRadial(t: Terrain, water: Water, start: Vec2, target: Vec2,
     if (dist(p, target) <= STEP) { pts.push(target); break; }
     const tb = datan2(target.y - p.y, target.x - p.x);
     const hp = heightAt(t, p.x, p.y);
-    const needCross = side(p) !== targetNorth;
+    const needCross = side(p) !== targetBank;
     const sm = { x: p.x + (STEP / 2) * dcos(tb), y: p.y + (STEP / 2) * dsin(tb) };
     if (!crossing && needCross && isWater(sm.x, sm.y) && nearRiver(sm)) crossing = true;
     const offsets: number[] = wetPrev || crossing ? CROSSING_OFFSETS : OFFSETS;
@@ -160,7 +161,7 @@ export function traceRadial(t: Terrain, water: Water, start: Vec2, target: Vec2,
         if (l < 1) continue;
         const wet = isWater((p.x + c.q.x) / 2, (p.y + c.q.y) / 2);
         // once committed to a river crossing, never step back onto the near bank
-        if (strict && crossing && !wet && side(c.q) !== targetNorth) continue;
+        if (strict && crossing && !wet && side(c.q) !== targetBank) continue;
         const grade = (100 * Math.abs(heightAt(t, c.q.x, c.q.y) - hp)) / l;
         const ahead: number = crossing ? toFarBank(p, d) : waterAhead(p, d, isWater);
         const wcost: number = wet ? (wetPrev || crossing ? WATER_STAY : WATER_ENTER) + WATER_AHEAD * ahead : 0;
@@ -240,9 +241,21 @@ function traceRing(
     s = -1;
   }
   if (be < bs) return { pts: [], i0: 0, i1: 0 };
-  const i0 = Math.min(be, Math.max(bs, nPre)) - bs;
-  const i1 = Math.min(be, Math.max(bs, nPre + nMain)) - bs;
-  return { pts: pts.slice(bs, be + 1), i0, i1 };
+  let i0 = Math.min(be, Math.max(bs, nPre)) - bs;
+  let i1 = Math.min(be, Math.max(bs, nPre + nMain)) - bs;
+  const out = pts.slice(bs, be + 1);
+  // a run cut where the ring leaves the map goes on to the map edge, so the ring does not end just short of it
+  const toEdge = (from: Vec2, next: Vec2): Vec2 => rayExitSquare(from, { x: next.x - from.x, y: next.y - from.y }, size);
+  if (be < pts.length - 1) {
+    if (i1 === out.length - 1) i1++;
+    out.push(toEdge(pts[be], pts[be + 1]));
+  }
+  if (bs > 0) {
+    out.unshift(toEdge(pts[bs], pts[bs - 1]));
+    i1++;
+    if (i0 > 0) i0++;
+  }
+  return { pts: out, i0, i1 };
 }
 
 /** Trim/extend a traced ring to the radial crossings just outside its nominal ends. */

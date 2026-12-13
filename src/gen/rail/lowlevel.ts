@@ -106,7 +106,7 @@ export interface LineEnd { piece: number; s: number }
 
 /**
  * Low-level lines: each dives under the centre grid (passing within 200 m of a terminus, where it has an
- * underground station) and comes up through a portal on the north bank either side of the centre, then joins
+ * underground station) and comes up through a portal on the city bank (region 0) either side of the centre, then joins
  * a trunk or branch (a different one each side) on a turnout facing out of town, so trains run through. Each
  * half is routed from the station by the terminus outwards: junction candidates whose approach the surface can
  * reach from a valid portal (a flood fill) are tried best first. Junctions are added to `net.junctions` and

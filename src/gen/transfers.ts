@@ -42,6 +42,7 @@ const SHIFT_TRIES = 12;
 
 type Pt = Vec2;
 const UNDER_MOTORWAY = (e: { cls: string; bridge: boolean }): boolean => e.cls === 'motorway' && e.bridge;
+const UNDER_ANY_MOTORWAY = (e: { cls: string }): boolean => e.cls === 'motorway';
 const isStreetEdge = (cls: string): boolean => cls === 'main' || cls === 'local' || cls === 'lane';
 
 function centreOfComponent(roads: RoadGraph, from: number): Uint8Array {
@@ -64,11 +65,22 @@ function centreOfComponent(roads: RoadGraph, from: number): Uint8Array {
  * True if segment a-b cuts a motorway edge that is not a bridge piece, or a non-motorway bridge
  * (a footpath must not join either). Motorway bridge pieces are crossed under (passUnder).
  */
-function crossesProtected(roads: RoadGraph, a: Pt, b: Pt, prot?: number[]): boolean {
+function crossesProtected(roads: RoadGraph, a: Pt, b: Pt, prot?: number[], bNode = -1): boolean {
   const box = { minX: Math.min(a.x, b.x) - 1, minY: Math.min(a.y, b.y) - 1, maxX: Math.max(a.x, b.x) + 1, maxY: Math.max(a.y, b.y) + 1 };
+  // a link ending at a bridge's ground-level end (bNode, where a street goes on at grade) joins it, not crosses it
+  const grounded = bNode >= 0 && roads.edgesAt(bNode).some((id) => !roads.edges[id].bridge && isStreetEdge(roads.edges[id].cls));
   for (const id of prot ?? roads.edgesIn(box)) {
     const e = roads.edges[id];
     if (!prot && (e.cls === 'motorway' ? e.bridge : !e.bridge)) continue;
+    if (grounded && (e.a === bNode || e.b === bNode) && e.cls !== 'motorway') {
+      let other = false;
+      for (let i = 1; i < e.pts.length && !other; i++) {
+        const h = segIntersect(a, b, e.pts[i - 1], e.pts[i]);
+        if (h && h.t < 1 - 1e-6) other = true;
+      }
+      if (other) return true;
+      continue;
+    }
     for (let i = 1; i < e.pts.length; i++) if (segIntersect(a, b, e.pts[i - 1], e.pts[i])) return true;
   }
   return false;
@@ -182,7 +194,7 @@ class PlotIndex {
  * crosses no plot, else the one crossing the fewest plots. Returns null when no street node qualifies.
  */
 function chooseNode(
-  roads: RoadGraph, comp: Uint8Array, p: Pt, water: Water, plots: PlotIndex, radii: number[], door?: Pt,
+  roads: RoadGraph, comp: Uint8Array, p: Pt, water: Water, plots: PlotIndex, radii: number[], door?: Pt, underpass = false,
 ): { id: number; crossed: Plot[] } | null {
   const wet = waterBarrier(water.isWater);
   const seen = new Set<number>();
@@ -192,12 +204,13 @@ function chooseNode(
   let tried = 0;
   for (const r of radii) {
     // the protected edges within r of p, queried once per radius (each link p-q lies inside that box)
-    const prot = roads.edgesIn({ minX: p.x - r - 1, minY: p.y - r - 1, maxX: p.x + r + 1, maxY: p.y + r + 1 }).filter((id) => (roads.edges[id].cls === 'motorway') !== roads.edges[id].bridge);
+    const prot = roads.edgesIn({ minX: p.x - r - 1, minY: p.y - r - 1, maxX: p.x + r + 1, maxY: p.y + r + 1 })
+      .filter((id) => roads.edges[id].cls === 'motorway' ? !roads.edges[id].bridge && !underpass : roads.edges[id].bridge);
     for (const id of streetNodesNear(roads, comp, p, r)) {
       if (seen.has(id)) continue;
       seen.add(id);
       const q = roads.nodes[id];
-      if (dist(p, q) < 2 || crossesProtected(roads, p, q, prot) || wet(p, q)) continue;
+      if (dist(p, q) < 2 || crossesProtected(roads, p, q, prot, id) || wet(p, q)) continue;
       const crossed = plots.crossed(p, q, door);
       if (crossed.some(isProtected)) continue;
       if (crossesFootpath(roads, p, q)) {
@@ -216,9 +229,12 @@ function chooseNode(
 
 /**
  * Footpath from p to a nearby street node (see chooseNode), converting any plots it must cross to
- * gap sites. Returns the node at p, or -1 when no street node qualifies.
+ * gap sites. Returns the node at p, or -1 when no street node qualifies. `underpass`: the footpath may also pass
+ * under a motorway on the ground, which is bridged over it (a station hemmed in by a motorway).
  */
-function linkToStreet(roads: RoadGraph, comp: Uint8Array, p0: Pt, water: Water, plots: PlotIndex, radii: number[] = SEARCH_RADII): number {
+function linkToStreet(
+  roads: RoadGraph, comp: Uint8Array, p0: Pt, water: Water, plots: PlotIndex, radii: number[] = SEARCH_RADII, underpass = false,
+): number {
   // A door under a motorway bridge piece must not snap onto it: nudge it clear.
   let p = p0;
   for (let r = 4; r <= 12 && nearMotorway(roads, p, 2.5, true); r += 4) {
@@ -228,10 +244,10 @@ function linkToStreet(roads: RoadGraph, comp: Uint8Array, p0: Pt, water: Water, 
     }
   }
   if (nearMotorway(roads, p, 2)) return -1;
-  const c = chooseNode(roads, comp, p, water, plots, radii, p0);
+  const c = chooseNode(roads, comp, p, water, plots, radii, p0, underpass);
   if (!c) return -1;
   const q = roads.nodes[c.id];
-  const ids = roads.addPolyline([p, { x: q.x, y: q.y }], 'footpath', PATH_W, { snap: 1.2, passUnder: UNDER_MOTORWAY });
+  const ids = roads.addPolyline([p, { x: q.x, y: q.y }], 'footpath', PATH_W, { snap: 1.2, passUnder: underpass ? UNDER_ANY_MOTORWAY : UNDER_MOTORWAY });
   if (!ids.length) return -1;
   plots.convert(c.crossed);
   const first = roads.edges[ids[0]];
@@ -405,6 +421,8 @@ export function buildTransfers(
         if (!water.isWater(q.x, q.y)) door = linkToStreet(roads, comp, q, water, pi, RETRY_RADII);
       }
     }
+    // last resort: a station between a motorway and the river or the map edge is reached by an underpass
+    if (door < 0) door = linkToStreet(roads, comp, { x: n.x, y: n.y }, water, pi, SEARCH_RADII, true);
     if (door >= 0) transfers.push({ id: `station-${n.id}`, kind: 'station_entrance', roadNode: door, railNode: n.id });
   }
 
