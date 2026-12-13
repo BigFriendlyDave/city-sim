@@ -60,6 +60,8 @@ const CANAL_SELF_GAP = 70;
 const CANAL_FLIGHT_FAIL_LIMIT = 2;
 /** Failed lock flights over the whole canal search (every land rung and band), after which it stops: on a cramped map they recur. */
 const CANAL_FLIGHT_FAIL_TOTAL = 3;
+/** The same on small maps, where a failed flight more often means no canal fits at all. */
+const CANAL_FLIGHT_FAIL_TOTAL_SMALL = 2;
 /** Expansion cap of one lock-flight search at full size; scaled by k^2 (the area it covers), at least a tenth. */
 const FLIGHT_MAX_EXPAND = 150_000;
 /** Levels per band whose cells join but whose curved pound fails, before the band is given up (each is a full search). */
@@ -383,11 +385,12 @@ function routeCanalOn(t: Terrain, ctx: RiverContext, junction: Vec2, blocked: Ui
       const pound = poundFrom(f.start, f.goal, band, f.heuristic);
       if (!pound) {
         // a level the cells join but no curved route holds is costly to find out: a few per band, then wider
-        if (++poundFails >= CANAL_POUND_FAIL_LIMIT && !clean.length) continue bands;
+        // (with a clean route already in hand, the levels left are not tried: it is picked from those found)
+        if (++poundFails >= CANAL_POUND_FAIL_LIMIT) { if (clean.length) break; continue bands; }
         continue;
       }
       firstPound = firstPound ?? pound;
-      if (budget.fails >= CANAL_FLIGHT_FAIL_TOTAL) break bands;
+      if (budget.fails >= (k < 1 ? CANAL_FLIGHT_FAIL_TOTAL_SMALL : CANAL_FLIGHT_FAIL_TOTAL)) break bands;
       const top = pound[pound.length - 1], heading = endHeading(pound);
       const key = `${Math.floor(top.x / GRID)},${Math.floor(top.y / GRID)},${Math.round(heading * 8)}`;
       const flight = budget.dead.has(key) ? null : flightFrom(top, heading);

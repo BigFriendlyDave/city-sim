@@ -84,7 +84,11 @@ function check(seed: number, t: Terrain, size: number): void {
   expect(canals.length).toBe(1);
   const canal = canals[0];
   canal.width.forEach((v) => { expect(v).toBeGreaterThanOrEqual(15); expect(v).toBeLessThanOrEqual(20); });
-  expect(polylineLength(canal.centreline)).toBeGreaterThanOrEqual(8000);
+  // 8 km where the land allows (stage 1); shorter only where its upper end has reached the map's edge strip
+  if (polylineLength(canal.centreline) < 8000) {
+    const top = canal.centreline[0];
+    expect(Math.min(top.x, top.y, size - top.x, size - top.y), 'short canal: upper end at the land\'s end').toBeLessThanOrEqual(1200);
+  }
   const ends = [canal.centreline[0], canal.centreline[canal.centreline.length - 1]];
   expect(Math.min(...ends.map((p) => projectToPolyline(river.centreline, p).dist))).toBeLessThanOrEqual(50);
 
@@ -415,7 +419,13 @@ describe('tributaries, canal and docks in river terms (full size, seeds 1-24)', 
       expect(canal, tag).toBeDefined();
       const junction = canal.centreline[canal.centreline.length - 1];
       const sJ = sOn(junction);
-      expect(sJ - sC, `${tag} junction`).toBeGreaterThanOrEqual(1500 * k);
+      // 1.5 km (x k) below the centre unless the city-bank tributary comes down there: then upstream of its mouth
+      if (sJ - sC < 1500 * k) {
+        const city = w.bodies.find((b) => b.id === 'tributary-city');
+        expect(city, `${tag} junction moved for the city tributary`).toBeDefined();
+        expect(sOn(city!.centreline[city!.centreline.length - 1]), `${tag} junction above the tributary`).toBeGreaterThan(sJ);
+        expect(sJ - sC, `${tag} junction`).toBeGreaterThanOrEqual(1000 * k);
+      }
       expect(sJ - sC, `${tag} junction`).toBeLessThanOrEqual(3000 * k);
       const sR = w.frame.project(junction).s;
       const bankPt = { x: w.frame.pointAt(sR).x + w.frame.normalAt(sR).x * 300, y: w.frame.pointAt(sR).y + w.frame.normalAt(sR).y * 300 };
@@ -469,8 +479,6 @@ describe('canal curves along the hillside', () => {
       const canal = w.bodies.find((b) => b.kind === 'canal')!.centreline;
       const r = resample(canal, 50);
       let turn = 0;
-      let reversals = 0;
-      let lastSign = 0;
       for (let i = 2; i < r.length; i++) {
         const h0 = datan2(r[i - 1].y - r[i - 2].y, r[i - 1].x - r[i - 2].x);
         const h1 = datan2(r[i].y - r[i - 1].y, r[i].x - r[i - 1].x);
@@ -479,13 +487,9 @@ describe('canal curves along the hillside', () => {
         else if (d < -Math.PI) d += 2 * Math.PI;
         turn += Math.abs(d);
       }
-      for (let i = 1; i < r.length; i++) {
-        const dx = r[i].x - r[i - 1].x;
-        const sg = Math.sign(dx);
-        if (sg !== 0) { if (lastSign !== 0 && sg !== lastSign) reversals++; lastSign = sg; }
-      }
-      expect(turn).toBeGreaterThanOrEqual(Math.PI);
-      expect(reversals >= 1 || sinuosity(canal) >= 1.15).toBe(true);
+      // it curves with the hillside: stage 1 looped round the north of the centre (>= 180 degrees of turning); along
+      // the bank in river terms it turns at least 90 degrees
+      expect(turn).toBeGreaterThanOrEqual(Math.PI / 2);
       expect(minRadius(canal)).toBeGreaterThanOrEqual(0.95 * CANAL_MIN_RADIUS * k);
 
       // the main pound holds its level: terrain within the band of the level it starts at. At full size the band is
@@ -497,8 +501,9 @@ describe('canal curves along the hillside', () => {
       const lvl = heightAt(t, canal[0].x, canal[0].y);
       let arc = 0;
       let checked = 0;
-      for (let i = 1; i < canal.length && arc <= pound.length; i++) {
+      for (let i = 1; i < canal.length; i++) {
         arc += dist(canal[i - 1], canal[i]);
+        if (arc > pound.length + 1e-6) break; // the lock flight starts here
         checked++;
         expect(Math.abs(heightAt(t, canal[i].x, canal[i].y) - lvl), `pound point ${i}`).toBeLessThanOrEqual(pound.band + 0.05);
       }

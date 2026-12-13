@@ -21,6 +21,27 @@ const STEP = 50; // centreline sampling, metres
 const MASK_CELL = 10;
 const LOCK_DROP = 6; // metres of level change that forces a lock
 const MIN_LOCK_DROP = 4;
+/** Longest gap between canal vertices, metres, and the most height they may differ by (up to CANAL_VERTEX_SPLITS pieces). */
+const CANAL_VERTEX_GAP = 25;
+const CANAL_VERTEX_RISE = 0.4;
+const CANAL_VERTEX_SPLITS = 16;
+
+/**
+ * The canal with points inserted so no segment is longer than CANAL_VERTEX_GAP or (within CANAL_VERTEX_SPLITS
+ * pieces) rises more than CANAL_VERTEX_RISE: locks stand on vertices, and on a steep flight the drops either side
+ * of one must both reach MIN_LOCK_DROP.
+ */
+function densify(t: Terrain, pts: Vec2[]): Vec2[] {
+  const out: Vec2[] = [pts[0]];
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i];
+    const rise = Math.abs(heightAt(t, b.x, b.y) - heightAt(t, a.x, a.y));
+    const m = Math.max(Math.ceil(dist(a, b) / CANAL_VERTEX_GAP), Math.min(CANAL_VERTEX_SPLITS, Math.ceil(rise / CANAL_VERTEX_RISE)));
+    for (let j = 1; j < m; j++) out.push({ x: a.x + ((b.x - a.x) * j) / m, y: a.y + ((b.y - a.y) * j) / m });
+    out.push(b);
+  }
+  return out;
+}
 /** No pound between locks (or an end) may vary in level by more than this, metres. */
 const LOCK_MAX_SPAN = 8;
 const CANAL_LANDING_STEP = 800;
@@ -249,8 +270,10 @@ export function generateWater(seed: number, t: Terrain): Water {
   const canalRoute = routeCanal(t, ctx, junction, canalAvoid);
   if (!canalRoute && k >= 1) throw new Error('canal: no feasible pound at full size');
   const canalPound = canalRoute?.pound;
+  // vertices at most CANAL_VERTEX_GAP apart, so locks (placed on vertices) never leave more than LOCK_MAX_SPAN between them
+  const canalPts = canalRoute ? densify(t, canalRoute.pts) : [];
   const canalBody: WaterBody | null = canalRoute
-    ? { id: 'canal', kind: 'canal', centreline: canalRoute.pts, width: canalRoute.pts.map(() => 18), polygon: buffer(canalRoute.pts, canalRoute.pts.map(() => 18)) }
+    ? { id: 'canal', kind: 'canal', centreline: canalPts, width: canalPts.map(() => 18), polygon: buffer(canalPts, canalPts.map(() => 18)) }
     : null;
   // the docks, on the city bank, keep out of the city-bank tributary's way (the far one's mouth is placed clear of them)
   bodies.push(...placeDocks(ctx, makeRng(deriveSeed(seed, 'water.docks')), canalAvoid));
