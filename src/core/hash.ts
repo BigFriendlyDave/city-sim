@@ -69,6 +69,7 @@ export function hashCity(c: City): number {
     str(b.id); str(b.kind); str(b.name);
     nums([b.centreline.length]); for (const p of b.centreline) nums([p.x, p.y]);
     nums([b.width.length]); nums(b.width);
+    nums([b.level ? b.level.length : -1]); if (b.level) nums(b.level);
   }
   for (const n of c.waterGraph.nodes) { nums([n.id, n.x, n.y]); str(n.kind); }
   for (const e of c.waterGraph.edges) { nums([e.id, e.a, e.b]); str(e.kind); for (const p of e.pts) nums([p.x, p.y]); }

@@ -4,12 +4,14 @@ import { norm, perp, dist, pointAtChainage, polylineLength, projectToPolyline } 
 import { datan2, dcos, dsin } from '../core/dmath';
 import type { Vec2 } from '../core/geom';
 import { heightAt } from './terrain';
-import { buildNorthSide } from './riverside';
+import { buildNorthSide, buildRiverSide } from './riverside';
+import { floorLevelAt, makeRiverFrame } from './riverframe';
+import type { RiverFrame } from './riverframe';
 import { meanderLine, sinuosity } from './meander';
 import { placeCentre } from './centre';
 import { routeCurved, resample } from './router';
 import type { RiverSide } from './riverside';
-import type { Terrain, WaterBody, WaterNode, WaterEdge } from '../model/types';
+import type { Course, Terrain, WaterBody, WaterNode, WaterEdge } from '../model/types';
 
 const STEP = 50; // centreline sampling, metres
 const MASK_CELL = 10;
@@ -42,6 +44,8 @@ const CANAL_LEVELS_TRIED = 6;
 const POUND_MAX_EXPAND = 200_000;
 /** Two passes of the canal keep at least this far apart (centre to centre), metres. */
 const CANAL_SELF_GAP = 70;
+/** Interim (until the canal is placed in river terms): failed lock flights before the straight-flight fallback. */
+const CANAL_FLIGHT_FAIL_LIMIT = 2;
 /** Smallest routing step on small maps, metres. */
 const CANAL_MIN_STEP = 62;
 /** Cell of the height grid used to find a feasible level, metres. */
@@ -99,13 +103,23 @@ const RIVER_MAX_OFFSET = 820;
 const MOUTH_HEADING_PENALTY = 150;
 /** Clear gap kept between a tributary and the canal, metres. */
 const TRIB_CLEARANCE = 40;
+/** Floor gradient for meander flatness: measured over +-GRAD_HALF m, its maximum sampled every GRAD_STEP m. */
+const GRAD_HALF = 250;
+const GRAD_STEP = 100;
 
 export interface Water {
   bodies: WaterBody[];
   graph: { nodes: WaterNode[]; edges: WaterEdge[] };
   isWater(x: number, y: number): boolean;
-  /** 1 for the north side of the river, -1 for the south side (valid for looping rivers). */
+  /**
+   * Interim (until the compass-based readers move to region/frame): 1 for the side of 'river' reached from the
+   * top edge ("north"), -1 for the other, valid for looping rivers.
+   */
   side(p: Vec2): 1 | -1;
+  /** Land region cut out by the river bodies: 0 is the city's (anchor's) region. */
+  region(p: Vec2): number;
+  /** Frame of the 'river' body's actual centreline (normal towards the city bank). */
+  frame: RiverFrame;
   /** Distance in metres from p to the river centreline. */
   riverDist(p: Vec2): number;
   /**
@@ -114,8 +128,6 @@ export interface Water {
    * small, rugged maps. Absent on the dry-run Water.
    */
   canalPound?: { length: number; band: number };
-  /** The valley axis the main river meanders about (east to west). Absent on the dry-run Water. */
-  riverAxis?: Vec2[];
 }
 
 const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
@@ -384,7 +396,8 @@ function routeCanal(
   // Bands from the tolerance up (rough country, small maps): the canal stays within the narrowest that routes
   // to the river with its two ends and every pass clear of the rest of it.
   let firstPound: Vec2[] | null = null;
-  for (const mult of CANAL_BAND_LADDER) {
+  let flightFails = 0;
+  bands: for (const mult of CANAL_BAND_LADDER) {
     const band = mult === Infinity ? 1e9 : CANAL_CONTOUR_TOL * mult - (mult === 1 ? CANAL_TOL_MARGIN : 0);
     const found: { start: Vec2; goal: Vec2; size: number; heuristic: (p: Vec2) => number; dl: number }[] = [];
     for (const dl of CANAL_LEVEL_OFFSETS) {
@@ -400,7 +413,11 @@ function routeCanal(
       if (!pound) continue;
       firstPound = firstPound ?? pound;
       const flight = flightFrom(pound[pound.length - 1], endHeading(pound));
-      if (!flight) continue;
+      if (!flight) {
+        // a junction no flight reaches fails every try (each a full router search): give up early for the fallback
+        if (++flightFails >= CANAL_FLIGHT_FAIL_LIMIT && !clean.length) break bands;
+        continue;
+      }
       const canal = pound.concat(flight.slice(1));
       if (selfClear(canal, CANAL_SELF_GAP)) clean.push({ canal, len: polylineLength(canal), poundLen: polylineLength(pound), idx: clean.length });
     }
@@ -424,29 +441,71 @@ export function generateWater(seed: number, t: Terrain): Water {
   const noise = makeNoise(deriveSeed(seed, 'water'));
   const fbm = noise.fbm;
 
-  // ---- River: the valley axis is the main river course (upstream -> downstream); the river meanders about it.
-  // (Interim: the rest of this stage still reads the river in compass terms until it is rewritten in river terms.)
-  const axis: Vec2[] = t.courses.courses[0].pts.map((p) => ({ x: p.x, y: p.y }));
+  // ---- Rivers: each main river ('river' and, Pittsburgh-like, 'river-b') meanders about its course on the
+  // carved valley floor, its bends scaled down where the floor falls steeply.
+  const courses = t.courses;
+  const mainC = courses.courses[0];
+  const bC = courses.courses.find((c) => c.id === 'river-b');
+  // Interim: canal, docks and tributaries below still size clearances from the stage-1 profile by x (Task 5).
   const widthAt = (x: number): number => riverWidth(Math.min(1, Math.max(0, x / size)));
   const meanderVariation = Math.min(1, Math.max(0, (k - MEANDER_VARIATION_K[0]) / (MEANDER_VARIATION_K[1] - MEANDER_VARIATION_K[0])));
-  const rngR = makeRng(deriveSeed(seed, 'water.river'));
-  // drawn from the inside of the range: the self-approach check can trim the result slightly
-  const targetSin = rngR.range(RIVER_SINUOSITY[0] + SINUOSITY_MARGIN, RIVER_SINUOSITY[1] - SINUOSITY_MARGIN);
-  const axisCum: number[] = [0];
-  for (let i = 1; i < axis.length; i++) axisCum.push(axisCum[i - 1] + dist(axis[i - 1], axis[i]));
-  const riverPts = meanderLine(
-    axis,
-    (s) => {
-      let i = 0;
-      while (i < axis.length - 1 && axisCum[i + 1] < s) i++;
-      return widthAt(axis[i].x);
-    },
-    rngR,
-    { sinuosity: targetSin, tightNear: t.courses.anchor, tightR: CENTRE_TIGHT_R * k, variation: meanderVariation, maxOffset: RIVER_MAX_OFFSET * k },
-  );
-  const riverW = riverPts.map((p) => widthAt(p.x));
-  const river: WaterBody = { id: 'river', kind: 'river', centreline: riverPts, width: riverW, polygon: buffer(riverPts, riverW) };
-  const bodies: WaterBody[] = [river];
+  // flatness: 1 minus the floor gradient over the steepest floor gradient of the main rivers
+  const gradAt = (id: Course['id'], s: number): number =>
+    Math.abs(floorLevelAt(t, id, s - GRAD_HALF) - floorLevelAt(t, id, s + GRAD_HALF)) / (2 * GRAD_HALF);
+  const mainLen = polylineLength(mainC.pts);
+  const bLen = bC ? polylineLength(bC.pts) : 0;
+  let gMax = 0;
+  for (const c of bC ? [mainC, bC] : [mainC]) {
+    const len = c === mainC ? mainLen : bLen;
+    for (let s = 0; s <= len; s += GRAD_STEP) gMax = Math.max(gMax, gradAt(c.id, s));
+  }
+  const flatnessOf = (id: Course['id']) => (s: number): number => (gMax > 0 ? 1 - gradAt(id, s) / gMax : 1);
+  // width: the stage-1 profile over the fraction of river length from the mouth (u = 0 there), times widthScale;
+  // in a Pittsburgh-like city river A (upstream of the join) takes river-b's scale and river-b counts the joined reach
+  const clamp01 = (u: number): number => Math.min(1, Math.max(0, u));
+  const joinS = bC?.joinS ?? 0;
+  const tail = mainLen - joinS;
+  const widthOn = (id: Course['id'], s: number): number =>
+    id === 'river'
+      ? riverWidth(clamp01(1 - s / mainLen)) * (bC && s < joinS ? bC.widthScale : mainC.widthScale)
+      : riverWidth(clamp01((bLen - s + tail) / (bLen + tail))) * bC!.widthScale;
+  const meanderOn = (c: Course, rng: ReturnType<typeof makeRng>): Vec2[] => {
+    // drawn from the inside of the range: the self-approach check can trim the result slightly
+    const target = rng.range(RIVER_SINUOSITY[0] + SINUOSITY_MARGIN, RIVER_SINUOSITY[1] - SINUOSITY_MARGIN);
+    return meanderLine(c.pts.map((p) => ({ x: p.x, y: p.y })), (s) => widthOn(c.id, s), rng, {
+      sinuosity: target, tightNear: courses.anchor, tightR: CENTRE_TIGHT_R * k, variation: meanderVariation,
+      maxOffset: RIVER_MAX_OFFSET * k, flatness: flatnessOf(c.id),
+    });
+  };
+  /** Body on a centreline: width and level (floor less 1 m, never rising downstream) from each vertex's projection on its course. */
+  const riverBody = (c: Course, pts: Vec2[]): WaterBody => {
+    const sOn = pts.map((p) => projectToPolyline(c.pts, p).s);
+    const width = sOn.map((s) => widthOn(c.id, s));
+    const level: number[] = [];
+    for (let i = 0; i < pts.length; i++) {
+      const l = floorLevelAt(t, c.id, sOn[i]) - 1;
+      level.push(i === 0 ? l : Math.min(level[i - 1], l));
+    }
+    return { id: c.id, kind: 'river', centreline: pts, width, polygon: buffer(pts, width), level };
+  };
+  const riverPts = meanderOn(mainC, makeRng(deriveSeed(seed, 'water.river')));
+  const river = riverBody(mainC, riverPts);
+  // river-b ends at the confluence on the main course; it is carried on to the main river's actual centreline
+  let riverB: WaterBody | null = null;
+  let joinOnMain: { s: number; pt: Vec2 } | null = null;
+  if (bC) {
+    const bPts = meanderOn(bC, makeRng(deriveSeed(seed, 'water.river-b')));
+    const end = bPts[bPts.length - 1];
+    const pr = projectToPolyline(riverPts, end);
+    const q = pointAtChainage(riverPts, pr.s).pt;
+    const legs = Math.ceil(dist(end, q) / 25);
+    for (let i = 1; i <= legs; i++) bPts.push({ x: end.x + ((q.x - end.x) * i) / legs, y: end.y + ((q.y - end.y) * i) / legs });
+    riverB = riverBody(bC, bPts);
+    joinOnMain = { s: pr.s, pt: bPts[bPts.length - 1] };
+  }
+  const bodies: WaterBody[] = riverB ? [river, riverB] : [river];
+  const region = buildRiverSide(size, bodies.slice(), courses.anchor).region;
+  const frame = makeRiverFrame(riverPts, courses.cityNormalSign);
   // Interim: the compass-based rules below (and rail, roads, centre via Water.side) still mean north by side 1.
   const rs = buildNorthSide(size, river);
 
@@ -523,7 +582,7 @@ export function generateWater(seed: number, t: Terrain): Water {
   // they cannot change it): the real centre and grid are known here and the confluences are placed against them.
   const dryRun: Water = {
     bodies: [...bodies, canalBody], graph: { nodes: [], edges: [] },
-    isWater: rasterise([...bodies, canalBody].map((x) => x.polygon), size).isWater, side: rs.side, riverDist: rs.dist,
+    isWater: rasterise([...bodies, canalBody].map((x) => x.polygon), size).isWater, side: rs.side, region, frame, riverDist: rs.dist,
   };
   const { centre, gridPolygon } = placeCentre(seed, t, dryRun);
   const gridWest = Math.min(...gridPolygon.map((q) => q.x));
@@ -667,10 +726,24 @@ export function generateWater(seed: number, t: Terrain): Water {
     { s: 0, pt: riverPts[0], kind: 'end' as const },
     ...rLand,
     { s: sJ, pt: riverPts[jIdx], kind: 'junction' as const },
+    ...(joinOnMain ? [{ s: joinOnMain.s, pt: joinOnMain.pt, kind: 'junction' as const }] : []),
     { s: rTotal, pt: riverPts[riverPts.length - 1], kind: 'end' as const },
   ]);
   addChain(nodes, edges, riverPts, rMarks, 'river');
-  const junctionId = nodes.findIndex((n) => n.kind === 'junction');
+  const junctionAt = (p: Vec2): number => nodes.findIndex((n) => n.kind === 'junction' && n.x === p.x && n.y === p.y);
+  const junctionId = junctionAt(riverPts[jIdx]);
+  if (riverB && joinOnMain) {
+    // river-b chain (upstream -> its join), ending on the main river's junction node
+    const bp = riverB.centreline;
+    const bTotal = polylineLength(bp);
+    const bLand = landingMarks(bTotal, RIVER_LANDING_STEP, []);
+    bLand.forEach((m) => { m.pt = pointAtChainage(bp, m.s).pt; });
+    addChain(nodes, edges, bp, sortMarks([
+      { s: 0, pt: bp[0], kind: 'end' as const },
+      ...bLand,
+      { s: bTotal, pt: joinOnMain.pt, id: junctionAt(joinOnMain.pt) },
+    ]), 'river');
+  }
 
   // canal locks: level changes of at least LOCK_DROP, filtered to be >= MIN_LOCK_DROP from neighbours
   const ccum: number[] = [0];
@@ -720,5 +793,5 @@ export function generateWater(seed: number, t: Terrain): Water {
   addChain(nodes, edges, canalPts, cMarks, 'canal');
 
   const raster = rasterise(bodies.map((b) => b.polygon), size);
-  return { bodies, graph: { nodes, edges }, isWater: raster.isWater, side: rs.side, riverDist: rs.dist, canalPound, riverAxis: axis };
+  return { bodies, graph: { nodes, edges }, isWater: raster.isWater, side: rs.side, region, frame, riverDist: rs.dist, canalPound };
 }

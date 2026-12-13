@@ -61,3 +61,30 @@ describe('meanderLine', () => {
     void dcos; void dsin;
   });
 });
+
+describe('meanderLine flatness', () => {
+  const opts = { sinuosity: 1.45, tightNear: { x: 7500, y: 7400 }, tightR: 2500 };
+  it('flatness 1 everywhere changes nothing', () => {
+    const a = meanderLine(axis, () => WIDTH, makeRng(3), opts);
+    const b = meanderLine(axis, () => WIDTH, makeRng(3), { ...opts, flatness: () => 1 });
+    expect(b).toEqual(a);
+  });
+  it('bends are bigger on the flat half than on the steep half', () => {
+    // axis runs from x 15000 (s = 0) to x 0; the upstream half (x > 7500) is steep, the downstream half flat
+    for (const seed of [1, 2, 3, 4, 5]) {
+      const pts = meanderLine(axis, () => WIDTH, makeRng(seed), { sinuosity: 1.45, flatness: (s) => (s < 7500 ? 0 : 1) });
+      const off = (lo: number, hi: number): number => Math.max(...pts.filter((p) => p.x > lo && p.x < hi).map((p) => Math.abs(p.y - 8000)));
+      expect(off(1500, 6000), `seed ${seed}`).toBeGreaterThan(1.5 * off(9000, 13500));
+    }
+  });
+});
+
+describe('meanderLine maxOffset', () => {
+  it('holds at variation 0 (small maps) too', () => {
+    for (const seed of [1, 2, 3, 4, 5]) {
+      const pts = meanderLine(axis, () => WIDTH, makeRng(seed), { sinuosity: 1.45, variation: 0, maxOffset: 400 });
+      expect(Math.max(...pts.map((p) => Math.abs(p.y - 8000))), `seed ${seed}`).toBeLessThanOrEqual(400);
+    }
+  });
+});
+

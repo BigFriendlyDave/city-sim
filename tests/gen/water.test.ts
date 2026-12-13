@@ -3,6 +3,7 @@ import { generateTerrain, heightAt } from '../../src/gen/terrain';
 import { generateWater, CONFLUENCE_MAX_ANGLE, CANAL_MIN_RADIUS, CANAL_CONTOUR_TOL } from '../../src/gen/water';
 import { minRadius, resample } from '../../src/gen/router';
 import { sinuosity } from '../../src/gen/meander';
+import { floorLevelAt, makeRiverFrame } from '../../src/gen/riverframe';
 import { datan2 } from '../../src/core/dmath';
 import { placeCentre } from '../../src/gen/centre';
 import { dist, pointAtChainage, pointInPolygon, polylineLength, projectToPolyline, segIntersect } from '../../src/core/geom';
@@ -33,22 +34,28 @@ function check(seed: number, t: Terrain, size: number): void {
   const of = (k: string): WaterBody[] => w.bodies.filter((b) => b.kind === k);
 
   const rivers = of('river');
-  expect(rivers.length).toBe(1);
-  const river = rivers[0];
-  const xs = river.centreline.map((p) => p.x);
-  expect(Math.min(...xs)).toBe(0);
-  expect(Math.max(...xs)).toBe(size);
+  expect(rivers.length).toBe(t.courses.kind === 'pittsburgh' ? 2 : 1);
+  const river = rivers.find((b) => b.id === 'river')!;
+  // 'river' runs from its entry to its exit point on the map edge
+  expect(dist(river.centreline[0], t.courses.entry[0].p)).toBeLessThan(1);
+  expect(dist(river.centreline[river.centreline.length - 1], t.courses.exit.p)).toBeLessThan(1);
   expect(river.width.length).toBe(river.centreline.length);
   river.centreline.forEach((p) => {
     // the meander belt lies within the flat valley floor of the main course
     expect(projectToPolyline(t.courses.courses[0].pts, p).dist).toBeLessThanOrEqual(t.courses.courses[0].halfWidth);
   });
+  // stage-1 width profile over the fraction of the river's length from its mouth (u = 0 at the mouth)
+  const L = polylineLength(t.courses.courses[0].pts);
+  const joinS = t.courses.courses.find((c) => c.id === 'river-b')?.joinS;
   river.centreline.forEach((p, i) => {
-    if (p.x >= size / 3 && p.x <= (2 * size) / 3) {
-      expect(river.width[i]).toBeGreaterThanOrEqual(100);
-      expect(river.width[i]).toBeLessThanOrEqual(160);
+    const sOn = projectToPolyline(t.courses.courses[0].pts, p).s;
+    const u = 1 - sOn / L;
+    const scale = joinS !== undefined && sOn < joinS ? 0.7 : 1;
+    if (u >= 1 / 3 && u <= 2 / 3) {
+      expect(river.width[i]).toBeGreaterThanOrEqual(100 * scale);
+      expect(river.width[i]).toBeLessThanOrEqual(160 * scale);
     }
-    if (p.x <= size / 4) {
+    if (u <= 1 / 4) {
       expect(river.width[i]).toBeGreaterThanOrEqual(180);
       expect(river.width[i]).toBeLessThanOrEqual(260);
     }
@@ -238,20 +245,20 @@ const cv = (a: number[]): number => {
 describe('main river bends vary', () => {
   for (const seed of [1, 2, 3, 4, 5, 6]) {
     it(`seed ${seed} full size: bend lengths (CV >= 0.25) and bend amplitudes (CV >= 0.2) vary`, () => {
-      const w = generateWater(seed, generateTerrain(seed, SIZE));
-      const cl = resample(w.bodies.find((b) => b.kind === 'river')!.centreline, 50);
-      const axis = w.riverAxis!;
-      // heading of the axis (flowing west) at x
-      const axisHeading = (x: number): number => {
-        let i = 0;
-        while (i < axis.length - 2 && axis[i + 1].x > x) i++;
-        return datan2(axis[i + 1].y - axis[i].y, axis[i + 1].x - axis[i].x);
+      const t = generateTerrain(seed, SIZE);
+      const w = generateWater(seed, t);
+      const cl = resample(w.bodies.find((b) => b.id === 'river')!.centreline, 50);
+      const frame = makeRiverFrame(t.courses.courses[0].pts, t.courses.cityNormalSign);
+      // heading of the main course (downstream) at the projection of q
+      const axisHeading = (q: Vec2): number => {
+        const d = frame.tangentAt(frame.project(q).s);
+        return datan2(d.y, d.x);
       };
       // a bend runs between two zero crossings of the heading off the axis; its amplitude is the largest |heading off|
       const lengths: number[] = [], amps: number[] = [];
       let start = -1, peak = 0, prev = 0;
       for (let i = 1; i < cl.length; i++) {
-        let d = datan2(cl[i].y - cl[i - 1].y, cl[i].x - cl[i - 1].x) - axisHeading((cl[i].x + cl[i - 1].x) / 2);
+        let d = datan2(cl[i].y - cl[i - 1].y, cl[i].x - cl[i - 1].x) - axisHeading({ x: (cl[i].x + cl[i - 1].x) / 2, y: (cl[i].y + cl[i - 1].y) / 2 });
         if (d > Math.PI) d -= 2 * Math.PI;
         else if (d < -Math.PI) d += 2 * Math.PI;
         peak = Math.max(peak, Math.abs(d));
@@ -286,8 +293,8 @@ describe('main river meanders', () => {
         if (Math.PI - Math.abs(h) > Math.PI / 3) steep++;
       }
       expect(steep).toBeGreaterThanOrEqual(2);
-      // valley floor: the river never runs more than 8 m above the flat valley bed
-      for (const p of cl) expect(heightAt(t, p.x, p.y)).toBeLessThan(20 + 8);
+      // valley floor: the ground under the river is never more than 8 m above its water level
+      cl.forEach((p, i) => expect(heightAt(t, p.x, p.y) - river.level![i]).toBeLessThan(8));
       // width still grows downstream (westwards)
       for (let i = 1; i < cl.length; i++) if (cl[i].x < cl[i - 1].x - 200) expect(river.width[i]).toBeGreaterThanOrEqual(river.width[i - 1] - 1e-6);
       for (const d of w.bodies.filter((b) => b.kind === 'dock')) {
@@ -300,11 +307,15 @@ describe('main river meanders', () => {
     }, 60000);
   }
   for (const size of [3000, 4000]) {
-    it(`meanders without throwing at size ${size} for seeds 1-8`, () => {
+    it(`meanders within its valley floor without throwing at size ${size} for seeds 1-8`, () => {
+      // The floor (950 m x k half-width) leaves a 120-250 m wide river little room on small maps, so the
+      // stage-1 sinuosity floor of 1.15 no longer applies there: the river keeps to its floor (checked in
+      // 'rivers on the valley floor') and is never shorter than the course it follows.
       for (let seed = 1; seed <= 8; seed++) {
-        const w = generateWater(seed, generateTerrain(seed, size));
-        const river = w.bodies.find((b) => b.kind === 'river')!;
-        expect(sinuosity(river.centreline)).toBeGreaterThanOrEqual(1.15);
+        const t = generateTerrain(seed, size);
+        const w = generateWater(seed, t);
+        const river = w.bodies.find((b) => b.id === 'river')!;
+        expect(polylineLength(river.centreline), `seed ${seed}`).toBeGreaterThanOrEqual(0.97 * polylineLength(t.courses.courses[0].pts));
       }
     }, 60000);
   }
@@ -471,6 +482,114 @@ describe('canal curves along the hillside', () => {
       for (const p of canal) if (!pointInPolygon(p, riverPoly)) expect(w.side(p), `(${p.x},${p.y})`).toBe(1);
       const { centre } = placeCentre(seed, t, w);
       expect(canal.reduce((s, p) => s + p.y, 0) / canal.length).toBeLessThan(centre.y);
+    }, 60000);
+  }
+});
+
+// ---- Rivers on the valley floor (rivers-follow-the-land Task 4)
+
+const FLOOR_SETS: [number, number[]][] = [[15000, [1, 2, 3, 4, 5, 6, 8]], [6000, [1, 2, 3, 4, 8]], [4000, [1, 2, 3, 4]]];
+const waterCache = new Map<string, { t: Terrain; w: ReturnType<typeof generateWater> }>();
+function cityWater(seed: number, size: number): { t: Terrain; w: ReturnType<typeof generateWater> } {
+  const key = `${seed}/${size}`;
+  if (!waterCache.has(key)) {
+    const t = generateTerrain(seed, size);
+    waterCache.set(key, { t, w: generateWater(seed, t) });
+  }
+  return waterCache.get(key)!;
+}
+
+describe('rivers on the valley floor', () => {
+  for (const [size, seeds] of FLOOR_SETS) {
+    const k = Math.min(1, size / 15000);
+    for (const seed of seeds) {
+      it(`size ${size} seed ${seed}: levels, valley floor, edge keep-out, regions`, () => {
+        const { t, w } = cityWater(seed, size);
+        const rivers = w.bodies.filter((b) => b.kind === 'river');
+        expect(rivers.length, 'river bodies').toBe(t.courses.kind === 'pittsburgh' ? 2 : 1);
+        for (const r of rivers) {
+          const tag = `${r.id}`;
+          // each river body has level[]; level non-increasing downstream
+          expect(r.level, tag).toBeDefined();
+          expect(r.level!.length, tag).toBe(r.centreline.length);
+          for (let i = 1; i < r.level!.length; i++) expect(r.level![i], `${tag} level at ${i}`).toBeLessThanOrEqual(r.level![i - 1] + 1e-9);
+          // the level is the valley floor at the projected chainage, less 1 m
+          const course = t.courses.courses.find((c) => c.id === r.id)!;
+          const mid = r.centreline.length >> 1;
+          const pr = projectToPolyline(course.pts, r.centreline[mid]);
+          expect(Math.abs(r.level![mid] - (floorLevelAt(t, course.id, pr.s) - 1)), tag).toBeLessThan(0.5);
+          // river stays on its valley floor
+          const lim = course.halfWidth - 50 * k;
+          for (const p of r.centreline) expect(projectToPolyline(course.pts, p).dist, `${tag} off its floor`).toBeLessThanOrEqual(lim);
+          // edge keep-out: 300 m x k from every edge except within 1 km x k of where it enters or leaves
+          const ends = [r.id === 'river-b' ? t.courses.entry[1].p : t.courses.entry[0].p, r.id === 'river' ? t.courses.exit.p : t.courses.confluence!];
+          for (const p of r.centreline) {
+            if (ends.some((e) => dist(e, p) <= 1000 * k)) continue;
+            const edge = Math.min(p.x, p.y, size - p.x, size - p.y);
+            expect(edge, `${tag} at ${p.x.toFixed(0)},${p.y.toFixed(0)}`).toBeGreaterThanOrEqual(300 * k);
+          }
+        }
+        // the frame follows the 'river' body's actual centreline
+        const main = rivers.find((b) => b.id === 'river')!;
+        expect(w.frame.length).toBeCloseTo(polylineLength(main.centreline), 6);
+        expect('riverAxis' in w).toBe(false);
+        // regions from the real rivers: the anchor is region 0; 2 regions (Glasgow-like) or 3 (Pittsburgh-like)
+        expect(w.region(t.courses.anchor)).toBe(0);
+        const seen = new Set<number>();
+        for (let y = 125; y < size; y += 250) for (let x = 125; x < size; x += 250) {
+          const onRiver = rivers.some((r) => projectToPolyline(r.centreline, { x, y }).dist < 150);
+          if (!onRiver) seen.add(w.region({ x, y }));
+        }
+        expect(seen.size).toBe(t.courses.kind === 'pittsburgh' ? 3 : 2);
+      }, 60000);
+    }
+  }
+
+  it('meanders are stronger where the floor is flat (full size, seeds 1-6)', () => {
+    for (let seed = 1; seed <= 6; seed++) {
+      const { t, w } = cityWater(seed, SIZE);
+      const course = t.courses.courses[0];
+      const river = w.bodies.find((b) => b.id === 'river')!;
+      const L = polylineLength(course.pts);
+      const proj = river.centreline.map((p) => projectToPolyline(course.pts, p).s);
+      const windows: { grad: number; sin: number }[] = [];
+      for (let s0 = 1000; s0 + 1000 <= L - 1000; s0 += 1000) {
+        const pts = river.centreline.filter((_, i) => proj[i] >= s0 && proj[i] <= s0 + 1000);
+        if (pts.length < 4) continue;
+        const grad = Math.abs(floorLevelAt(t, 'river', s0) - floorLevelAt(t, 'river', s0 + 1000));
+        windows.push({ grad, sin: sinuosity(pts) });
+      }
+      windows.sort((a, b) => a.grad - b.grad || a.sin - b.sin);
+      const third = Math.floor(windows.length / 3);
+      const median = (a: number[]): number => { const b = a.slice().sort((p, q) => p - q); return b[b.length >> 1]; };
+      const flat = median(windows.slice(0, third).map((x) => x.sin));
+      const steep = median(windows.slice(windows.length - third).map((x) => x.sin));
+      expect(flat, `seed ${seed}: flat ${flat.toFixed(3)} vs steep ${steep.toFixed(3)}`).toBeGreaterThan(steep);
+    }
+  }, 120000);
+
+  for (const size of [15000, 6000]) {
+    it(`Pittsburgh-like (seed 8, size ${size}): river-b joins river at the confluence; widths ~0.7 upstream`, () => {
+      const { t, w } = cityWater(8, size);
+      expect(t.courses.kind).toBe('pittsburgh');
+      const k = Math.min(1, size / 15000);
+      const river = w.bodies.find((b) => b.id === 'river')!;
+      const rb = w.bodies.find((b) => b.id === 'river-b')!;
+      expect(rb.kind).toBe('river');
+      const end = rb.centreline[rb.centreline.length - 1];
+      const onMain = projectToPolyline(river.centreline, end);
+      expect(onMain.dist, 'river-b ends on the river centreline').toBeLessThan(1);
+      expect(dist(end, t.courses.confluence!), 'near the confluence').toBeLessThan(900 * k);
+      // widths at the join: river-b and upstream river A each ~0.7 of the joined river
+      const joinI = river.centreline.findIndex((_, i) => i > 0 && polylineLength(river.centreline.slice(0, i + 1)) >= onMain.s);
+      const joined = river.width[Math.min(river.width.length - 1, joinI + Math.ceil(300 / 25))];
+      const upstreamA = river.width[Math.max(0, joinI - Math.ceil(300 / 25))];
+      const bAt = rb.width[Math.max(0, rb.width.length - 1 - Math.ceil(300 / 25))];
+      for (const [name, wv] of [['river-b', bAt], ['river A', upstreamA]] as const) {
+        const ratio = wv / joined;
+        expect(ratio, `${name} ratio ${ratio.toFixed(2)}`).toBeGreaterThanOrEqual(0.6);
+        expect(ratio, `${name} ratio ${ratio.toFixed(2)}`).toBeLessThanOrEqual(0.8);
+      }
     }, 60000);
   }
 });

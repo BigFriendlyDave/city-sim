@@ -62,6 +62,8 @@ const SHRINK = 0.9;
 const MAX_SHRINK_PASSES = 150;
 /** Arc distance beyond which two parts of the curve count as non-adjacent, in widths. */
 const ADJACENT_WIDTHS = 4;
+/** Bend amplitude kept on the steepest floor (flatness 0); flat floors (flatness 1) keep all of it. */
+const FLAT_MIN_SCALE = 0.35;
 
 /** Arc length divided by end-to-end distance. */
 export function sinuosity(pts: Vec2[]): number {
@@ -94,7 +96,7 @@ function profile(rng: Rng, length: number, jitter: number, draw: () => number = 
  */
 export function meanderLine(
   axis: Vec2[], width: (s: number) => number, rng: Rng,
-  opts: { sinuosity: number; tightNear?: Vec2; tightR?: number; variation?: number; maxOffset?: number },
+  opts: { sinuosity: number; tightNear?: Vec2; tightR?: number; variation?: number; maxOffset?: number; flatness?: (s: number) => number },
 ): Vec2[] {
   const axisLen = polylineLength(axis);
   const cum: number[] = [0];
@@ -148,6 +150,12 @@ export function meanderLine(
     const u = Math.min(1, dist(pointAtChainage(s).pt, opts.tightNear) / opts.tightR);
     return TOWN_VARIATION + (1 - TOWN_VARIATION) * u * u * (3 - 2 * u);
   };
+  /** Bend amplitude share from the floor's flatness at s: FLAT_MIN_SCALE where steepest, 1 where flat (or no flatness given). */
+  const flatScale = (s: number): number => {
+    if (!opts.flatness) return 1;
+    const f = Math.min(1, Math.max(0, opts.flatness(s)));
+    return FLAT_MIN_SCALE + (1 - FLAT_MIN_SCALE) * f;
+  };
   const taperAt = (s: number): number => {
     const e = Math.min(s, axisLen - s);
     const u = Math.min(1, Math.max(0, e / taper));
@@ -176,7 +184,7 @@ export function meanderLine(
       const ma = ap + (ah - ap) * b;
       const bi = bias[p] + (bias[h] - bias[p]) * b;
       const lam = wavelengthAt(along) * mw;
-      const t1 = deflection * amp(along) * taperAt(along) * ma;
+      const t1 = deflection * amp(along) * taperAt(along) * ma * flatScale(along);
       const q = (v * t1) / (lam / (TWO_PI * MIN_RADIUS_WIDTHS * width(along))), q2 = q * q;
       const t = t1 / Math.sqrt(Math.sqrt(1 + q2 * q2));
       const theta = bi * taperAt(along) + t * (dsin(ph) + t * t * (skew(along) * dcos(3 * ph) - FLATTEN * v * dsin(3 * ph)));
@@ -242,7 +250,8 @@ export function meanderLine(
   if (v === 0) {
     let deflection = bisect(LEGACY_MAX_DEFLECTION);
     let out = build(deflection);
-    for (let it = 0; it < 40 && approaches(out.pts, out.widths); it++) {
+    const tooFar = (o: { offs: number[] }): boolean => opts.maxOffset !== undefined && o.offs.some((c) => c > opts.maxOffset! || c < -opts.maxOffset!);
+    for (let it = 0; it < 40 && (approaches(out.pts, out.widths) || tooFar(out)); it++) {
       deflection *= LEGACY_SHRINK;
       out = build(deflection);
     }
