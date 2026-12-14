@@ -83,3 +83,39 @@ describe('river frame', () => {
     expect(() => makeRiverFrame([{ x: 1, y: 2 }, { x: 1, y: 2 }, { x: 1, y: 2 }], -1)).toThrow();
   });
 });
+
+describe('river frame project on long polylines (bucket index)', () => {
+  /** The nearest segment by a plain scan in order (ties to the first), as project() was before its index. */
+  function scan(pts: Vec2[], q: Vec2, sign: 1 | -1): { s: number; d: number } {
+    const cum = [0];
+    for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + Math.sqrt((pts[i].x - pts[i - 1].x) ** 2 + (pts[i].y - pts[i - 1].y) ** 2));
+    let best = Infinity, bs = 0, side = 1;
+    for (let i = 0; i + 1 < pts.length; i++) {
+      const a = pts[i], b = pts[i + 1], dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy;
+      let t = l2 === 0 ? 0 : ((q.x - a.x) * dx + (q.y - a.y) * dy) / l2;
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      const ex = q.x - (a.x + dx * t), ey = q.y - (a.y + dy * t), d2 = ex * ex + ey * ey;
+      if (d2 < best) { best = d2; bs = cum[i] + (cum[i + 1] - cum[i]) * t; side = (q.x - a.x) * dy - (q.y - a.y) * dx >= 0 ? 1 : -1; }
+    }
+    return { s: bs, d: Math.sqrt(best) * side * sign };
+  }
+  it('gives exactly the plain scan result for real rivers, on and off the map', async () => {
+    const { generateTerrain } = await import('../../src/gen/terrain');
+    const { generateWater } = await import('../../src/gen/water');
+    for (const [seed, size] of [[1, 15000], [8, 15000], [3, 4000]]) {
+      const t = generateTerrain(seed, size);
+      const river = generateWater(seed, t).bodies.find((b) => b.id === 'river')!;
+      for (const sign of [1, -1] as const) {
+        const f = makeRiverFrame(river.centreline, sign);
+        let x = seed * 7919;
+        const rnd = (): number => { x = (x * 1103515245 + 12345) % 2147483648; return x / 2147483648; };
+        for (let k = 0; k < 3000; k++) {
+          const q = { x: (rnd() * 1.4 - 0.2) * size, y: (rnd() * 1.4 - 0.2) * size };
+          expect(f.project(q)).toEqual(scan(river.centreline, q, sign));
+        }
+        // and on the centreline's own vertices (ties between the two segments meeting there)
+        for (const q of river.centreline) expect(f.project(q)).toEqual(scan(river.centreline, q, sign));
+      }
+    }
+  }, 60000);
+});

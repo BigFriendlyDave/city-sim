@@ -167,3 +167,23 @@ describe('SearchIndex stations', () => {
     }
   });
 });
+
+describe('SearchIndex: a Pittsburgh-like river', () => {
+  // seed 8: the main river's reach above the confluence has its own name (nameUpstream, above splitS)
+  it('finds both names of the main river, each on its own reach', async () => {
+    const { generateTerrain } = await import('../../src/gen/terrain');
+    const { generateWater } = await import('../../src/gen/water');
+    const { nameRivers } = await import('../../src/gen/names');
+    const water = generateWater(8, generateTerrain(8, 15000)).bodies;
+    nameRivers(8, water);
+    const main = water.find((b) => b.id === 'river')!;
+    expect(main.nameUpstream).toBeDefined();
+    const only = { districts: [], water, rail: { nodes: [], edges: [], lines: [] }, streets: [], plots: [] } as unknown as City;
+    const ix = new SearchIndex(only);
+    const up = ix.search(main.nameUpstream!.toLowerCase())[0], down = ix.search(main.name!.toLowerCase())[0];
+    expect(up.label).toBe(main.nameUpstream);
+    expect(down.label).toBe(main.name);
+    expect(projectToPolyline(main.centreline, up.at).s).toBeLessThan(main.splitS!);
+    expect(projectToPolyline(main.centreline, down.at).s).toBeGreaterThan(main.splitS!);
+  }, 60000);
+});

@@ -57,7 +57,12 @@ export class SearchIndex {
     }
     for (const wb of city.water) {
       const k = wb.name ? norm(wb.name) : '';
-      if (k && wb.centreline.length > 1) out.push({ key: k, label: wb.name!, at: pointAtChainage(wb.centreline, polylineLength(wb.centreline) / 2).pt });
+      if (!k || wb.centreline.length < 2) continue;
+      const L = polylineLength(wb.centreline);
+      // a Pittsburgh-like river named differently above the confluence: each name at the middle of its own reach
+      const split = wb.nameUpstream && wb.splitS !== undefined && wb.splitS > 0 && wb.splitS < L ? wb.splitS : -1;
+      out.push({ key: k, label: wb.name!, at: pointAtChainage(wb.centreline, split >= 0 ? (split + L) / 2 : L / 2).pt });
+      if (split >= 0) out.push({ key: norm(wb.nameUpstream!), label: wb.nameUpstream!, at: pointAtChainage(wb.centreline, split / 2).pt });
     }
     const stationLabels = new Set<string>();
     for (const n of city.rail.nodes) {

@@ -372,6 +372,16 @@ export function buildTransfers(
         const a = ca.id, b = cb.id;
         const qa = roads.nodes[a], qb = roads.nodes[b];
         if (crossesProtected(roads, ends[0], ends[1])) return false;
+        // the bridge piece is the wet run between the ends: it must count as a river crossing (its middle over the
+        // river's own channel), not a long span over a dock basin or other water beside the river
+        let w0 = -1, w1 = -1;
+        const len = dist(ends[0], ends[1]), nS = Math.max(1, Math.ceil(len / 2));
+        for (let i = 0; i <= nS; i++) {
+          const q = { x: ends[0].x + ((ends[1].x - ends[0].x) * i) / nS, y: ends[0].y + ((ends[1].y - ends[0].y) * i) / nS };
+          if (water.isWater(q.x, q.y)) { if (w0 < 0) w0 = i; w1 = i; }
+        }
+        const wm = (w0 + w1) / 2 / nS;
+        if (w0 < 0 || !isRiverCrossing(river, { x: ends[0].x + (ends[1].x - ends[0].x) * wm, y: ends[0].y + (ends[1].y - ends[0].y) * wm }, water.isWater)) return false;
         const span = pi.crossed(ends[0], ends[1]);
         if (span.some(isProtected)) return false;
         const path = [{ x: qa.x, y: qa.y }, ends[0], ends[1], { x: qb.x, y: qb.y }];

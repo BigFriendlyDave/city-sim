@@ -56,8 +56,11 @@ export const RIVER_PARK_FREQ: [number, number] = [0.0032, 0.0075];
 /** Riverside park: sampling step along the tributary (m), and how far from each bank the strip reaches (m). */
 export const RIVER_PARK_STEP = 25;
 export const RIVER_PARK_EXTENT: [number, number] = [60, 150];
-/** Shortest run of the strip kept as a park (m of tributary); shorter runs would fall under PARK_MIN_AREA. */
-export const RIVER_PARK_MIN_RUN = 300;
+/**
+ * Shortest run of the strip kept as a park (m of tributary): a winding tributary's strip breaks at its bends, so
+ * runs are kept down to 200 m (300 until version 3); a run must still reach PARK_MIN_AREA.
+ */
+export const RIVER_PARK_MIN_RUN = 200;
 /** A strip clipped narrower than this (m) by other water, rail or a bend is dropped there. */
 export const RIVER_PARK_MIN_EXTENT = 15;
 /** A plot of a lesser street keeps this far from a junction (m), plus a hair. */
