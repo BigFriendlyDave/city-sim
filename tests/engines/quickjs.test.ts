@@ -55,4 +55,13 @@ describe('cross-engine determinism', () => {
     expect(v.lowlevel).toBeGreaterThan(0);
     expect(q).toEqual(v);
   }, 300_000);
+
+  // A Pittsburgh-like city whose canal is not a link (seed 12 at size 6000): the generator must not touch
+  // anything QuickJS lacks (it has no console) on that path.
+  it('QuickJS and V8 agree on a Pittsburgh-like city without a link canal (seed 12, size 6000)', async () => {
+    const q = await runInQuickJS(resolve(here, 'stage1hash.ts'), 'gen.stage1Hash(12, 6000)', 240_000);
+    const v = stage1Hash(12, 6000);
+    expect(v.pittsburgh).toBe(true);
+    expect(q).toEqual(v);
+  }, 300_000);
 });

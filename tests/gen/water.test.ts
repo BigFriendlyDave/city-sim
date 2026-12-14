@@ -547,11 +547,22 @@ describe('Pittsburgh-like link canal (full size)', () => {
       expect(firstLock, 'a lock').toBeGreaterThanOrEqual(0);
       expect(Math.abs(hs[firstLock] - hs[0]), 'lock nearest river A').toBeGreaterThanOrEqual(4);
       expect(Math.abs(hs[lastLock] - hs[cl.length - 1]), 'lock nearest river B').toBeGreaterThanOrEqual(4);
+      // neighbouring locks stand at least MIN_LOCK_DROP (4 m) apart
+      const lockH = hs.filter((_, i) => lockAt[i]);
+      for (let i = 1; i < lockH.length; i++) expect(Math.abs(lockH[i] - lockH[i - 1]), `locks ${i - 1}-${i}`).toBeGreaterThanOrEqual(4);
     }, 120000);
   }
   it('clears the built grid', () => {
     for (const seed of PITTSBURGH) {
       const p = runPipeline(seed, { size: SIZE, until: 'centre' });
+      if (!p.w!.canalLink) continue;
+      const cl = p.w!.bodies.find((b) => b.kind === 'canal')!.centreline;
+      expect(cl.filter((q) => pointInPolygon(q, p.gridPolygon!)).length, `seed ${seed}`).toBe(0);
+    }
+  }, 900000);
+  it('a link canal at size 6000, where there is one, clears the built grid', () => {
+    for (const seed of PITTSBURGH) {
+      const p = runPipeline(seed, { size: 6000, until: 'centre' });
       if (!p.w!.canalLink) continue;
       const cl = p.w!.bodies.find((b) => b.kind === 'canal')!.centreline;
       expect(cl.filter((q) => pointInPolygon(q, p.gridPolygon!)).length, `seed ${seed}`).toBe(0);

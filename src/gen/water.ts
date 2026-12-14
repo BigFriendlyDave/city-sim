@@ -264,16 +264,19 @@ export function generateWater(seed: number, t: Terrain): Water {
   };
   // the city-bank tributary crosses the canal's bank to reach the river: the canal keeps clear of its course
   const canalAvoid = courses.courses.filter((c) => c.id === 'tributary-city').map((c) => ({ pts: c.pts, halfWidth: c.halfWidth }));
-  // Pittsburgh-like: a link canal across the wedge from river A to river B, clear of every tributary; where none
+  // Pittsburgh-like (full size): a link canal across the wedge from river A to river B, clear of every tributary; where none
   // holds a contour, the contour canal off the joined river as for a Glasgow-like city
   let canalRoute: CanalRoute | null = null;
   let canalLink: Water['canalLink'];
   let jIdx = -1;
-  if (courses.kind === 'pittsburgh' && riverB && joinOnMain) {
+  // only at full size: on a smaller map the grid is too close to the confluence to keep off a link (the spec keeps
+  // the small-map canal as it was)
+  if (courses.kind === 'pittsburgh' && riverB && joinOnMain && ctx.k >= 1) {
     const linkAvoid = courses.courses.filter((c) => c.id.startsWith('tributary')).map((c) => ({ pts: c.pts, halfWidth: c.halfWidth }));
     const link = routeLinkCanal(t, ctx, { a: riverPts, b: riverB.centreline, splitS: joinOnMain.s, anchor: courses.anchor }, linkAvoid);
     if (link) { canalRoute = link; canalLink = { aIdx: link.aIdx, bIdx: link.bIdx }; }
-    else console.warn(`canal: no link across the wedge (seed ${seed}, size ${size}); contour canal kept`);
+    // logged where the engine has a console (QuickJS has none)
+    else (globalThis as { console?: { warn?: (m: string) => void } }).console?.warn?.(`canal: no link across the wedge (seed ${seed}, size ${size}); contour canal kept`);
   }
   if (!canalRoute) {
     jIdx = canalJunction(ctx, makeRng(deriveSeed(seed, 'water.canal')), canalAvoid);
@@ -366,8 +369,29 @@ export function generateWater(seed: number, t: Terrain): Water {
       while (j > prev && (Math.abs(hAt(j) - endH) < MIN_LOCK_DROP || Math.abs(hAt(j) - prevH) < MIN_LOCK_DROP)) j--;
       if (j > prev) { lockIdx.push(j); break; }
       // no vertex leaves MIN_LOCK_DROP to both: where dropping the lock would leave a stretch over LOCK_MAX_SPAN
-      // down to the river, keep it at the nearest vertex standing MIN_LOCK_DROP above the river instead
+      // down to the river, re-space the locks from the one before `prev` down to the river evenly (every gap
+      // MIN_LOCK_DROP..LOCK_MAX_SPAN); failing that, keep the lock at the nearest vertex MIN_LOCK_DROP above the river
       if (Math.abs(prevH - endH) > LOCK_MAX_SPAN) {
+        const base = lockIdx.length >= 2 ? lockIdx[lockIdx.length - 2] : 0;
+        const from = lockIdx.length ? base : 0;
+        const L0 = hAt(from), D = Math.abs(L0 - endH), sg = Math.sign(endH - L0);
+        const m = Math.max(1, Math.ceil(D / LOCK_MAX_SPAN));
+        const picks: number[] = [];
+        for (let q = 1, after = from; q < m; q++) {
+          const target = L0 + (sg * D * q) / m;
+          let bj = -1;
+          for (let i = after + 1; i < canalPts.length - 1; i++) if (bj < 0 || Math.abs(hAt(i) - target) < Math.abs(hAt(bj) - target)) bj = i;
+          if (bj < 0) break;
+          picks.push(bj);
+          after = bj;
+        }
+        const lv = [L0, ...picks.map(hAt), endH];
+        const ok = picks.length === m - 1 && lv.every((h, q) => q === 0 || (Math.abs(h - lv[q - 1]) >= MIN_LOCK_DROP && Math.abs(h - lv[q - 1]) <= LOCK_MAX_SPAN));
+        if (ok) {
+          if (lockIdx.length) lockIdx.pop();
+          lockIdx.push(...picks);
+          break;
+        }
         j = last - 1;
         while (j > prev && Math.abs(hAt(j) - endH) < MIN_LOCK_DROP) j--;
         if (j > prev) { lockIdx.push(j); break; }
