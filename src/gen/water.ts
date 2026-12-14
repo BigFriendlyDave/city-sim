@@ -304,13 +304,15 @@ export function generateWater(seed: number, t: Terrain): Water {
   const rTotal = polylineLength(riverPts);
   const rcum: number[] = [0];
   for (let i = 1; i < riverPts.length; i++) rcum.push(rcum[i - 1] + dist(riverPts[i - 1], riverPts[i]));
-  const sJ = jIdx >= 0 ? rcum[jIdx] : -1;
-  const rLand = landingMarks(rTotal, RIVER_LANDING_STEP, jIdx >= 0 ? [sJ] : []);
+  // the canal's junction on 'river': a Glasgow-like (or fallback) canal's lower end, or a link's start on river A
+  const jRiver = canalLink ? canalLink.aIdx : jIdx;
+  const sJ = jRiver >= 0 ? rcum[jRiver] : -1;
+  const rLand = landingMarks(rTotal, RIVER_LANDING_STEP, jRiver >= 0 ? [sJ] : []);
   rLand.forEach((m) => { m.pt = pointAtChainage(riverPts, m.s).pt; });
   const rMarks = sortMarks([
     { s: 0, pt: riverPts[0], kind: 'end' as const },
     ...rLand,
-    ...(jIdx >= 0 ? [{ s: sJ, pt: riverPts[jIdx], kind: 'junction' as const }] : []),
+    ...(jRiver >= 0 ? [{ s: sJ, pt: riverPts[jRiver], kind: 'junction' as const }] : []),
     ...(joinOnMain ? [{ s: joinOnMain.s, pt: joinOnMain.pt, kind: 'junction' as const }] : []),
     { s: rTotal, pt: riverPts[riverPts.length - 1], kind: 'end' as const },
   ]);
@@ -363,6 +365,13 @@ export function generateWater(seed: number, t: Terrain): Water {
       let j = last - 1;
       while (j > prev && (Math.abs(hAt(j) - endH) < MIN_LOCK_DROP || Math.abs(hAt(j) - prevH) < MIN_LOCK_DROP)) j--;
       if (j > prev) { lockIdx.push(j); break; }
+      // no vertex leaves MIN_LOCK_DROP to both: where dropping the lock would leave a stretch over LOCK_MAX_SPAN
+      // down to the river, keep it at the nearest vertex standing MIN_LOCK_DROP above the river instead
+      if (Math.abs(prevH - endH) > LOCK_MAX_SPAN) {
+        j = last - 1;
+        while (j > prev && Math.abs(hAt(j) - endH) < MIN_LOCK_DROP) j--;
+        if (j > prev) { lockIdx.push(j); break; }
+      }
     }
     lockIdx = lockIdx.filter((i) => ccum[i] > 25 && ccum[i] < cTotal - 25);
     // dropping a lock near an end can leave a pound over LOCK_MAX_SPAN: put one back at the last vertex that still
@@ -377,7 +386,8 @@ export function generateWater(seed: number, t: Terrain): Water {
     const cLand = landingMarks(cTotal, CANAL_LANDING_STEP, lockIdx.map((i) => ccum[i]));
     cLand.forEach((m) => { m.pt = pointAtChainage(canalPts, m.s).pt; });
     const cMarks = sortMarks([
-      { s: 0, pt: canalPts[0], kind: 'end' as const },
+      // a link starts on river A's junction; a contour canal's upper end is an 'end'
+      canalLink ? { s: 0, pt: canalPts[0], id: junctionAt(riverPts[canalLink.aIdx]) } : { s: 0, pt: canalPts[0], kind: 'end' as const },
       ...lockIdx.map((i): Mark => ({ s: ccum[i], pt: canalPts[i], kind: 'lock' })),
       ...cLand,
       { s: cTotal, pt: canalPts[canalPts.length - 1], id: junctionId },

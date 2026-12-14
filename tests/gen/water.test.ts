@@ -506,6 +506,48 @@ describe('Pittsburgh-like link canal (full size)', () => {
       for (const tr of w.bodies.filter((b) => b.kind === 'tributary')) expect(lineTouches(cl, tr.polygon), tr.id).toBe(false);
     }, 120000);
   }
+  for (const seed of PITTSBURGH) {
+    it(`seed ${seed}: link canal graph`, () => {
+      const { t, w } = cityWater(seed, SIZE);
+      if (!w.canalLink) return;
+      const { nodes, edges } = w.graph;
+      // the canal chain's two ends: nodes on exactly one canal edge
+      const deg = new Map<number, number>();
+      for (const e of edges) if (e.kind === 'canal') for (const v of [e.a, e.b]) deg.set(v, (deg.get(v) ?? 0) + 1);
+      const ends = [...deg].filter(([, d]) => d === 1).map(([v]) => v);
+      expect(ends.length).toBe(2);
+      const riverB = w.bodies.find((b) => b.id === 'river-b')!.centreline;
+      const onB = (v: number): boolean => projectToPolyline(riverB, nodes[v]).dist < 1;
+      for (const v of ends) {
+        expect(nodes[v].kind, `node ${v}`).toBe('junction');
+        expect(edges.some((e) => e.kind === 'river' && (e.a === v || e.b === v)), `node ${v} on a river chain`).toBe(true);
+      }
+      expect(ends.filter(onB).length, 'one end on river-b').toBe(1);
+      // connected
+      const adj = nodes.map(() => [] as number[]);
+      for (const e of edges) { adj[e.a].push(e.b); adj[e.b].push(e.a); }
+      const seen = new Set<number>([0]);
+      const q = [0];
+      while (q.length) for (const v of adj[q.pop()!]) if (!seen.has(v)) { seen.add(v); q.push(v); }
+      expect(seen.size).toBe(nodes.length);
+      // locks: between consecutive locks (and the ends) the level never varies by more than 8 m, read in canal order
+      // (a lock vertex's height is the level of the stretch after it, so the walk only makes sense forwards); the
+      // lock nearest each end stands at least MIN_LOCK_DROP (4 m) above that end
+      const cl = w.bodies.find((b) => b.kind === 'canal')!.centreline;
+      const isLock = (p: Vec2): boolean => nodes.some((n) => n.kind === 'lock' && Math.abs(n.x - p.x) < 1e-6 && Math.abs(n.y - p.y) < 1e-6);
+      const hs = cl.map((p) => heightAt(t, p.x, p.y));
+      const lockAt = cl.map(isLock);
+      let level = hs[0];
+      for (let i = 0; i < cl.length; i++) {
+        if (lockAt[i]) level = hs[i];
+        expect(Math.abs(hs[i] - level), `vertex ${i}`).toBeLessThanOrEqual(8);
+      }
+      const firstLock = lockAt.indexOf(true), lastLock = lockAt.lastIndexOf(true);
+      expect(firstLock, 'a lock').toBeGreaterThanOrEqual(0);
+      expect(Math.abs(hs[firstLock] - hs[0]), 'lock nearest river A').toBeGreaterThanOrEqual(4);
+      expect(Math.abs(hs[lastLock] - hs[cl.length - 1]), 'lock nearest river B').toBeGreaterThanOrEqual(4);
+    }, 120000);
+  }
   it('small Pittsburgh-like maps do not throw', () => {
     for (const size of [4000, 6000]) for (const seed of [8, 12, 14, 19, 21, 23]) generateWater(seed, generateTerrain(seed, size));
   }, 600000);
