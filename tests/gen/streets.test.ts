@@ -181,6 +181,13 @@ describe('local streets (size 6000)', () => {
   }, 20000);
 });
 
+// Pittsburgh-like: the link canal cuts the wedge, so the streets beyond it must bridge it
+describe('local streets (full size, seed 8, Pittsburgh-like)', () => {
+  let b: Built;
+  beforeAll(() => { b = buildToStreets(8, 15000); }, 60000);
+  it('is planar, connected, clear of barriers, no short streets', () => checkGeneral(b), 30000);
+});
+
 describe('local streets (full size, seed 1)', () => {
   let b: Built;
   beforeAll(() => { b = buildToStreets(1, 15000); }, 30000);

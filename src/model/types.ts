@@ -1,6 +1,6 @@
 import type { Vec2 } from '../core/geom';
 
-export const GENERATOR_VERSION = 3;
+export const GENERATOR_VERSION = 4;
 
 // ---- River courses (laid out by gen/courses.ts) ----
 export type Edge = 0 | 1 | 2 | 3; // 0 top (y=0), 1 right, 2 bottom, 3 left

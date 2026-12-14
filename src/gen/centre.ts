@@ -55,6 +55,9 @@ const BEARING_SPAN = 600;
  * the river frame and out along its normal (towards the city bank); the cheapest has a dry grid on the city bank
  * (wet lattice points x 10), gentle ground, and lies near the anchor (with a seeded tiebreak).
  */
+/** The grid keeps at least this far (x k) from a Pittsburgh-like link canal, metres. */
+const CENTRE_LINK_GAP = 100;
+
 export function placeCentre(seed: number, t: Terrain, water: Water): { centre: Vec2; gridAngle: number; gridPolygon: Vec2[] } {
   const size = t.size;
   const k = Math.min(1, size / 15000);
@@ -72,6 +75,9 @@ export function placeCentre(seed: number, t: Terrain, water: Water): { centre: V
     return datan2(p1.y - p0.y, p1.x - p0.x);
   };
 
+  // a Pittsburgh-like link canal runs upstream of the city: the grid (and a margin) keeps off it altogether (a
+  // Glasgow-like grid may cross its canal with bridges)
+  const link = water.canalLink ? water.bodies.find((b) => b.kind === 'canal')!.centreline : [];
   let best: { cost: number; c: Vec2; angle: number } | null = null;
   for (let si = -CENTRE_S_STEPS; si <= CENTRE_S_STEPS; si++) {
     const s = s0 + si * CENTRE_S_STEP * k;
@@ -102,8 +108,13 @@ export function placeCentre(seed: number, t: Terrain, water: Water): { centre: V
           ns++;
         }
       }
+      let onLink = 0;
+      for (const p of link) {
+        const a = (p.x - c.x) * u.x + (p.y - c.y) * u.y, b = (p.x - c.x) * v.x + (p.y - c.y) * v.y;
+        if (Math.abs(a) <= hu + CENTRE_LINK_GAP * k && Math.abs(b) <= hv + CENTRE_LINK_GAP * k) onLink++;
+      }
       const da = c.x - anchor.x, db = c.y - anchor.y;
-      const cost = (offBand ? 1e6 : 0) + wet * 10 + (100 * slope) / ns + 0.0005 * Math.sqrt(da * da + db * db) + rng.next();
+      const cost = (offBand ? 1e6 : 0) + (onLink ? 1e5 : 0) + wet * 10 + (100 * slope) / ns + 0.0005 * Math.sqrt(da * da + db * db) + rng.next();
       if (!best || cost < best.cost) best = { cost, c, angle };
     }
   }

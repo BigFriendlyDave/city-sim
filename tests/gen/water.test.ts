@@ -8,6 +8,7 @@ import { floorLevelAt, makeRiverFrame } from '../../src/gen/riverframe';
 import { gridHalf } from '../../src/gen/courses';
 import { datan2 } from '../../src/core/dmath';
 import { centreBand, placeCentre } from '../../src/gen/centre';
+import { runPipeline } from '../../src/gen/city';
 import { dist, pointAtChainage, pointInPolygon, polylineLength, projectToPolyline, segIntersect } from '../../src/core/geom';
 import type { Vec2 } from '../../src/core/geom';
 import type { Terrain, WaterBody } from '../../src/model/types';
@@ -548,6 +549,14 @@ describe('Pittsburgh-like link canal (full size)', () => {
       expect(Math.abs(hs[lastLock] - hs[cl.length - 1]), 'lock nearest river B').toBeGreaterThanOrEqual(4);
     }, 120000);
   }
+  it('clears the built grid', () => {
+    for (const seed of PITTSBURGH) {
+      const p = runPipeline(seed, { size: SIZE, until: 'centre' });
+      if (!p.w!.canalLink) continue;
+      const cl = p.w!.bodies.find((b) => b.kind === 'canal')!.centreline;
+      expect(cl.filter((q) => pointInPolygon(q, p.gridPolygon!)).length, `seed ${seed}`).toBe(0);
+    }
+  }, 900000);
   it('small Pittsburgh-like maps do not throw', () => {
     for (const size of [4000, 6000]) for (const seed of [8, 12, 14, 19, 21, 23]) generateWater(seed, generateTerrain(seed, size));
   }, 600000);
