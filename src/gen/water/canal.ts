@@ -3,6 +3,7 @@ import { datan2 } from '../../core/dmath';
 import type { Vec2 } from '../../core/geom';
 import type { Rng } from '../../core/rng';
 import { heightAt } from '../terrain';
+import { gridHalf } from '../courses';
 import { routeCurved } from '../router';
 import type { Terrain, WaterBody } from '../../model/types';
 import { buffer, riverHalfAt, selfClear } from './shared';
@@ -82,6 +83,25 @@ const GRID = 50;
 /** Spacing at which a route segment is checked against the terrain, metres. */
 const CANAL_SAMPLE = 20;
 
+/** Pittsburgh-like link canal: each end lies this far (x k) above the confluence along its own river, metres. */
+const LINK_END_S: [number, number] = [2000, 5000];
+/** A pound end cell lies within this (x k) of its own river's end window, and at least twice as far from the other's. */
+const LINK_END_REACH = 2500;
+/** A link canal is at least this long (x k), metres. */
+const LINK_MIN_LENGTH = 1500;
+/** The link keeps this far (x k) beyond the grid's half-diagonal from the nominal centre, metres. */
+const LINK_GRID_CLEAR = 400;
+/** The link's pound land lies within this (x k) of the confluence, metres. */
+const LINK_LAND_R = 7000;
+/** The link's pound keeps this far (x k) from a river centreline, metres. */
+const LINK_RIVER_CLEAR = 250;
+/** Bands tried for a link, as multiples of CANAL_CONTOUR_TOL (no unlimited band: a link either holds a contour or is not made). */
+const LINK_BAND_LADDER = [1, 1.5, 2, 3];
+/** Link pound levels tried: the 1/m .. (m-1)/m points of the height range both end strips share. */
+const LINK_LEVELS = 16;
+/** A link's pound is routed this much inside its band: it crosses steeper ground than a contour canal, where the router's samples miss more. */
+const LINK_TOL_MARGIN = 0.3;
+
 /** Docks need the river to run this close to its valley's direction (cosine) where they meet it. */
 const DOCK_MIN_COS = 0.85;
 /** Dock window: this share of the main course's length below the centre (stage 1: x 5-32% of the map from the mouth end). */
@@ -149,7 +169,96 @@ export function routeCanal(t: Terrain, ctx: RiverContext, junction: Vec2, avoid:
   return best;
 }
 
-export interface CanalRoute { pts: Vec2[]; pound: { length: number; band: number } }
+/** `pound.start` is the chainage along `pts` where the main pound begins (0 unless a flight comes before it). */
+/** The two upstream rivers of a Pittsburgh-like city: A's centreline ('river'), B's ('river-b'), A's chainage at the confluence and the nominal centre. */
+export interface LinkEnds { a: Vec2[]; b: Vec2[]; splitS: number; anchor: Vec2 }
+/** A link canal from the vertex `a[aIdx]` to the vertex `b[bIdx]`. */
+export interface LinkRoute extends CanalRoute { aIdx: number; bIdx: number }
+
+/**
+ * A Pittsburgh-like link canal across the wedge (region 0) between the two upstream rivers: a lock flight up from
+ * river A, a pound that holds a contour round the spur's nose upstream of the grid, and a lock flight down into
+ * river B. Each end lies LINK_END_S (x k) above the confluence along its river. Null when no link holds a band
+ * within LINK_BAND_LADDER.
+ */
+export function routeLinkCanal(t: Terrain, ctx: RiverContext, ends: LinkEnds, avoid: CanalAvoid[] = []): LinkRoute | null {
+  const { size, k } = ctx;
+  const blocked = blockedCells(ctx, avoid);
+  // the grid's clearance disc, by cell, a cell's width wider so no point of a pound or flight comes inside it
+  const clearR = gridHalf(size).r + LINK_GRID_CLEAR * k;
+  {
+    const nb = Math.max(1, Math.ceil(size / GRID));
+    for (let c = 0; c < nb * nb; c++) if (dist(cellCentre(nb, c), ends.anchor) < clearR + GRID) blocked[c] = 1;
+  }
+  const budget: FlightBudget = { fails: 0, dead: new Set() };
+  const cum = (pts: Vec2[]): number[] => { const c = [0]; for (let i = 1; i < pts.length; i++) c.push(c[i - 1] + dist(pts[i - 1], pts[i])); return c; };
+  const cA = cum(ends.a), cB = cum(ends.b), LB = cB[cB.length - 1];
+  const aW: number[] = [], bW: number[] = [];
+  for (let i = 0; i < ends.a.length; i++) { const u = ends.splitS - cA[i]; if (u >= LINK_END_S[0] * k && u <= LINK_END_S[1] * k) aW.push(i); }
+  for (let i = 0; i < ends.b.length; i++) { const u = LB - cB[i]; if (u >= LINK_END_S[0] * k && u <= LINK_END_S[1] * k) bW.push(i); }
+  if (aW.length < 2 || bW.length < 2) return null;
+  const aPts = aW.map((i) => ends.a[i]), bPts = bW.map((i) => ends.b[i]);
+  const conf = ends.b[ends.b.length - 1];
+  const n = Math.max(1, Math.ceil(size / GRID));
+  const maxHalf = Math.max(...ctx.riverWidth) / 2;
+  const nearRiver = (p: Vec2): boolean => ctx.riverDist(p) < maxHalf + CANAL_BANK_CLEARANCE;
+  const flights = new Map<string, (top: Vec2, heading: number) => Vec2[] | null>();
+  const flightTo = (tag: string, j: Vec2): ((top: Vec2, heading: number) => Vec2[] | null) => {
+    let f = flights.get(tag);
+    if (!f) { f = makeFlight(t, ctx, blocked, j, 0, nearRiver); flights.set(tag, f); }
+    return f;
+  };
+  const nearestOf = (pts: Vec2[], win: number[], q: Vec2): number => {
+    let best = win[0];
+    for (const i of win) if (dist(pts[i], q) < dist(pts[best], q)) best = i;
+    return best;
+  };
+  const chosen = new Map<Vec2[], { aIdx: number; bIdx: number }>();
+  const finish = (pound: Vec2[]): Finished | null => {
+    const p0 = pound[0], p1 = pound[pound.length - 1];
+    const ia = nearestOf(ends.a, aW, p0), ib = nearestOf(ends.b, bW, p1);
+    const fa = budgeted(budget, `a${ia}:`, flightTo(`a${ia}`, ends.a[ia]), p0, endHeading(pound.slice().reverse()));
+    if (!fa) return null;
+    const fb = budgeted(budget, `b${ib}:`, flightTo(`b${ib}`, ends.b[ib]), p1, endHeading(pound));
+    if (!fb) return null;
+    const up = fa.slice().reverse();
+    const pts = up.concat(pound.slice(1), fb.slice(1));
+    chosen.set(pts, { aIdx: ia, bIdx: ib });
+    return { pts, start: polylineLength(up) };
+  };
+
+  for (const landOpts of CANAL_LAND_LADDER) {
+    const margin = landOpts.margin * k;
+    const H = new Float64Array(n * n).fill(NaN);
+    const isStart = new Uint8Array(n * n), isGoal = new Uint8Array(n * n);
+    const land: number[] = [];
+    for (let c = 0; c < n * n; c++) {
+      const p = cellCentre(n, c);
+      if (p.x < margin || p.y < margin || p.x > size - margin || p.y > size - margin || blocked[c]) continue;
+      if (dist(p, conf) > LINK_LAND_R * k) continue;
+      if (ctx.region(p) !== 0 || ctx.riverDist(p) < LINK_RIVER_CLEAR * k) continue;
+      H[c] = heightAt(t, p.x, p.y);
+      land.push(c);
+      const dA = projectToPolyline(aPts, p).dist, dB = projectToPolyline(bPts, p).dist;
+      if (dA <= LINK_END_REACH * k && 2 * dA <= dB) isStart[c] = 1;
+      if (dB <= LINK_END_REACH * k && 2 * dB <= dA) isGoal[c] = 1;
+    }
+    if (!land.some((c) => isStart[c]) || !land.some((c) => isGoal[c])) continue;
+    const base = { n, H, land, isStart, isGoal };
+    // levels: the heights both end strips share (their overlap's 1/m .. (m-1)/m quantiles), nearest the middle first
+    const hs = (f: Uint8Array): number[] => land.filter((c) => f[c]).map((c) => H[c]).sort((x, y) => x - y);
+    const hS = hs(isStart), hG = hs(isGoal);
+    const lo = Math.max(hS[0], hG[0]), hi = Math.min(hS[hS.length - 1], hG[hG.length - 1]);
+    if (lo > hi) continue;
+    const levels: number[] = [];
+    for (let q = 1; q < LINK_LEVELS; q++) levels.push(lo + ((hi - lo) * q) / LINK_LEVELS);
+    const { route } = searchPounds(t, ctx, { ...base, levels, median: (lo + hi) / 2 }, budget, LINK_BAND_LADDER, LINK_MIN_LENGTH * k, finish, LINK_TOL_MARGIN);
+    if (route) return { ...route, ...chosen.get(route.pts)! };
+  }
+  return null;
+}
+
+export interface CanalRoute { pts: Vec2[]; pound: { start: number; length: number; band: number } }
 /** A course the canal keeps clear of: its points and half width. */
 export interface CanalAvoid { pts: Vec2[]; halfWidth: number }
 /** Lock flights that failed in one canal search: how many, and their starts (cell and heading) so none is retried. */
@@ -180,63 +289,104 @@ function blockedCells(ctx: RiverContext, avoid: CanalAvoid[]): Uint8Array {
   return out;
 }
 
-function routeCanalOn(t: Terrain, ctx: RiverContext, junction: Vec2, blocked: Uint8Array, budget: FlightBudget, landOpts: { margin: number; v: [number, number] }, mults: number[], last: boolean): CanalRoute | null {
-  const { size, k } = ctx;
-  const R = CANAL_MIN_RADIUS * k;
-  const step = k < 1 ? Math.max(CANAL_MIN_STEP, 100 * k) : 100;
-  const endHeading = (p: Vec2[]): number => {
-    const e = p[p.length - 1];
-    let i = p.length - 2;
-    while (i > 0 && dist(p[i], e) < 3) i--;
-    return datan2(e.y - p[i].y, e.x - p[i].x);
-  };
-  // the junction's bank: the city side of the main course there, read clear of the meander belt
-  const sJ = ctx.course.project(junction).s;
-  const bank = canalBank(ctx, sJ);
-  const sGoal = sJ - CANAL_GOAL_BACK * size;
+/** A pound's land on the GRID lattice: heights (NaN off the land), the land's cells, its start and goal strips and the levels tried. */
+interface PoundLand { n: number; H: Float64Array; land: number[]; isStart: Uint8Array; isGoal: Uint8Array; levels: number[]; median: number }
+/** A canal made from a pound: its points, and the chainage along them where the pound begins. */
+interface Finished { pts: Vec2[]; start: number }
 
-  // Height grid over the pound's land: map cells on the bank, CANAL_V_BAND from the river, between the start and
-  // goal chainages. A level is feasible within a band when the cells of that band join a start to a goal cell.
-  const n = Math.max(1, Math.ceil(size / GRID));
-  const at = (c: number): Vec2 => ({ x: (c % n) * GRID + GRID / 2, y: Math.floor(c / n) * GRID + GRID / 2 });
-  const H = new Float64Array(n * n).fill(NaN);
-  const isStart = new Uint8Array(n * n), isGoal = new Uint8Array(n * n);
-  const land: number[] = [];
-  const sOf = new Float64Array(n * n), vOf = new Float64Array(n * n);
-  const margin = landOpts.margin * k; // stage 1 kept the pound 800 m (x k) inside the map
-  for (let c = 0; c < n * n; c++) {
-    const p = at(c);
-    if (p.x < margin || p.y < margin || p.x > size - margin || p.y > size - margin || blocked[c]) continue;
-    const v = ctx.riverDist(p) / size;
-    if (v < landOpts.v[0] || v > landOpts.v[1] || ctx.region(p) !== bank) continue;
-    const s = ctx.course.project(p).s;
-    if (s > sGoal + GRID) continue;
-    H[c] = heightAt(t, p.x, p.y);
-    sOf[c] = s; vOf[c] = v;
-    land.push(c);
-  }
-  if (!land.length) return null;
-  // the start strip is the upstream end of the land (its least chainage); the goal strip is the land just above sGoal
-  let sMin = Infinity;
-  for (const c of land) if (sOf[c] < sMin) sMin = sOf[c];
-  // start: any land at least CANAL_MIN_SPAN (x k) above the goal; on a short course, the upstream end of the land
-  const sStartMax = Math.max(sGoal - CANAL_MIN_SPAN * k, sMin + CANAL_START_STRIP * k);
-  for (const c of land) {
-    if (sOf[c] <= sStartMax) isStart[c] = 1;
-    if (sOf[c] >= sGoal - CANAL_GOAL_SPAN * k && dist(at(c), junction) <= CANAL_GOAL_REACH * k) isGoal[c] = 1;
-  }
-  const sorted = land.map((c) => H[c]).sort((a, b) => a - b);
+const cellCentre = (n: number, c: number): Vec2 => ({ x: (c % n) * GRID + GRID / 2, y: Math.floor(c / n) * GRID + GRID / 2 });
+const cellIndex = (n: number, q: Vec2): number => {
+  const i = Math.floor(q.x / GRID), j = Math.floor(q.y / GRID);
+  return i < 0 || j < 0 || i >= n || j >= n ? -1 : j * n + i;
+};
+const routeStep = (k: number): number => (k < 1 ? Math.max(CANAL_MIN_STEP, 100 * k) : 100);
+const endHeading = (p: Vec2[]): number => {
+  const e = p[p.length - 1];
+  let i = p.length - 2;
+  while (i > 0 && dist(p[i], e) < 3) i--;
+  return datan2(e.y - p[i].y, e.x - p[i].x);
+};
+
+/** Levels tried: about the land's median (stage 1), then the goal strip's own heights. */
+function landLevels(L: Omit<PoundLand, 'levels' | 'median'>): { levels: number[]; median: number } {
+  const sorted = L.land.map((c) => L.H[c]).sort((a, b) => a - b);
   const median = sorted[sorted.length >> 1];
-  // levels tried: about the land's median (stage 1), then the goal strip's own heights (a pound that ends on lower
-  // land, e.g. where the valley widens into a plain near the junction)
-  const goalH = land.filter((c) => isGoal[c]).map((c) => H[c]).sort((x, y) => x - y);
+  const goalH = L.land.filter((c) => L.isGoal[c]).map((c) => L.H[c]).sort((x, y) => x - y);
   const levels = CANAL_LEVEL_OFFSETS.map((dl) => median + dl);
   for (let q = 1; q < CANAL_GOAL_LEVELS; q++) if (goalH.length) levels.push(goalH[Math.floor((q * goalH.length) / CANAL_GOAL_LEVELS)]);
-  const inLand = (c: number): boolean => H[c] === H[c];
-  const cellOf = (q: Vec2): number => {
-    const i = Math.floor(q.x / GRID), j = Math.floor(q.y / GRID);
-    return i < 0 || j < 0 || i >= n || j >= n ? -1 : j * n + i;
+  return { levels, median };
+}
+
+/**
+ * A curved lock flight from a pound end down to `junction`: on region `bank`, inside the map, clear of the river
+ * until within CANAL_ARRIVAL of the junction, out of the blocked cells; climbing costs CANAL_CLIMB_COST. Cells no
+ * flight could cross are flood-filled from the junction first, so a pound end outside them is not searched.
+ * `nearRiver(p)` says whether p is too close to a river for a flight.
+ */
+function makeFlight(t: Terrain, ctx: RiverContext, blocked: Uint8Array, junction: Vec2, bank: number, nearRiver: (p: Vec2) => boolean): (top: Vec2, heading: number) => Vec2[] | null {
+  const { size, k } = ctx;
+  const n = Math.max(1, Math.ceil(size / GRID));
+  const reach = new Uint8Array(n * n);
+  const jc = Math.min(n - 1, Math.floor(junction.y / GRID)) * n + Math.min(n - 1, Math.floor(junction.x / GRID));
+  const passable = (c: number): boolean => {
+    if (blocked[c]) return false;
+    const p = cellCentre(n, c);
+    if (p.x < 100 || p.y < 100 || p.x > size - 100 || p.y > size - 100) return false;
+    return ctx.region(p) === bank || dist(p, junction) <= CANAL_ARRIVAL;
   };
+  const queue = [jc];
+  reach[jc] = 1;
+  for (let h = 0; h < queue.length; h++) {
+    const c = queue[h], x = c % n, y = (c - x) / n;
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const nx = x + dx, ny = y + dy;
+      if (nx < 0 || ny < 0 || nx >= n || ny >= n) continue;
+      const d = ny * n + nx;
+      if (!reach[d] && passable(d)) { reach[d] = 1; queue.push(d); }
+    }
+  }
+  const reachable = (q: Vec2): boolean => reach[Math.min(n - 1, Math.floor(q.y / GRID)) * n + Math.min(n - 1, Math.floor(q.x / GRID))] === 1;
+  return (top, heading) => !reachable(top) ? null : routeCurved(top, junction, {
+    minRadius: CANAL_MIN_RADIUS * k, step: routeStep(k), startHeading: heading, maxExpand: Math.round(FLIGHT_MAX_EXPAND * Math.max(0.1, k * k)),
+    cost(a, b) {
+      const l = dist(a, b);
+      const m = Math.max(1, Math.ceil(l / CANAL_SAMPLE));
+      let climb = 0;
+      let prev = heightAt(t, a.x, a.y);
+      for (let i = 0; i <= m; i++) {
+        const p = { x: a.x + ((b.x - a.x) * i) / m, y: a.y + ((b.y - a.y) * i) / m };
+        if (p.x < 100 || p.y < 100 || p.x > size - 100 || p.y > size - 100) return Infinity;
+        const arriving = dist(p, junction) <= CANAL_ARRIVAL;
+        if (!arriving) {
+          if (nearRiver(p)) return Infinity;
+          if (ctx.region(p) !== bank) return Infinity;
+        }
+        if (blocked[Math.floor(p.y / GRID) * n + Math.floor(p.x / GRID)]) return Infinity;
+        const h = heightAt(t, p.x, p.y);
+        if (h > prev) climb += h - prev;
+        prev = h;
+      }
+      return l + CANAL_CLIMB_COST * climb;
+    },
+  });
+}
+
+/**
+ * Search the bands from the tolerance up: on each, the levels whose cells join a start to a goal cell (largest
+ * connected area first), a curved pound at each, then `finish` (the lock flights). The canal stays within the
+ * narrowest band that gives a clean route (every pass clear of the rest, at least `minLen` long); among a band's
+ * clean routes the median by length is taken. `finish` returns null when a flight fails; it does its own
+ * FlightBudget accounting, and the search stops once `budget.fails` reaches the total. `routeMargin` is taken off
+ * the band the pound is routed in (not the band reported).
+ */
+function searchPounds(t: Terrain, ctx: RiverContext, L: PoundLand, budget: FlightBudget, mults: number[], minLen: number, finish: (pound: Vec2[]) => Finished | null, routeMargin = 0): { route: CanalRoute | null; firstPound: Vec2[] | null } {
+  const { k } = ctx;
+  const { n, H, land, isStart, isGoal, levels, median } = L;
+  const R = CANAL_MIN_RADIUS * k;
+  const step = routeStep(k);
+  const at = (c: number): Vec2 => cellCentre(n, c);
+  const inLand = (c: number): boolean => H[c] === H[c];
+  const cellOf = (q: Vec2): number => cellIndex(n, q);
 
   /** Start and goal cells joined within |h - level| <= band (nearest the level first), or null. */
   const joined = (level: number, band: number): { start: Vec2; goal: Vec2; size: number; heuristic: (p: Vec2) => number } | null => {
@@ -313,60 +463,6 @@ function routeCanalOn(t: Terrain, ctx: RiverContext, junction: Vec2, blocked: Ui
     });
   };
 
-  const maxHalf = Math.max(...ctx.riverWidth) / 2;
-  /** The lock flight: on the bank, inside the map, clear of the river until its final approach; climbing costs. */
-  // Cells a flight could cross (on the bank, inside the map, clear of the corridors), flood-filled from the
-  // junction: a pound ending outside them cannot be reached and its (costly) flight search is skipped.
-  const reach = new Uint8Array(n * n);
-  {
-    const jc = Math.min(n - 1, Math.floor(junction.y / GRID)) * n + Math.min(n - 1, Math.floor(junction.x / GRID));
-    const passable = (c: number): boolean => {
-      if (blocked[c]) return false;
-      const p = at(c);
-      if (p.x < 100 || p.y < 100 || p.x > size - 100 || p.y > size - 100) return false;
-      return ctx.region(p) === bank || dist(p, junction) <= CANAL_ARRIVAL;
-    };
-    const queue = [jc];
-    reach[jc] = 1;
-    for (let h = 0; h < queue.length; h++) {
-      const c = queue[h], x = c % n, y = (c - x) / n;
-      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-        const nx = x + dx, ny = y + dy;
-        if (nx < 0 || ny < 0 || nx >= n || ny >= n) continue;
-        const d = ny * n + nx;
-        if (!reach[d] && passable(d)) { reach[d] = 1; queue.push(d); }
-      }
-    }
-  }
-  const reachable = (q: Vec2): boolean => reach[Math.min(n - 1, Math.floor(q.y / GRID)) * n + Math.min(n - 1, Math.floor(q.x / GRID))] === 1;
-  const flightFrom = (top: Vec2, heading: number): Vec2[] | null => !reachable(top) ? null : routeCurved(top, junction, {
-    minRadius: R, step, startHeading: heading, maxExpand: Math.round(FLIGHT_MAX_EXPAND * Math.max(0.1, k * k)),
-    cost(a, b) {
-      const l = dist(a, b);
-      const m = Math.max(1, Math.ceil(l / CANAL_SAMPLE));
-      let climb = 0;
-      let prev = heightAt(t, a.x, a.y);
-      for (let i = 0; i <= m; i++) {
-        const p = { x: a.x + ((b.x - a.x) * i) / m, y: a.y + ((b.y - a.y) * i) / m };
-        if (p.x < 100 || p.y < 100 || p.x > size - 100 || p.y > size - 100) return Infinity;
-        const arriving = dist(p, junction) <= CANAL_ARRIVAL;
-        if (!arriving) {
-          // the exact half width (a projection on the whole river) only where the widest one could matter
-          const dr = ctx.riverDist(p);
-          if (dr < maxHalf + CANAL_BANK_CLEARANCE && dr < riverHalfAt(ctx, p) + CANAL_BANK_CLEARANCE) return Infinity;
-          if (ctx.region(p) !== bank) return Infinity;
-        }
-        if (blocked[Math.floor(p.y / GRID) * n + Math.floor(p.x / GRID)]) return Infinity;
-        const h = heightAt(t, p.x, p.y);
-        if (h > prev) climb += h - prev;
-        prev = h;
-      }
-      return l + CANAL_CLIMB_COST * climb;
-    },
-  });
-
-  // Bands from the tolerance up (rough country, small maps): the canal stays within the narrowest that routes
-  // to the river with its two ends and every pass clear of the rest of it.
   let firstPound: Vec2[] | null = null;
   let flightFails = 0;
   bands: for (const mult of mults) {
@@ -377,12 +473,10 @@ function routeCanalOn(t: Terrain, ctx: RiverContext, junction: Vec2, blocked: Ui
       if (j) found.push({ ...j, dl: lv - median });
     }
     found.sort((p, q) => q.size - p.size || Math.abs(p.dl) - Math.abs(q.dl) || p.dl - q.dl);
-    // Clean routes (every pass clear of the rest) from the levels tried; the median by length is taken, so
-    // the canal is neither the leanest nor the most sprawling the band allows.
-    const clean: { canal: Vec2[]; len: number; poundLen: number; idx: number }[] = [];
+    const clean: { canal: Vec2[]; len: number; poundLen: number; start: number; idx: number }[] = [];
     let poundFails = 0;
     for (const f of found.slice(0, CANAL_LEVELS_TRIED)) {
-      const pound = poundFrom(f.start, f.goal, band, f.heuristic);
+      const pound = poundFrom(f.start, f.goal, band - routeMargin, f.heuristic);
       if (!pound) {
         // a level the cells join but no curved route holds is costly to find out: a few per band, then wider
         // (with a clean route already in hand, the levels left are not tried: it is picked from those found)
@@ -391,31 +485,92 @@ function routeCanalOn(t: Terrain, ctx: RiverContext, junction: Vec2, blocked: Ui
       }
       firstPound = firstPound ?? pound;
       if (budget.fails >= (k < 1 ? CANAL_FLIGHT_FAIL_TOTAL_SMALL : CANAL_FLIGHT_FAIL_TOTAL)) break bands;
-      const top = pound[pound.length - 1], heading = endHeading(pound);
-      const key = `${Math.floor(top.x / GRID)},${Math.floor(top.y / GRID)},${Math.round(heading * 8)}`;
-      const flight = budget.dead.has(key) ? null : flightFrom(top, heading);
-      if (!flight) {
-        if (!budget.dead.has(key)) { budget.dead.add(key); budget.fails++; }
+      const done = finish(pound);
+      if (!done) {
         // a junction no flight reaches fails every try (each a full router search): give up early for the fallback
         if (++flightFails >= CANAL_FLIGHT_FAIL_LIMIT && !clean.length) break bands;
         continue;
       }
-      const canal = pound.concat(flight.slice(1));
-      if (selfClear(canal, CANAL_SELF_GAP)) clean.push({ canal, len: polylineLength(canal), poundLen: polylineLength(pound), idx: clean.length });
+      const len = polylineLength(done.pts);
+      if (len >= minLen && selfClear(done.pts, CANAL_SELF_GAP)) clean.push({ canal: done.pts, len, poundLen: polylineLength(pound), start: done.start, idx: clean.length });
     }
     clean.sort((a, b) => a.len - b.len || a.idx - b.idx);
     if (clean.length) {
       const pick = clean[clean.length >> 1];
-      return { pts: pick.canal, pound: { length: pick.poundLen, band } };
+      return { route: { pts: pick.canal, pound: { start: pick.start, length: pick.poundLen, band } }, firstPound };
     }
   }
+  return { route: null, firstPound };
+}
+
+/** One lock flight through the budget: a start (cell and heading) that failed before is not retried. */
+function budgeted(budget: FlightBudget, tag: string, fly: (top: Vec2, heading: number) => Vec2[] | null, top: Vec2, heading: number): Vec2[] | null {
+  const key = `${tag}${Math.floor(top.x / GRID)},${Math.floor(top.y / GRID)},${Math.round(heading * 8)}`;
+  if (budget.dead.has(key)) return null;
+  const flight = fly(top, heading);
+  if (!flight) { budget.dead.add(key); budget.fails++; }
+  return flight;
+}
+
+function routeCanalOn(t: Terrain, ctx: RiverContext, junction: Vec2, blocked: Uint8Array, budget: FlightBudget, landOpts: { margin: number; v: [number, number] }, mults: number[], last: boolean): CanalRoute | null {
+  const { size, k } = ctx;
+  const step = routeStep(k);
+  // the junction's bank: the city side of the main course there, read clear of the meander belt
+  const sJ = ctx.course.project(junction).s;
+  const bank = canalBank(ctx, sJ);
+  const sGoal = sJ - CANAL_GOAL_BACK * size;
+
+  // Height grid over the pound's land: map cells on the bank, CANAL_V_BAND from the river, between the start and
+  // goal chainages. A level is feasible within a band when the cells of that band join a start to a goal cell.
+  const n = Math.max(1, Math.ceil(size / GRID));
+  const H = new Float64Array(n * n).fill(NaN);
+  const isStart = new Uint8Array(n * n), isGoal = new Uint8Array(n * n);
+  const land: number[] = [];
+  const sOf = new Float64Array(n * n);
+  const margin = landOpts.margin * k; // stage 1 kept the pound 800 m (x k) inside the map
+  for (let c = 0; c < n * n; c++) {
+    const p = cellCentre(n, c);
+    if (p.x < margin || p.y < margin || p.x > size - margin || p.y > size - margin || blocked[c]) continue;
+    const v = ctx.riverDist(p) / size;
+    if (v < landOpts.v[0] || v > landOpts.v[1] || ctx.region(p) !== bank) continue;
+    const s = ctx.course.project(p).s;
+    if (s > sGoal + GRID) continue;
+    H[c] = heightAt(t, p.x, p.y);
+    sOf[c] = s;
+    land.push(c);
+  }
+  if (!land.length) return null;
+  // the start strip is the upstream end of the land (its least chainage); the goal strip is the land just above sGoal
+  let sMin = Infinity;
+  for (const c of land) if (sOf[c] < sMin) sMin = sOf[c];
+  // start: any land at least CANAL_MIN_SPAN (x k) above the goal; on a short course, the upstream end of the land
+  const sStartMax = Math.max(sGoal - CANAL_MIN_SPAN * k, sMin + CANAL_START_STRIP * k);
+  for (const c of land) {
+    if (sOf[c] <= sStartMax) isStart[c] = 1;
+    if (sOf[c] >= sGoal - CANAL_GOAL_SPAN * k && dist(cellCentre(n, c), junction) <= CANAL_GOAL_REACH * k) isGoal[c] = 1;
+  }
+  const base = { n, H, land, isStart, isGoal };
+  const L: PoundLand = { ...base, ...landLevels(base) };
+
+  const maxHalf = Math.max(...ctx.riverWidth) / 2;
+  // the exact half width (a projection on the whole river) only where the widest one could matter
+  const nearRiver = (p: Vec2): boolean => {
+    const dr = ctx.riverDist(p);
+    return dr < maxHalf + CANAL_BANK_CLEARANCE && dr < riverHalfAt(ctx, p) + CANAL_BANK_CLEARANCE;
+  };
+  const fly = makeFlight(t, ctx, blocked, junction, bank, nearRiver);
+  const { route, firstPound } = searchPounds(t, ctx, L, budget, mults, 0, (pound) => {
+    const flight = budgeted(budget, '', fly, pound[pound.length - 1], endHeading(pound));
+    return flight ? { pts: pound.concat(flight.slice(1)), start: 0 } : null;
+  });
+  if (route) return route;
   // a small map with no clean route has no canal (the straight flight would cross what the router kept clear of)
   if (!firstPound || !last || k < 1) return null;
   // nothing clean: the first pound with a straight flight (it can break the radius, but never the network)
   const top = firstPound[firstPound.length - 1];
   const legs = Math.max(2, Math.ceil(dist(top, junction) / step));
   const pts = firstPound.concat(Array.from({ length: legs }, (_, i) => ({ x: top.x + ((junction.x - top.x) * (i + 1)) / legs, y: top.y + ((junction.y - top.y) * (i + 1)) / legs })));
-  return { pts, pound: { length: polylineLength(firstPound), band: Infinity } };
+  return { pts, pound: { start: 0, length: polylineLength(firstPound), band: Infinity } };
 }
 
 /**

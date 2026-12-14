@@ -11,7 +11,8 @@ import { meanderLine } from './meander';
 import { gridHalf } from './courses';
 import { buffer, lerp } from './water/shared';
 import type { RiverContext } from './water/shared';
-import { canalJunction, placeDocks, routeCanal } from './water/canal';
+import { canalJunction, placeDocks, routeCanal, routeLinkCanal } from './water/canal';
+import type { CanalRoute } from './water/canal';
 import { buildTributaries } from './water/tributaries';
 export { CANAL_MIN_RADIUS, CANAL_CONTOUR_TOL } from './water/canal';
 export { CONFLUENCE_MAX_ANGLE, TRIB_SINUOSITY } from './water/tributaries';
@@ -79,11 +80,13 @@ export interface Water {
   /** Distance in metres from p to the river centreline. */
   riverDist(p: Vec2): number;
   /**
-   * The canal's main pound: its length from the canal's upper end (m) and the band it holds, in metres either side
-   * of its level. The band is CANAL_CONTOUR_TOL (less a margin) wherever the terrain allows (full size) and wider
-   * on small, rugged maps.
+   * The canal's main pound: where it begins (chainage along the canal: 0 at a Glasgow-like canal's upper end, after
+   * the climbing flight on a link), its length (m) and the band it holds, in metres either side of its level. The
+   * band is CANAL_CONTOUR_TOL (less a margin) wherever the terrain allows (full size) and wider on small, rugged maps.
    */
-  canalPound?: { length: number; band: number };
+  canalPound?: { start: number; length: number; band: number };
+  /** Pittsburgh-like link canal only: it runs from 'river' vertex aIdx to 'river-b' vertex bIdx. */
+  canalLink?: { aIdx: number; bIdx: number };
 }
 
 
@@ -261,10 +264,22 @@ export function generateWater(seed: number, t: Terrain): Water {
   };
   // the city-bank tributary crosses the canal's bank to reach the river: the canal keeps clear of its course
   const canalAvoid = courses.courses.filter((c) => c.id === 'tributary-city').map((c) => ({ pts: c.pts, halfWidth: c.halfWidth }));
-  const jIdx = canalJunction(ctx, makeRng(deriveSeed(seed, 'water.canal')), canalAvoid);
-  const junction = riverPts[jIdx];
-  // the canal is required at full size; on a small map with no feasible pound it is dropped (Water.canalPound absent)
-  const canalRoute = routeCanal(t, ctx, junction, canalAvoid);
+  // Pittsburgh-like: a link canal across the wedge from river A to river B, clear of every tributary; where none
+  // holds a contour, the contour canal off the joined river as for a Glasgow-like city
+  let canalRoute: CanalRoute | null = null;
+  let canalLink: Water['canalLink'];
+  let jIdx = -1;
+  if (courses.kind === 'pittsburgh' && riverB && joinOnMain) {
+    const linkAvoid = courses.courses.filter((c) => c.id.startsWith('tributary')).map((c) => ({ pts: c.pts, halfWidth: c.halfWidth }));
+    const link = routeLinkCanal(t, ctx, { a: riverPts, b: riverB.centreline, splitS: joinOnMain.s, anchor: courses.anchor }, linkAvoid);
+    if (link) { canalRoute = link; canalLink = { aIdx: link.aIdx, bIdx: link.bIdx }; }
+    else console.warn(`canal: no link across the wedge (seed ${seed}, size ${size}); contour canal kept`);
+  }
+  if (!canalRoute) {
+    jIdx = canalJunction(ctx, makeRng(deriveSeed(seed, 'water.canal')), canalAvoid);
+    // the canal is required at full size; on a small map with no feasible pound it is dropped (Water.canalPound absent)
+    canalRoute = routeCanal(t, ctx, riverPts[jIdx], canalAvoid);
+  }
   if (!canalRoute && k >= 1) throw new Error('canal: no feasible pound at full size');
   const canalPound = canalRoute?.pound;
   // vertices at most CANAL_VERTEX_GAP apart, so locks (placed on vertices) never leave more than LOCK_MAX_SPAN between them
@@ -289,30 +304,35 @@ export function generateWater(seed: number, t: Terrain): Water {
   const rTotal = polylineLength(riverPts);
   const rcum: number[] = [0];
   for (let i = 1; i < riverPts.length; i++) rcum.push(rcum[i - 1] + dist(riverPts[i - 1], riverPts[i]));
-  const sJ = rcum[jIdx];
-  const rLand = landingMarks(rTotal, RIVER_LANDING_STEP, [sJ]);
+  const sJ = jIdx >= 0 ? rcum[jIdx] : -1;
+  const rLand = landingMarks(rTotal, RIVER_LANDING_STEP, jIdx >= 0 ? [sJ] : []);
   rLand.forEach((m) => { m.pt = pointAtChainage(riverPts, m.s).pt; });
   const rMarks = sortMarks([
     { s: 0, pt: riverPts[0], kind: 'end' as const },
     ...rLand,
-    { s: sJ, pt: riverPts[jIdx], kind: 'junction' as const },
+    ...(jIdx >= 0 ? [{ s: sJ, pt: riverPts[jIdx], kind: 'junction' as const }] : []),
     ...(joinOnMain ? [{ s: joinOnMain.s, pt: joinOnMain.pt, kind: 'junction' as const }] : []),
     { s: rTotal, pt: riverPts[riverPts.length - 1], kind: 'end' as const },
   ]);
   addChain(nodes, edges, riverPts, rMarks, 'river');
   const junctionAt = (p: Vec2): number => nodes.findIndex((n) => n.kind === 'junction' && n.x === p.x && n.y === p.y);
-  const junctionId = junctionAt(riverPts[jIdx]);
+  let junctionId = jIdx >= 0 ? junctionAt(riverPts[jIdx]) : -1;
   if (riverB && joinOnMain) {
     // river-b chain (upstream -> its join), ending on the main river's junction node
     const bp = riverB.centreline;
     const bTotal = polylineLength(bp);
-    const bLand = landingMarks(bTotal, RIVER_LANDING_STEP, []);
+    // a link canal ends on river-b at its bIdx vertex
+    let sLB = -1;
+    if (canalLink) { sLB = 0; for (let i = 1; i <= canalLink.bIdx; i++) sLB += dist(bp[i - 1], bp[i]); }
+    const bLand = landingMarks(bTotal, RIVER_LANDING_STEP, sLB >= 0 ? [sLB] : []);
     bLand.forEach((m) => { m.pt = pointAtChainage(bp, m.s).pt; });
     addChain(nodes, edges, bp, sortMarks([
       { s: 0, pt: bp[0], kind: 'end' as const },
       ...bLand,
+      ...(canalLink ? [{ s: sLB, pt: bp[canalLink.bIdx], kind: 'junction' as const }] : []),
       { s: bTotal, pt: joinOnMain.pt, id: junctionAt(joinOnMain.pt) },
     ]), 'river');
+    if (canalLink) junctionId = junctionAt(bp[canalLink.bIdx]);
   }
 
   if (canalBody) {
@@ -367,5 +387,5 @@ export function generateWater(seed: number, t: Terrain): Water {
 
   const raster = rasterise(bodies.map((b) => b.polygon), size);
   const open = canalBody ? rasterise(bodies.filter((b) => b.kind !== 'canal').map((b) => b.polygon), size) : raster;
-  return { bodies, graph: { nodes, edges }, isWater: raster.isWater, isOpenWater: open.isWater, side: sides.side, region, frame, riverDist: sides.dist, canalPound };
+  return { bodies, graph: { nodes, edges }, isWater: raster.isWater, isOpenWater: open.isWater, side: sides.side, region, frame, riverDist: sides.dist, canalPound, canalLink };
 }

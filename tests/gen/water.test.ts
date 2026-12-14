@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { generateTerrain, heightAt } from '../../src/gen/terrain';
 import { generateWater, CONFLUENCE_MAX_ANGLE, CANAL_MIN_RADIUS, CANAL_CONTOUR_TOL } from '../../src/gen/water';
 import { minRadius, resample } from '../../src/gen/router';
+import { selfClear } from '../../src/gen/water/shared';
 import { sinuosity } from '../../src/gen/meander';
 import { floorLevelAt, makeRiverFrame } from '../../src/gen/riverframe';
 import { gridHalf } from '../../src/gen/courses';
@@ -415,6 +416,8 @@ describe('tributaries, canal and docks in river terms (full size, seeds 1-24)', 
         expect(tribs.length, tag).toBeLessThanOrEqual(1);
       }
       // the canal exists, leaves the river 1.5-3 km (x k) below the centre, and its upper end is on the city bank's region
+      // (a Pittsburgh-like link canal is checked in 'Pittsburgh-like link canal (full size)')
+      if (!w.canalLink) {
       const canal = w.bodies.find((b) => b.kind === 'canal')!;
       expect(canal, tag).toBeDefined();
       const junction = canal.centreline[canal.centreline.length - 1];
@@ -435,6 +438,7 @@ describe('tributaries, canal and docks in river terms (full size, seeds 1-24)', 
       // the pound follows a contour: CANAL_CONTOUR_TOL where the land allows, else the narrowest band that routes
       // (recorded in canalPound.band; never the unbounded fallback at full size)
       expect(w.canalPound!.band, tag).toBeLessThan(1e9);
+      }
       // docks downstream of the centre: 5-32% of the river's length below its chainage
       const docks = w.bodies.filter((b) => b.kind === 'dock');
       expect(docks.length, tag).toBeGreaterThanOrEqual(2);
@@ -454,6 +458,56 @@ describe('canal pound band (full size, seeds 1-24)', () => {
     for (let seed = 1; seed <= 24; seed++) bands.push(cityWater(seed, SIZE).w.canalPound!.band);
     const ok = bands.filter((b) => b <= CANAL_CONTOUR_TOL).length;
     expect(ok, `bands: ${bands.join(', ')}`).toBeGreaterThanOrEqual(16);
+  }, 600000);
+});
+
+const PITTSBURGH = [8, 12, 14, 19, 21, 23, 25, 28, 31, 38, 44, 45];
+
+describe('Pittsburgh-like link canal (full size)', () => {
+  it('links the two upstream rivers on at least 10 of 12', () => {
+    const missing = PITTSBURGH.filter((seed) => !cityWater(seed, SIZE).w.canalLink);
+    expect(PITTSBURGH.length - missing.length, `no link: ${missing.join(', ')}`).toBeGreaterThanOrEqual(10);
+  }, 900000);
+  for (const seed of PITTSBURGH) {
+    it(`seed ${seed}: link geometry`, () => {
+      const { t, w } = cityWater(seed, SIZE);
+      if (!w.canalLink) return; // counted by the test above
+      const river = w.bodies.find((b) => b.id === 'river')!, riverB = w.bodies.find((b) => b.id === 'river-b')!;
+      const canal = w.bodies.find((b) => b.kind === 'canal')!;
+      const cl = canal.centreline;
+      const first = projectToPolyline(river.centreline, cl[0]);
+      expect(first.dist, 'end on river A').toBeLessThanOrEqual(50);
+      const splitS = projectToPolyline(river.centreline, riverB.centreline[riverB.centreline.length - 1]).s;
+      expect(first.s, 'end above the confluence').toBeLessThanOrEqual(splitS - 1000);
+      expect(projectToPolyline(riverB.centreline, cl[cl.length - 1]).dist, 'end on river B').toBeLessThanOrEqual(50);
+      const L = polylineLength(cl);
+      expect(L).toBeGreaterThanOrEqual(1500);
+      const clear = gridHalf(SIZE).r + 400;
+      for (const p of cl) {
+        expect(dist(p, t.courses.anchor), 'clear of the grid').toBeGreaterThanOrEqual(clear);
+        if (dist(p, cl[0]) <= 300 || dist(p, cl[cl.length - 1]) <= 300) continue;
+        expect(w.region(p), `(${p.x},${p.y}) in the wedge`).toBe(0);
+        expect(pointInPolygon(p, river.polygon) || pointInPolygon(p, riverB.polygon), `(${p.x},${p.y}) dry`).toBe(false);
+      }
+      expect(minRadius(cl)).toBeGreaterThanOrEqual(0.95 * CANAL_MIN_RADIUS);
+      expect(selfClear(cl, 70)).toBe(true);
+      const pound = w.canalPound!;
+      expect(pound.band).toBeLessThanOrEqual(CANAL_CONTOUR_TOL * 3);
+      const p0 = pointAtChainage(cl, pound.start).pt;
+      const lvl = heightAt(t, p0.x, p0.y);
+      let arc = 0, checked = 0;
+      for (let i = 1; i < cl.length; i++) {
+        arc += dist(cl[i - 1], cl[i]);
+        if (arc < pound.start || arc > pound.start + pound.length + 1e-6) continue;
+        checked++;
+        expect(Math.abs(heightAt(t, cl[i].x, cl[i].y) - lvl), `pound point ${i}`).toBeLessThanOrEqual(pound.band + 0.05);
+      }
+      expect(checked).toBeGreaterThan(10);
+      for (const tr of w.bodies.filter((b) => b.kind === 'tributary')) expect(lineTouches(cl, tr.polygon), tr.id).toBe(false);
+    }, 120000);
+  }
+  it('small Pittsburgh-like maps do not throw', () => {
+    for (const size of [4000, 6000]) for (const seed of [8, 12, 14, 19, 21, 23]) generateWater(seed, generateTerrain(seed, size));
   }, 600000);
 });
 
@@ -498,12 +552,14 @@ describe('canal curves along the hillside', () => {
       const pound = w.canalPound!;
       if (k === 1) expect(pound.band).toBeLessThanOrEqual(CANAL_CONTOUR_TOL);
       else expect(pound.band).toBeLessThan(40);
-      const lvl = heightAt(t, canal[0].x, canal[0].y);
+      const p0 = pointAtChainage(canal, pound.start).pt;
+      const lvl = heightAt(t, p0.x, p0.y);
       let arc = 0;
       let checked = 0;
       for (let i = 1; i < canal.length; i++) {
         arc += dist(canal[i - 1], canal[i]);
-        if (arc > pound.length + 1e-6) break; // the lock flight starts here
+        if (arc < pound.start) continue;
+        if (arc > pound.start + pound.length + 1e-6) break; // the lock flight starts here
         checked++;
         expect(Math.abs(heightAt(t, canal[i].x, canal[i].y) - lvl), `pound point ${i}`).toBeLessThanOrEqual(pound.band + 0.05);
       }
