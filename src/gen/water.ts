@@ -69,6 +69,8 @@ export interface Water {
   bodies: WaterBody[];
   graph: { nodes: WaterNode[]; edges: WaterEdge[] };
   isWater(x: number, y: number): boolean;
+  /** Water in any raster cell the segment a-b passes through (exact: a thin sliver cannot fall between samples). */
+  segmentWet(a: Vec2, b: Vec2): boolean;
   /** Water other than the canal (rivers, tributaries, docks): the city grid stays out of it and bridges the canal. */
   isOpenWater(x: number, y: number): boolean;
   /** 1 on the city's region (region 0, where the centre is placed), -1 on every other: stage-1 readers keep working. */
@@ -100,7 +102,7 @@ function riverWidth(u: number): number {
 }
 
 
-function rasterise(polys: Vec2[][], size: number): { isWater(x: number, y: number): boolean } {
+function rasterise(polys: Vec2[][], size: number): { isWater(x: number, y: number): boolean; segmentWet(a: Vec2, b: Vec2): boolean } {
   const n = Math.ceil(size / MASK_CELL);
   const mask = new Uint8Array(n * n);
   const xsb: number[] = [];
@@ -131,11 +133,25 @@ function rasterise(polys: Vec2[][], size: number): { isWater(x: number, y: numbe
       }
     }
   }
+  const cellWet = (i: number, j: number): boolean => i >= 0 && j >= 0 && i < n && j < n && mask[j * n + i] === 1;
   return {
     isWater(x, y) {
-      const i = Math.floor(x / MASK_CELL), j = Math.floor(y / MASK_CELL);
-      if (i < 0 || j < 0 || i >= n || j >= n) return false;
-      return mask[j * n + i] === 1;
+      return cellWet(Math.floor(x / MASK_CELL), Math.floor(y / MASK_CELL));
+    },
+    segmentWet(a, b) {
+      // cell walk (Amanatides-Woo): every cell the segment enters, in order
+      let i = Math.floor(a.x / MASK_CELL), j = Math.floor(a.y / MASK_CELL);
+      const iEnd = Math.floor(b.x / MASK_CELL), jEnd = Math.floor(b.y / MASK_CELL);
+      const dx = b.x - a.x, dy = b.y - a.y;
+      const si = dx > 0 ? 1 : -1, sj = dy > 0 ? 1 : -1;
+      let tx = dx !== 0 ? ((si > 0 ? (i + 1) * MASK_CELL : i * MASK_CELL) - a.x) / dx : Infinity;
+      let ty = dy !== 0 ? ((sj > 0 ? (j + 1) * MASK_CELL : j * MASK_CELL) - a.y) / dy : Infinity;
+      const ddx = dx !== 0 ? MASK_CELL / Math.abs(dx) : Infinity, ddy = dy !== 0 ? MASK_CELL / Math.abs(dy) : Infinity;
+      for (let steps = Math.abs(iEnd - i) + Math.abs(jEnd - j); ; steps--) {
+        if (cellWet(i, j)) return true;
+        if (steps <= 0) return false;
+        if (tx < ty) { i += si; tx += ddx; } else { j += sj; ty += ddy; }
+      }
     },
   };
 }
@@ -439,5 +455,5 @@ export function generateWater(seed: number, t: Terrain): Water {
 
   const raster = rasterise(bodies.map((b) => b.polygon), size);
   const open = canalBody ? rasterise(bodies.filter((b) => b.kind !== 'canal').map((b) => b.polygon), size) : raster;
-  return { bodies, graph: { nodes, edges }, isWater: raster.isWater, isOpenWater: open.isWater, side: sides.side, region, frame, frameB, riverDist: sides.dist, canalPound, canalLink };
+  return { bodies, graph: { nodes, edges }, isWater: raster.isWater, segmentWet: raster.segmentWet, isOpenWater: open.isWater, side: sides.side, region, frame, frameB, riverDist: sides.dist, canalPound, canalLink };
 }

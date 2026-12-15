@@ -464,6 +464,39 @@ describe('canal pound band (full size, seeds 1-24)', () => {
 
 const PITTSBURGH = [8, 12, 14, 19, 21, 23, 25, 28, 31, 38, 44, 45];
 
+describe('segmentWet', () => {
+  it('finds water anywhere on a segment, where 3 m sampling can miss a corner (seed 1)', () => {
+    const w = generateWater(1, generateTerrain(1, 15000));
+    const cl = w.bodies.find((b) => b.id === 'river')!.centreline;
+    const dense = (a: Vec2, b: Vec2): boolean => {
+      const n = Math.ceil(dist(a, b) / 0.05);
+      for (let i = 0; i <= n; i++) if (w.isWater(a.x + ((b.x - a.x) * i) / n, a.y + ((b.y - a.y) * i) / n)) return true;
+      return false;
+    };
+    const coarse = (a: Vec2, b: Vec2): boolean => {
+      const n = Math.max(1, Math.ceil(dist(a, b) / 3));
+      for (let i = 0; i <= n; i++) if (w.isWater(a.x + ((b.x - a.x) * i) / n, a.y + ((b.y - a.y) * i) / n)) return true;
+      return false;
+    };
+    let wet = 0, extra = 0, coarseMissed = 0, total = 0;
+    // short segments at every angle, scattered over the bank zone either side of the river
+    for (let i = 10; i < cl.length - 10; i += 7) {
+      for (let k = 0; k < 24; k++) {
+        const ang = (k * 2 * Math.PI) / 24 + i * 0.37, off = ((k * 37 + i * 13) % 200) - 100;
+        const t = { x: cl[i + 1].x - cl[i - 1].x, y: cl[i + 1].y - cl[i - 1].y }, tl = Math.hypot(t.x, t.y);
+        const c = { x: cl[i].x - (t.y / tl) * (off + (off > 0 ? 50 : -50)), y: cl[i].y + (t.x / tl) * (off + (off > 0 ? 50 : -50)) };
+        const a = { x: c.x - 12 * Math.cos(ang), y: c.y - 12 * Math.sin(ang) }, b = { x: c.x + 12 * Math.cos(ang), y: c.y + 12 * Math.sin(ang) };
+        const d = dense(a, b), s = w.segmentWet(a, b);
+        total++;
+        if (d) { wet++; expect(s, `segment ${i}/${k} misses water`).toBe(true); if (!coarse(a, b)) coarseMissed++; } else if (s) extra++;
+      }
+    }
+    expect(wet).toBeGreaterThan(50);
+    expect(coarseMissed, '3 m sampling misses some').toBeGreaterThan(0);
+    expect(extra, 'segmentWet wet where dense sampling is dry').toBeLessThanOrEqual(Math.ceil(total * 0.01));
+  }, 120000);
+});
+
 describe('Pittsburgh-like river-b frame', () => {
   it('near the confluence, the inner third of the main channel is nearer the main river frame (seeds 8, 21, 38)', () => {
     for (const seed of [8, 21, 38]) {

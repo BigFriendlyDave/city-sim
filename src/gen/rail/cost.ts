@@ -9,8 +9,6 @@ import type { Terrain } from '../../model/types';
 
 /** A `square` route's steps over the river cross it at least this steeply (sine; 62 deg: the bridge chord, 60 deg, with slack). */
 const SQUARE_SIN = 0.883;
-/** Near a main river, a connector step is searched for water this finely (m): a bank sliver can fall between SAMPLEs. */
-const SQUARE_FINE = 3;
 /** Cost per metre of track is 1 + GRADE_W x gradient (rise over run). */
 const GRADE_W = 30;
 /** Extra cost per metre over water: long, oblique crossings cost more than short square ones. */
@@ -152,12 +150,6 @@ export function routeRail(ctx: CostCtx, start: Vec2, goal: Vec2, o: RouteOpts): 
     const body = water.bodies.find((b) => b.id === id);
     if (body && frame) frames.push({ frame, reach: Math.max(...body.width) / 2 + START_DRY });
   }
-  /** Water anywhere on a-b, sampled every SQUARE_FINE m. */
-  const wetFine = (a: Vec2, b: Vec2, l: number): boolean => {
-    const n = Math.max(1, Math.ceil(l / SQUARE_FINE));
-    for (let i = 0; i <= n; i++) if (isWater(a.x + ((b.x - a.x) * i) / n, a.y + ((b.y - a.y) * i) / n)) return true;
-    return false;
-  };
   const surface = (a: Vec2, b: Vec2): number => {
     const l = dist(a, b);
     if (l === 0) return 0;
@@ -190,7 +182,7 @@ export function routeRail(ctx: CostCtx, start: Vec2, goal: Vec2, o: RouteOpts): 
           if (d <= f.reach && d < bestD) { best = f; bestS = pr.s; bestD = d; }
         }
       }
-      if (best && (wet > 0 || wetFine(a, b, l))) {
+      if (best && (wet > 0 || water.segmentWet(a, b))) {
         const tg = best.frame.tangentAt(bestS);
         if (Math.abs(tg.x * (b.y - a.y) - tg.y * (b.x - a.x)) / l < SQUARE_SIN) return Infinity;
       }
