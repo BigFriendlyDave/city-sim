@@ -57,7 +57,7 @@ describe('generateCity', () => {
     expect(c.transfers.length).toBeGreaterThan(0);
   });
 
-  it('generator version is 4', () => {
+  it('generator version is 5', () => {
     expect(GENERATOR_VERSION).toBe(5);
   });
 
