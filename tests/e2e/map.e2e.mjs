@@ -1,8 +1,10 @@
-// End-to-end check: build, serve with vite preview, drive Chromium. Never installs browsers.
-import { spawn, execSync } from 'node:child_process';
+// End-to-end check: build, serve dist below a sub-path (as the artifact viewer does: an absolute /assets/ path
+// then 404s), drive Chromium. Never installs browsers.
+import { execSync } from 'node:child_process';
+import { createServer as createHttpServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -23,28 +25,44 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
 
 execSync('npx vite build', { cwd: root, stdio: 'inherit' });
 const port = await freePort();
-const server = spawn('npx', ['vite', 'preview', '--port', String(port), '--strictPort', '--host', '127.0.0.1'], { cwd: root, stdio: 'ignore', detached: true });
-const stop = () => { try { process.kill(-server.pid); } catch {} };
+// dist is served at SUB only; anything else (the site root included) is a 404
+const SUB = '/_f/artifact/';
+const dist = path.join(root, 'dist');
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml' };
+const server = createHttpServer((req, res) => {
+  const p = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+  if (!p.startsWith(SUB)) { res.writeHead(404).end(); return; }
+  const file = path.join(dist, p.slice(SUB.length) || 'index.html');
+  if (!file.startsWith(dist + path.sep)) { res.writeHead(404).end(); return; }
+  try {
+    if (!statSync(file).isFile()) throw new Error('not a file');
+    res.writeHead(200, { 'content-type': TYPES[path.extname(file)] ?? 'application/octet-stream' }).end(readFileSync(file));
+  } catch { res.writeHead(404).end(); }
+});
+await new Promise((r) => server.listen(port, '127.0.0.1', r));
+const stop = () => { try { server.close(); } catch {} };
 process.on('exit', stop);
 
 let browser;
 try {
-  const base = `http://127.0.0.1:${port}/`;
-  for (let i = 0; ; i++) {
-    try { if ((await fetch(base)).ok) break; } catch {}
-    if (i > 100) throw new Error('vite preview did not start');
-    await new Promise((r) => setTimeout(r, 200));
-  }
+  const base = `http://127.0.0.1:${port}${SUB}`;
+  assert((await fetch(base)).ok, 'the page is served below the sub-path');
   browser = await chromium.launch();
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 });
   const page = await ctx.newPage();
   const errors = [];
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
   page.on('pageerror', (e) => errors.push(String(e)));
+  // a file the page asks for that is not there (an absolute path to the site root, say) fails the check at once
+  const missing = [];
+  page.on('response', (r) => { if (r.status() === 404) missing.push(r.url()); });
 
   await page.goto(`${base}?seed=7&size=4000`);
-  await page.waitForFunction(() => window.__cityReady === true, null, { timeout: 120000 });
-  console.log('city ready');
+  await page.waitForFunction(() => window.__cityReady === true, null, { timeout: 120000 }).catch((e) => {
+    throw new Error(missing.length ? `page files not found: ${missing.join(', ')}` : e.message);
+  });
+  assert(missing.length === 0, `page files not found: ${missing.join(', ')}`);
+  console.log('city ready (served below ' + SUB + ')');
 
   const colours = await page.evaluate(() => {
     const c = document.getElementById('map');
