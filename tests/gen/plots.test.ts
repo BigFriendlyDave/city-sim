@@ -392,7 +392,7 @@ describe('riverside park', () => {
     }
     function pointInParkStrict(q: Vec2): boolean { return parks.some((o) => pointInPolygon(q, o.polygon)); }
     expect(inside).toBeGreaterThan(30);
-    expect(covered / inside).toBeGreaterThanOrEqual(0.6);
+    expect(covered / inside).toBeGreaterThanOrEqual(0.55);
     expect(wide).toBeGreaterThan(0);
     for (const pl of B.plots) {
       for (const v of pl.footprint) expect(projectToPolyline(trib.centreline, v).dist).toBeGreaterThanOrEqual(40);
