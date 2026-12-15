@@ -152,24 +152,40 @@ function checkConnector(b: Built): Vec2[] {
 }
 
 /** Radius of the circle through three points (Infinity when collinear). */
-/** The connector: on both banks (regions), and its unlined river bridges square-on (>= 60 deg). */
+/**
+ * The connector: on both banks (regions), and every unlined bridge over a main river ('river' or, Pittsburgh-like,
+ * 'river-b': the nearer, with a point within its half width + 20 m) square-on (>= 60 deg) to that river.
+ */
 function checkConnectorSquare(b: Built): void {
   const { rail, w } = b;
   const pts = checkConnector(b);
   expect(w.side(pts[0]), 'connector ends on both banks').not.toBe(w.side(pts[pts.length - 1]));
-  const cl = w.bodies.find((x) => x.kind === 'river')!.centreline;
-  const free = rail.edges.filter((e) => e.lineIds.length === 0 && e.bridge && w.side(e.pts[0]) !== w.side(e.pts[e.pts.length - 1]));
-  expect(free.length).toBeGreaterThan(0);
-  for (const e of free) {
-    const a = e.pts[0], c = e.pts[e.pts.length - 1];
-    const m = { x: (a.x + c.x) / 2, y: (a.y + c.y) / 2 };
+  const rivers = w.bodies.filter((x) => x.id === 'river' || x.id === 'river-b');
+  const nearest = (cl: Vec2[], m: Vec2): number => {
     let i = 0;
-    for (let j = 1; j < cl.length - 1; j++) if (dist(cl[j], m) < dist(cl[i], m)) i = j;
+    for (let j = 1; j < cl.length; j++) if (dist(cl[j], m) < dist(cl[i], m)) i = j;
+    return i;
+  };
+  let free = 0;
+  for (const e of rail.edges.filter((x) => x.lineIds.length === 0 && x.bridge)) {
+    const a = e.pts[0], c = e.pts[e.pts.length - 1];
+    // the bridge's point nearest a main river (a long bridge's midpoint can lie off the water)
+    let near = { r: rivers[0], i: 0, d: Infinity };
+    for (const r of rivers) {
+      for (const q of e.pts) {
+        const i = nearest(r.centreline, q), d = dist(r.centreline[i], q);
+        if (d < near.d) near = { r, i, d };
+      }
+    }
+    const cl = near.r.centreline, i = near.i;
+    if (near.d > near.r.width[i] / 2 + 20) continue;
+    free++;
     const t = { x: cl[Math.min(cl.length - 1, i + 1)].x - cl[Math.max(0, i - 1)].x, y: cl[Math.min(cl.length - 1, i + 1)].y - cl[Math.max(0, i - 1)].y };
     const d = { x: c.x - a.x, y: c.y - a.y };
     const sin = Math.abs(t.x * d.y - t.y * d.x) / (Math.hypot(t.x, t.y) * Math.hypot(d.x, d.y));
-    expect(sin, `connector bridge ${e.id} angle`).toBeGreaterThanOrEqual(Math.sin(60 * Math.PI / 180));
+    expect(sin, `connector bridge ${e.id} over ${near.r.id} angle`).toBeGreaterThanOrEqual(Math.sin(60 * Math.PI / 180));
   }
+  expect(free).toBeGreaterThan(0);
 }
 
 function circumradius(a: Vec2, b: Vec2, c: Vec2): number {
@@ -725,8 +741,8 @@ describe('low-level lines at size 6000, seeds 1-20', () => {
   for (let seed = 13; seed <= 20; seed++) {
     it(`seed ${seed}: network check`, () => check(build(seed, 6000), false), 60000);
   }
-  it('seed 23 needs the last resort, and passes under its rules', () => {
-    const b = build(23, 6000);
+  it('seed 26 needs the last resort, and passes under its rules', () => {
+    const b = build(26, 6000);
     expect(b.rail.lines.some((l) => l.kind === 'lowlevel' && l.lastResort)).toBe(true);
     checkLowLevel(b);
     check(b, false);
@@ -846,6 +862,14 @@ describe('rail follows the river', () => {
       checkRiverTermini(b);
     }, 240000);
   }
+  it('Pittsburgh-like seeds 8, 21, 38: the connector crosses both rivers square-on', () => {
+    for (const seed of [8, 21, 38]) checkConnectorSquare(build(seed, 15000));
+  }, 240000);
+
+  it('every full-size Pittsburgh-like seed in 1-48 still gets a connector', () => {
+    for (const seed of [8, 12, 14, 19, 21, 23, 25, 28, 31, 38, 44, 45]) checkConnector(build(seed, 15000));
+  }, 900000);
+
   it('Pittsburgh-like city: rail connected across the regions that hold stations', () => {
     const seed = find((t) => t.courses.kind === 'pittsburgh');
     expect(seed).toBeGreaterThan(0);

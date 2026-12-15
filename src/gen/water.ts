@@ -77,6 +77,8 @@ export interface Water {
   region(p: Vec2): number;
   /** Frame of the 'river' body's actual centreline (normal towards the city bank). */
   frame: RiverFrame;
+  /** Frame of the 'river-b' body's actual centreline (Pittsburgh-like only; its normal sign means nothing). */
+  frameB?: RiverFrame;
   /** Distance in metres from p to the river centreline. */
   riverDist(p: Vec2): number;
   /**
@@ -254,6 +256,7 @@ export function generateWater(seed: number, t: Terrain): Water {
   const sides = buildRiverSide(size, bodies.slice(), courses.anchor);
   const region = sides.region;
   const frame = makeRiverFrame(riverPts, courses.cityNormalSign);
+  const frameB = riverB ? makeRiverFrame(riverB.centreline, courses.cityNormalSign) : undefined;
 
   // ---- Canal, docks and tributaries, placed in river terms: "downstream" is chainage on the main course,
   // the centre is the nominal one (Courses.anchor) and "the city bank" the course frame's normal side.
@@ -421,5 +424,5 @@ export function generateWater(seed: number, t: Terrain): Water {
 
   const raster = rasterise(bodies.map((b) => b.polygon), size);
   const open = canalBody ? rasterise(bodies.filter((b) => b.kind !== 'canal').map((b) => b.polygon), size) : raster;
-  return { bodies, graph: { nodes, edges }, isWater: raster.isWater, isOpenWater: open.isWater, side: sides.side, region, frame, riverDist: sides.dist, canalPound, canalLink };
+  return { bodies, graph: { nodes, edges }, isWater: raster.isWater, isOpenWater: open.isWater, side: sides.side, region, frame, frameB, riverDist: sides.dist, canalPound, canalLink };
 }

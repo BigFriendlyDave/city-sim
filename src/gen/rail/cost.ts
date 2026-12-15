@@ -4,10 +4,13 @@ import { heightAt } from '../terrain';
 import type { Mask } from '../geomutil';
 import { routeCurved } from '../router';
 import type { Water } from '../water';
+import type { RiverFrame } from '../riverframe';
 import type { Terrain } from '../../model/types';
 
 /** A `square` route's steps over the river cross it at least this steeply (sine; 62 deg: the bridge chord, 60 deg, with slack). */
 const SQUARE_SIN = 0.883;
+/** A connector step this close to a main river's bank (m beyond its half width) is held square-on too. */
+const SQUARE_GRAZE = 15;
 /** Cost per metre of track is 1 + GRADE_W x gradient (rise over run). */
 const GRADE_W = 30;
 /** Extra cost per metre over water: long, oblique crossings cost more than short square ones. */
@@ -140,8 +143,27 @@ export function routeRail(ctx: CostCtx, start: Vec2, goal: Vec2, o: RouteOpts): 
   const g2 = o.gridFree * o.gridFree, r2 = o.railFree * o.railFree;
   const d2 = START_DRY * START_DRY;
   const river = water.bodies.find((b) => b.kind === 'river')!;
-  /** Within this distance of the river frame, wet means the river (not a canal or dock beside it). */
-  const riverReach = Math.max(...river.width) / 2 + START_DRY;
+  /**
+   * Each main river's frame and reach: within that distance of its frame, wet means that river (not a canal or
+   * dock beside it). 'river' first, then 'river-b' (Pittsburgh-like).
+   */
+  const frames: { frame: RiverFrame; reach: number; cum: number[]; width: number[] }[] = [];
+  for (const [id, frame] of [['river', water.frame], ['river-b', water.frameB]] as const) {
+    const body = water.bodies.find((b) => b.id === id);
+    if (!body || !frame) continue;
+    const cum = [0];
+    for (let i = 1; i < body.centreline.length; i++) cum.push(cum[i - 1] + dist(body.centreline[i - 1], body.centreline[i]));
+    frames.push({ frame, reach: Math.max(...body.width) / 2 + START_DRY, cum, width: body.width });
+  }
+  /** Half the river's width at chainage s (the vertex at or before s). */
+  const halfAt = (f: (typeof frames)[number], s: number): number => {
+    let lo = 0, hi = f.cum.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (f.cum[mid] <= s) lo = mid; else hi = mid - 1;
+    }
+    return f.width[lo] / 2;
+  };
   const surface = (a: Vec2, b: Vec2): number => {
     const l = dist(a, b);
     if (l === 0) return 0;
@@ -160,10 +182,20 @@ export function routeRail(ctx: CostCtx, start: Vec2, goal: Vec2, o: RouteOpts): 
       if (ds >= r2 && railMask.at(x, y)) return Infinity;
       if (roadMask.at(x, y)) near++;
     }
-    if (o.square && wet > 0) {
-      const f = water.frame.project({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
-      if (Math.abs(f.d) <= riverReach) {
-        const tg = water.frame.tangentAt(f.s);
+    if (o.square) {
+      // a step over a main river, or grazing its bank (a wet sliver can fall between samples), is judged against
+      // the nearer main river within its reach
+      const m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      let best: (typeof frames)[number] | null = null, bestS = 0, bestD = Infinity;
+      for (const f of frames) {
+        for (const q of [a, m, b]) {
+          const pr = f.frame.project(q);
+          const d = Math.abs(pr.d);
+          if (d <= f.reach && d < bestD) { best = f; bestS = pr.s; bestD = d; }
+        }
+      }
+      if (best && (wet > 0 || bestD <= halfAt(best, bestS) + SQUARE_GRAZE)) {
+        const tg = best.frame.tangentAt(bestS);
         if (Math.abs(tg.x * (b.y - a.y) - tg.y * (b.x - a.x)) / l < SQUARE_SIN) return Infinity;
       }
     }

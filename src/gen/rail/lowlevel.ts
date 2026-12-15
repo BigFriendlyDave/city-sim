@@ -9,7 +9,7 @@ import { routeRail, START_DRY } from './cost';
 import type { CostCtx } from './cost';
 import type { Network } from './network';
 import { JUNCTION_GAP, JUNCTION_MIN, MAIN_RADIUS, RAIL_CLEAR, THROAT_LEN, THROAT_RADIUS, TURNOUT_LEN } from './network';
-import { wetRuns } from './stations';
+import { JUNCTION_CLEAR, wetRuns } from './stations';
 
 const PI = 3.141592653589793;
 
@@ -391,11 +391,15 @@ export function planLowLevel(ctx: CostCtx, rng: Rng, net: Network, roads: RoadGr
       const pts = wPts.concat(east.pts.slice(1));
       const portals: [number, number] = [sV - west.portal, sV + east.portal];
       const cum = cumulative(pts);
+      // junctions laid so far, on any piece: a station keeps JUNCTION_CLEAR x k from each
+      const jPts = net.junctions.flatMap((ss, pi) => ss.map((sj) => pointAt(net.pieces[pi].pts, pieceAt[pi].cum, sj)));
+      const clearOfJunctions = (q: Vec2): boolean => jPts.every((j) => dist(j, q) >= JUNCTION_CLEAR * k);
       const okStation = (s: number): boolean => {
         const q = pointAt(pts, cum, s);
         return s > portals[0] + UG_PORTAL_CLEAR && s < portals[1] - UG_PORTAL_CLEAR && gridDist(q) <= UG_REACH &&
-          !isWater(q.x, q.y) && water.side(q) === 1;
+          !isWater(q.x, q.y) && water.side(q) === 1 && clearOfJunctions(q);
       };
+      if (!clearOfJunctions(pointAt(pts, cum, sV))) continue;
       const stations = [sV];
       for (let j = 1; stations.length < UG_STATIONS[1]; j++) {
         const before = stations.length;
