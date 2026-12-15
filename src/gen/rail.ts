@@ -68,6 +68,10 @@ export function buildRail(
   const { termini, trunks, pieces, junctions } = net;
   const low = planLowLevel(ctx, makeRng(deriveSeed(seed, 'lowlevel')), net, roads);
   const nLow = low.reduce((n, l) => n + l.stations.length, 0);
+  for (const l of low) {
+    const cum = cumulative(l.pts);
+    for (const s of l.stations) net.underground.push(pointAt(l.pts, cum, s));
+  }
 
   // Stations; short of STATION_MIN, more branches while line ends allow.
   const nearMotorway = (x: number, y: number): boolean => motorMask.at(x, y);

@@ -8,7 +8,11 @@ import { buildMainRoads, waterBarrier } from '../../src/gen/mainroads';
 import { buildMotorways } from '../../src/gen/motorways';
 import { buildRail } from '../../src/gen/rail';
 import { stationChainages } from '../../src/gen/rail/stations';
-import { riverReaches } from '../../src/gen/rail/cost';
+import { riverReaches, GridFrame } from '../../src/gen/rail/cost';
+import { planNetwork } from '../../src/gen/rail/network';
+import { JUNCTION_CLEAR } from '../../src/gen/rail/stations';
+import { Mask } from '../../src/gen/geomutil';
+import { makeRng, deriveSeed } from '../../src/core/rng';
 import { START_DRY } from '../../src/gen/rail/cost';
 import { runPipeline } from '../../src/gen/city';
 import type { Pipeline } from '../../src/gen/city';
@@ -760,6 +764,29 @@ describe('low-level lines at sizes 6000 and 4000', () => {
       check(b, false);
     }, 60000);
   }
+});
+
+describe('branch junctions and underground stations', () => {
+  it('a branch junction keeps JUNCTION_CLEAR x k from an underground station marked on the network (seed 1)', () => {
+    const p = runPipeline(1, { size: 15000, until: 'roads' }) as Required<Pipeline>;
+    const make = () => planNetwork(
+      { size: 15000, k: 1, t: p.t, water: p.w, grid: new GridFrame(p.gridPolygon), roadMask: new Mask(15000), railMask: new Mask(15000) },
+      makeRng(deriveSeed(1, 'rail')), p.centre, p.gridPolygon,
+    );
+    // where the first extra branch's junction lands with nothing underground
+    const n1 = make();
+    const before = n1.junctions.map((j) => j.slice());
+    expect(n1.addBranch(), 'a branch can be added').toBe(true);
+    const added = n1.junctions.flatMap((ss, pi) => ss.filter((s) => !before[pi]?.includes(s)).map((s) => pointAtChainage(n1.pieces[pi].pts, s).pt));
+    expect(added.length).toBeGreaterThan(0);
+    // an underground station there: the branch goes elsewhere (or not at all)
+    const n2 = make();
+    n2.underground.push(...added);
+    const before2 = n2.junctions.map((j) => j.slice());
+    n2.addBranch();
+    const added2 = n2.junctions.flatMap((ss, pi) => ss.filter((s) => !before2[pi]?.includes(s)).map((s) => pointAtChainage(n2.pieces[pi].pts, s).pt));
+    for (const j of added2) for (const u of added) expect(dist(j, u), 'junction by underground station').toBeGreaterThanOrEqual(JUNCTION_CLEAR - 1);
+  }, 120000);
 });
 
 describe('riverReaches', () => {

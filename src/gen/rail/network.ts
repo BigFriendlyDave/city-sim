@@ -6,7 +6,7 @@ import { dryBoundaryPoint, rayExitSquare } from '../mainroads';
 import { cumulative, pointAt } from '../roadgraph';
 import { routeRail, START_DRY } from './cost';
 import type { CostCtx, RouteOpts } from './cost';
-import { wetRuns } from './stations';
+import { JUNCTION_CLEAR, wetRuns } from './stations';
 
 const PI = 3.141592653589793;
 const DEG = PI / 180;
@@ -122,6 +122,8 @@ export interface Network {
   connector: Connector | null;
   /** Junction chainages per piece: on trunks, of branches and the connector; low-level lines add theirs to any piece. */
   junctions: number[][];
+  /** Underground stations (low-level lines, once planned): a later branch junction keeps JUNCTION_CLEAR x k from each. */
+  underground: Vec2[];
   /** Line ends wanted: at least and at most. */
   ends: [number, number];
   /** Adds one branch into the widest gap between line ends that takes one; false when none can be made. */
@@ -329,9 +331,11 @@ export function planNetwork(ctx: CostCtx, rng: Rng, centre: Vec2, gridPolygon: V
   const trunkRuns = trunks.map((p, i) => wetRuns(p.pts, trunkCum[i], isWater));
   const junctions: number[][] = trunks.map(() => []);
   /** A junction may stand at chainage s of trunk ti: clear of bridges and other junctions. */
+  const underground: Vec2[] = [];
   const junctionOk = (ti: number, s: number): boolean =>
     !trunkRuns[ti].some(([a, c]) => s >= a - TURNOUT_LEN * k && s <= c + START_DRY) &&
-    !junctions[ti].some((sj) => Math.abs(sj - s) < JUNCTION_GAP * k);
+    !junctions[ti].some((sj) => Math.abs(sj - s) < JUNCTION_GAP * k) &&
+    (underground.length === 0 || underground.every((u) => dist(u, pointAtChainage(trunks[ti].pts, s).pt) >= JUNCTION_CLEAR * k));
   /** A turnout leaving P on heading h, turning towards side sg (+1 left of h in maths sense): its arc, or null if blocked. */
   const turnout = (P: Vec2, h: number, sg: number): Vec2[] | null => {
     const dir = { x: dcos(h), y: dsin(h) };
@@ -556,5 +560,5 @@ export function planNetwork(ctx: CostCtx, rng: Rng, centre: Vec2, gridPolygon: V
   const want = Math.max(Math.min(nBranches, ends[1] - trunks.length), ends[0] - trunks.length, 0);
   for (let b = 0; b < want; b++) if (!addBranch()) break;
 
-  return { termini, trunks, pieces, connector, junctions, ends, addBranch, turnout };
+  return { termini, trunks, pieces, connector, junctions, underground, ends, addBranch, turnout };
 }
