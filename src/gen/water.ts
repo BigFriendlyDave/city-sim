@@ -256,7 +256,22 @@ export function generateWater(seed: number, t: Terrain): Water {
   const sides = buildRiverSide(size, bodies.slice(), courses.anchor);
   const region = sides.region;
   const frame = makeRiverFrame(riverPts, courses.cityNormalSign);
-  const frameB = riverB ? makeRiverFrame(riverB.centreline, courses.cityNormalSign) : undefined;
+  // river-b's frame stops where its centreline first reaches the main river's water (half its width there): its
+  // tail, carried on to the main centreline, would otherwise claim main-river water near the confluence
+  let frameB: RiverFrame | undefined;
+  if (riverB) {
+    const cum = [0];
+    for (let i = 1; i < riverPts.length; i++) cum.push(cum[i - 1] + dist(riverPts[i - 1], riverPts[i]));
+    const bl = riverB.centreline;
+    let cut = bl.length;
+    for (let i = 0; i < bl.length; i++) {
+      const pr = frame.project(bl[i]);
+      let j = 0;
+      while (j < cum.length - 1 && cum[j + 1] <= pr.s) j++;
+      if (Math.abs(pr.d) <= river.width[j] / 2) { cut = i + 1; break; }
+    }
+    frameB = makeRiverFrame(bl.slice(0, Math.max(2, cut)), courses.cityNormalSign);
+  }
 
   // ---- Canal, docks and tributaries, placed in river terms: "downstream" is chainage on the main course,
   // the centre is the nominal one (Courses.anchor) and "the city bank" the course frame's normal side.

@@ -464,6 +464,28 @@ describe('canal pound band (full size, seeds 1-24)', () => {
 
 const PITTSBURGH = [8, 12, 14, 19, 21, 23, 25, 28, 31, 38, 44, 45];
 
+describe('Pittsburgh-like river-b frame', () => {
+  it('near the confluence, the inner third of the main channel is nearer the main river frame (seeds 8, 21, 38)', () => {
+    for (const seed of [8, 21, 38]) {
+      const w = generateWater(seed, generateTerrain(seed, 15000));
+      const main = w.bodies.find((b) => b.id === 'river')!, rb = w.bodies.find((b) => b.id === 'river-b')!;
+      expect(w.frameB, `seed ${seed} frameB`).toBeDefined();
+      const C = rb.centreline[rb.centreline.length - 1];
+      const cl = main.centreline;
+      for (let i = 1; i < cl.length - 1; i++) {
+        if (dist(cl[i], C) > 600) continue;
+        const t = { x: cl[i + 1].x - cl[i - 1].x, y: cl[i + 1].y - cl[i - 1].y };
+        const tl = Math.hypot(t.x, t.y), nx = -t.y / tl, ny = t.x / tl, h = main.width[i] / 6;
+        for (const f of [-1, -0.5, 0, 0.5, 1]) {
+          const q = { x: cl[i].x + nx * h * f, y: cl[i].y + ny * h * f };
+          const dm = Math.abs(w.frame.project(q).d), db = Math.abs(w.frameB!.project(q).d);
+          expect(dm, `seed ${seed} vertex ${i} offset ${f}: main ${dm.toFixed(0)} vs river-b ${db.toFixed(0)}`).toBeLessThan(db);
+        }
+      }
+    }
+  }, 120000);
+});
+
 describe('Pittsburgh-like link canal (full size)', () => {
   it('links the two upstream rivers on at least 10 of 12', () => {
     const missing = PITTSBURGH.filter((seed) => !cityWater(seed, SIZE).w.canalLink);
