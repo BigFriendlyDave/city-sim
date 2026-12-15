@@ -8,6 +8,8 @@ import { buildMainRoads, waterBarrier } from '../../src/gen/mainroads';
 import { buildMotorways } from '../../src/gen/motorways';
 import { buildRail } from '../../src/gen/rail';
 import { stationChainages } from '../../src/gen/rail/stations';
+import { riverReaches } from '../../src/gen/rail/cost';
+import { START_DRY } from '../../src/gen/rail/cost';
 import { runPipeline } from '../../src/gen/city';
 import type { Pipeline } from '../../src/gen/city';
 import { dcos, dsin } from '../../src/core/dmath';
@@ -758,6 +760,25 @@ describe('low-level lines at sizes 6000 and 4000', () => {
       check(b, false);
     }, 60000);
   }
+});
+
+describe('riverReaches', () => {
+  it('a main river reaches its local half width + START_DRY, not its widest (seeds 1 and 8)', () => {
+    for (const seed of [1, 8]) {
+      const w = generateWater(seed, generateTerrain(seed, 15000));
+      const r = riverReaches(w);
+      expect(r.length, `seed ${seed} rivers`).toBe(w.frameB ? 2 : 1);
+      const main = w.bodies.find((b) => b.id === 'river')!;
+      let s = 0, narrower = 0;
+      for (let i = 0; i < main.centreline.length; i++) {
+        if (i > 0) s += dist(main.centreline[i - 1], main.centreline[i]);
+        expect(r[0].reachAt(s), `seed ${seed} vertex ${i}`).toBeCloseTo(main.width[i] / 2 + START_DRY, 6);
+        if (r[0].reachAt(s) < r[0].maxReach - 20) narrower++;
+      }
+      expect(narrower, 'narrow stretches reach less').toBeGreaterThan(0);
+      expect(r[0].maxReach).toBeCloseTo(Math.max(...main.width) / 2 + START_DRY, 6);
+    }
+  }, 60000);
 });
 
 describe('stationChainages', () => {

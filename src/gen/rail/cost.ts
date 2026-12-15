@@ -129,6 +129,39 @@ export interface CostCtx {
   railMask: Mask;
 }
 
+/** A main river's frame and how far from its centreline wet means that river (not a canal or dock beside it). */
+export interface RiverReach {
+  frame: RiverFrame;
+  /** Half the river's width at chainage s, plus START_DRY (interpolated between centreline vertices). */
+  reachAt(s: number): number;
+  /** The largest reachAt anywhere. */
+  maxReach: number;
+}
+
+/** 'river' first, then 'river-b' (Pittsburgh-like; its frame stops at the main river's water). */
+export function riverReaches(water: Water): RiverReach[] {
+  const out: RiverReach[] = [];
+  for (const [id, frame] of [['river', water.frame], ['river-b', water.frameB]] as const) {
+    const body = water.bodies.find((b) => b.id === id);
+    if (!body || !frame) continue;
+    const cl = body.centreline, cum = [0];
+    for (let i = 1; i < cl.length; i++) cum.push(cum[i - 1] + dist(cl[i - 1], cl[i]));
+    const reachAt = (s: number): number => {
+      let lo = 0, hi = cum.length - 1;
+      if (s <= 0) return body.width[0] / 2 + START_DRY;
+      if (s >= cum[hi]) return body.width[hi] / 2 + START_DRY;
+      while (hi - lo > 1) {
+        const mid = (lo + hi) >> 1;
+        if (cum[mid] <= s) lo = mid; else hi = mid;
+      }
+      const t = cum[hi] > cum[lo] ? (s - cum[lo]) / (cum[hi] - cum[lo]) : 0;
+      return (body.width[lo] + (body.width[hi] - body.width[lo]) * t) / 2 + START_DRY;
+    };
+    out.push({ frame, reachAt, maxReach: Math.max(...body.width) / 2 + START_DRY });
+  }
+  return out;
+}
+
 /**
  * A curved route from start to goal (hybrid A*): grade, metres over water, river banks, main roads and the
  * valley costed; the grid surround and earlier track forbidden. The heuristic adds the least cost of a river
@@ -141,15 +174,7 @@ export function routeRail(ctx: CostCtx, start: Vec2, goal: Vec2, o: RouteOpts): 
   const g2 = o.gridFree * o.gridFree, r2 = o.railFree * o.railFree;
   const d2 = START_DRY * START_DRY;
   const river = water.bodies.find((b) => b.kind === 'river')!;
-  /**
-   * Each main river's frame and reach: within that distance of its frame, wet means that river (not a canal or
-   * dock beside it). 'river' first, then 'river-b' (Pittsburgh-like).
-   */
-  const frames: { frame: RiverFrame; reach: number }[] = [];
-  for (const [id, frame] of [['river', water.frame], ['river-b', water.frameB]] as const) {
-    const body = water.bodies.find((b) => b.id === id);
-    if (body && frame) frames.push({ frame, reach: Math.max(...body.width) / 2 + START_DRY });
-  }
+  const frames = riverReaches(water);
   const surface = (a: Vec2, b: Vec2): number => {
     const l = dist(a, b);
     if (l === 0) return 0;
@@ -176,10 +201,10 @@ export function routeRail(ctx: CostCtx, start: Vec2, goal: Vec2, o: RouteOpts): 
       for (const f of frames) {
         // the ends only when the midpoint is within reach of them (most steps are far from both rivers)
         const pm = f.frame.project(m);
-        if (Math.abs(pm.d) > f.reach + l / 2) continue;
+        if (Math.abs(pm.d) > f.maxReach + l / 2) continue;
         for (const pr of [f.frame.project(a), pm, f.frame.project(b)]) {
           const d = Math.abs(pr.d);
-          if (d <= f.reach && d < bestD) { best = f; bestS = pr.s; bestD = d; }
+          if (d <= f.reachAt(pr.s) && d < bestD) { best = f; bestS = pr.s; bestD = d; }
         }
       }
       if (best && (wet > 0 || water.segmentWet(a, b))) {
