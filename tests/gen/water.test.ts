@@ -3,6 +3,7 @@ import { generateTerrain, heightAt } from '../../src/gen/terrain';
 import { generateWater, CONFLUENCE_MAX_ANGLE, CANAL_MIN_RADIUS, CANAL_CONTOUR_TOL } from '../../src/gen/water';
 import { minRadius, resample } from '../../src/gen/router';
 import { selfClear } from '../../src/gen/water/shared';
+import { linkEndWindow } from '../../src/gen/water/canal';
 import { sinuosity } from '../../src/gen/meander';
 import { floorLevelAt, makeRiverFrame } from '../../src/gen/riverframe';
 import { gridHalf } from '../../src/gen/courses';
@@ -337,7 +338,8 @@ describe('main river meanders', () => {
 const RAD2DEG = 180 / 3.141592653589793;
 
 describe('tributaries', () => {
-  const cases: [number, number][] = [[1, SIZE], [2, SIZE], [3, SIZE]];
+  // Glasgow-like seeds 1-3 at full size, two Pittsburgh-like ones (8, 21: links across the wedge), and small maps
+  const cases: [number, number][] = [[1, SIZE], [2, SIZE], [3, SIZE], [8, SIZE], [21, SIZE]];
   for (const size of [4000, 6000]) for (const seed of [1, 2, 7]) cases.push([seed, size]);
   for (const [seed, size] of cases) {
     it(`seed ${seed} size ${size}: named, meandering tributaries joining the river`, () => {
@@ -497,6 +499,17 @@ describe('segmentWet', () => {
   }, 120000);
 });
 
+describe('linkEndWindow', () => {
+  it('takes the vertices 2-5 km (x k) above the reference chainage, never vertex 0 (the map-edge end)', () => {
+    const cum = [0, 500, 1000, 2000, 3000, 4000, 5000, 6000];
+    // reference 4500: u = 4500 - cum; 2000 <= u <= 5000 holds for vertices 0 (4500), 1 (4000), 2 (3500), 3 (2500)
+    expect(linkEndWindow(cum, 4500, 1)).toEqual([1, 2, 3]);
+    expect(linkEndWindow(cum, 8000, 1)).toEqual([4, 5, 6, 7]);
+    // at k = 0.4: 800 <= u <= 2000
+    expect(linkEndWindow(cum, 2000, 0.4)).toEqual([1, 2]);
+  });
+});
+
 describe('Pittsburgh-like river-b frame', () => {
   it('near the confluence, the inner third of the main channel is nearer the main river frame (seeds 8, 21, 38)', () => {
     for (const seed of [8, 21, 38]) {
@@ -547,6 +560,11 @@ describe('Pittsburgh-like link canal (full size)', () => {
       }
       expect(minRadius(cl)).toBeGreaterThanOrEqual(0.95 * CANAL_MIN_RADIUS);
       expect(selfClear(cl, 70)).toBe(true);
+      // clear of every tributary by its half width + 300 m (CANAL_TRIB_GAP), as a contour canal is
+      for (const tr of w.bodies.filter((b) => b.kind === 'tributary')) {
+        const gap = Math.max(...tr.width) / 2 + 300;
+        for (const p of cl) expect(projectToPolyline(tr.centreline, p).dist, `${tr.id} by (${p.x.toFixed(0)},${p.y.toFixed(0)})`).toBeGreaterThanOrEqual(gap);
+      }
       const pound = w.canalPound!;
       expect(pound.band).toBeLessThanOrEqual(CANAL_CONTOUR_TOL * 3);
       const p0 = pointAtChainage(cl, pound.start).pt;
@@ -623,8 +641,16 @@ describe('Pittsburgh-like link canal (full size)', () => {
       expect(cl.filter((q) => pointInPolygon(q, p.gridPolygon!)).length, `seed ${seed}`).toBe(0);
     }
   }, 900000);
-  it('small Pittsburgh-like maps do not throw', () => {
-    for (const size of [4000, 6000]) for (const seed of [8, 12, 14, 19, 21, 23]) generateWater(seed, generateTerrain(seed, size));
+  // (at size 4000 no seed in 1-60 comes out Pittsburgh-like: the smallest such maps are at 6000)
+  it('small Pittsburgh-like maps (size 6000) run every stage through transfers', () => {
+    const seeds: number[] = [];
+    for (let seed = 1; seed <= 48 && seeds.length < 3; seed++) if (generateTerrain(seed, 6000).courses.kind === 'pittsburgh') seeds.push(seed);
+    expect(seeds.length, 'Pittsburgh-like seeds at 6000').toBe(3);
+    for (const seed of seeds) {
+      const p = runPipeline(seed, { size: 6000, until: 'transfers' });
+      expect(p.w!.bodies.some((b) => b.id === 'river-b'), `seed ${seed} river-b`).toBe(true);
+      expect(p.transfers, `seed ${seed} transfers`).toBeDefined();
+    }
   }, 600000);
 });
 

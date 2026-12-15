@@ -169,7 +169,19 @@ export function routeCanal(t: Terrain, ctx: RiverContext, junction: Vec2, avoid:
   return best;
 }
 
-/** `pound.start` is the chainage along `pts` where the main pound begins (0 unless a flight comes before it). */
+/**
+ * The vertices where a link canal may end on a river: LINK_END_S (x k) upstream of chainage `ref` (the confluence)
+ * along a centreline with chainages `cum`. Never vertex 0, the river's map-edge end (a node of its own).
+ */
+export function linkEndWindow(cum: number[], ref: number, k: number): number[] {
+  const out: number[] = [];
+  for (let i = 1; i < cum.length; i++) {
+    const u = ref - cum[i];
+    if (u >= LINK_END_S[0] * k && u <= LINK_END_S[1] * k) out.push(i);
+  }
+  return out;
+}
+
 /** The two upstream rivers of a Pittsburgh-like city: A's centreline ('river'), B's ('river-b'), A's chainage at the confluence and the nominal centre. */
 export interface LinkEnds { a: Vec2[]; b: Vec2[]; splitS: number; anchor: Vec2 }
 /** A link canal from the vertex `a[aIdx]` to the vertex `b[bIdx]`. */
@@ -193,9 +205,7 @@ export function routeLinkCanal(t: Terrain, ctx: RiverContext, ends: LinkEnds, av
   const budget: FlightBudget = { fails: 0, dead: new Set() };
   const cum = (pts: Vec2[]): number[] => { const c = [0]; for (let i = 1; i < pts.length; i++) c.push(c[i - 1] + dist(pts[i - 1], pts[i])); return c; };
   const cA = cum(ends.a), cB = cum(ends.b), LB = cB[cB.length - 1];
-  const aW: number[] = [], bW: number[] = [];
-  for (let i = 0; i < ends.a.length; i++) { const u = ends.splitS - cA[i]; if (u >= LINK_END_S[0] * k && u <= LINK_END_S[1] * k) aW.push(i); }
-  for (let i = 0; i < ends.b.length; i++) { const u = LB - cB[i]; if (u >= LINK_END_S[0] * k && u <= LINK_END_S[1] * k) bW.push(i); }
+  const aW = linkEndWindow(cA, ends.splitS, k), bW = linkEndWindow(cB, LB, k);
   if (aW.length < 2 || bW.length < 2) return null;
   const aPts = aW.map((i) => ends.a[i]), bPts = bW.map((i) => ends.b[i]);
   const conf = ends.b[ends.b.length - 1];
@@ -213,8 +223,7 @@ export function routeLinkCanal(t: Terrain, ctx: RiverContext, ends: LinkEnds, av
     for (const i of win) if (dist(pts[i], q) < dist(pts[best], q)) best = i;
     return best;
   };
-  const chosen = new Map<Vec2[], { aIdx: number; bIdx: number }>();
-  const finish = (pound: Vec2[]): Finished | null => {
+  const finish = (pound: Vec2[]): Finished<{ aIdx: number; bIdx: number }> | null => {
     const p0 = pound[0], p1 = pound[pound.length - 1];
     const ia = nearestOf(ends.a, aW, p0), ib = nearestOf(ends.b, bW, p1);
     const fa = budgeted(budget, `a${ia}:`, flightTo(`a${ia}`, ends.a[ia]), p0, endHeading(pound.slice().reverse()));
@@ -223,8 +232,7 @@ export function routeLinkCanal(t: Terrain, ctx: RiverContext, ends: LinkEnds, av
     if (!fb) return null;
     const up = fa.slice().reverse();
     const pts = up.concat(pound.slice(1), fb.slice(1));
-    chosen.set(pts, { aIdx: ia, bIdx: ib });
-    return { pts, start: polylineLength(up) };
+    return { pts, start: polylineLength(up), extra: { aIdx: ia, bIdx: ib } };
   };
 
   for (const landOpts of CANAL_LAND_LADDER) {
@@ -253,11 +261,12 @@ export function routeLinkCanal(t: Terrain, ctx: RiverContext, ends: LinkEnds, av
     const levels: number[] = [];
     for (let q = 1; q < LINK_LEVELS; q++) levels.push(lo + ((hi - lo) * q) / LINK_LEVELS);
     const { route } = searchPounds(t, ctx, { ...base, levels, median: (lo + hi) / 2 }, budget, LINK_BAND_LADDER, LINK_MIN_LENGTH * k, finish, LINK_TOL_MARGIN);
-    if (route) return { ...route, ...chosen.get(route.pts)! };
+    if (route?.extra) return { pts: route.pts, pound: route.pound, ...route.extra };
   }
   return null;
 }
 
+/** A canal: its points and main pound; `pound.start` is the chainage along `pts` where the pound begins (0 unless a flight comes before it). */
 export interface CanalRoute { pts: Vec2[]; pound: { start: number; length: number; band: number } }
 /** A course the canal keeps clear of: its points and half width. */
 export interface CanalAvoid { pts: Vec2[]; halfWidth: number }
@@ -291,8 +300,8 @@ function blockedCells(ctx: RiverContext, avoid: CanalAvoid[]): Uint8Array {
 
 /** A pound's land on the GRID lattice: heights (NaN off the land), the land's cells, its start and goal strips and the levels tried. */
 interface PoundLand { n: number; H: Float64Array; land: number[]; isStart: Uint8Array; isGoal: Uint8Array; levels: number[]; median: number }
-/** A canal made from a pound: its points, and the chainage along them where the pound begins. */
-interface Finished { pts: Vec2[]; start: number }
+/** A canal made from a pound: its points, the chainage along them where the pound begins, and what the caller adds. */
+interface Finished<X = undefined> { pts: Vec2[]; start: number; extra?: X }
 
 const cellCentre = (n: number, c: number): Vec2 => ({ x: (c % n) * GRID + GRID / 2, y: Math.floor(c / n) * GRID + GRID / 2 });
 const cellIndex = (n: number, q: Vec2): number => {
@@ -379,7 +388,7 @@ function makeFlight(t: Terrain, ctx: RiverContext, blocked: Uint8Array, junction
  * FlightBudget accounting, and the search stops once `budget.fails` reaches the total. `routeMargin` is taken off
  * the band the pound is routed in (not the band reported).
  */
-function searchPounds(t: Terrain, ctx: RiverContext, L: PoundLand, budget: FlightBudget, mults: number[], minLen: number, finish: (pound: Vec2[]) => Finished | null, routeMargin = 0): { route: CanalRoute | null; firstPound: Vec2[] | null } {
+function searchPounds<X = undefined>(t: Terrain, ctx: RiverContext, L: PoundLand, budget: FlightBudget, mults: number[], minLen: number, finish: (pound: Vec2[]) => Finished<X> | null, routeMargin = 0): { route: (CanalRoute & { extra?: X }) | null; firstPound: Vec2[] | null } {
   const { k } = ctx;
   const { n, H, land, isStart, isGoal, levels, median } = L;
   const R = CANAL_MIN_RADIUS * k;
@@ -473,7 +482,7 @@ function searchPounds(t: Terrain, ctx: RiverContext, L: PoundLand, budget: Fligh
       if (j) found.push({ ...j, dl: lv - median });
     }
     found.sort((p, q) => q.size - p.size || Math.abs(p.dl) - Math.abs(q.dl) || p.dl - q.dl);
-    const clean: { canal: Vec2[]; len: number; poundLen: number; start: number; idx: number }[] = [];
+    const clean: { canal: Vec2[]; len: number; poundLen: number; start: number; idx: number; extra?: X }[] = [];
     let poundFails = 0;
     for (const f of found.slice(0, CANAL_LEVELS_TRIED)) {
       const pound = poundFrom(f.start, f.goal, band - routeMargin, f.heuristic);
@@ -492,12 +501,14 @@ function searchPounds(t: Terrain, ctx: RiverContext, L: PoundLand, budget: Fligh
         continue;
       }
       const len = polylineLength(done.pts);
-      if (len >= minLen && selfClear(done.pts, CANAL_SELF_GAP)) clean.push({ canal: done.pts, len, poundLen: polylineLength(pound), start: done.start, idx: clean.length });
+      if (len >= minLen && selfClear(done.pts, CANAL_SELF_GAP)) clean.push({ canal: done.pts, len, poundLen: polylineLength(pound), start: done.start, idx: clean.length, extra: done.extra });
     }
     clean.sort((a, b) => a.len - b.len || a.idx - b.idx);
     if (clean.length) {
       const pick = clean[clean.length >> 1];
-      return { route: { pts: pick.canal, pound: { start: pick.start, length: pick.poundLen, band } }, firstPound };
+      const route: CanalRoute & { extra?: X } = { pts: pick.canal, pound: { start: pick.start, length: pick.poundLen, band } };
+      if (pick.extra !== undefined) route.extra = pick.extra;
+      return { route, firstPound };
     }
   }
   return { route: null, firstPound };
