@@ -49,15 +49,15 @@ export function centreBand(size: number, riverHalf: number): [number, number] {
 /** The local river bearing is the chord of the river this far (x k) either side of the centre's chainage. */
 const BEARING_SPAN = 600;
 
+/** The grid keeps at least this far (x k) from a Pittsburgh-like link canal, metres. */
+const CENTRE_LINK_GAP = 100;
+
 /**
  * Centre point on the city bank (region 0) 780-980 m (x k) from the river, within 1.2 km (x k) of river chainage of
  * the courses' anchor; the grid rotation (local river bearing +-5 deg) and the grid outline. Candidates step along
  * the river frame and out along its normal (towards the city bank); the cheapest has a dry grid on the city bank
  * (wet lattice points x 10), gentle ground, and lies near the anchor (with a seeded tiebreak).
  */
-/** The grid keeps at least this far (x k) from a Pittsburgh-like link canal, metres. */
-const CENTRE_LINK_GAP = 100;
-
 export function placeCentre(seed: number, t: Terrain, water: Water): { centre: Vec2; gridAngle: number; gridPolygon: Vec2[] } {
   const size = t.size;
   const k = Math.min(1, size / 15000);
