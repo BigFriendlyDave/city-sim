@@ -121,6 +121,13 @@ These would count as failures even if they technically work:
 - Underground: one loop, plus up to two crossing routes, at full size (stage 2 design). Interchange walk 150 m,
   speeds and headways as listed above (stage 2 design).
 - Journey legs and a half-headway wait (stage 2 design).
+- An underground station beside a rail station is a stop of its own, linked by a walking interchange, as in Glasgow
+  (my call).
+- New underground tunnels keep clear of the low-level tunnels and their stations. The router's tunnel mode does not
+  avoid existing track by itself (my call).
+- The worker stays open after posting the city, to post the transit network as a second message; the client's
+  protocol changes to match (my call).
+- `hashCity` covers the transit network (my call).
 
 ## Left to the builder
 
