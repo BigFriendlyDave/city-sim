@@ -29,6 +29,10 @@ map. **Later slices,** each with its own plan and merge: trams, then buses. Both
       is a 10.5 km loop with 15 stations; the loop here crosses the river (both rivers in a Pittsburgh-like city)
       in tunnel.
     - The others, if any, cross the centre.
+    - **Placed to serve places people go (user).** Some stations sit beside a rail station: within the 150 m
+      interchange walk, at least at the central termini and the low-level stations near them. Others sit at shopping
+      areas: the centre's shopping hub, and high streets or parades the route passes near. Not every station has to
+      serve one of these. Each underground route has at least one interchange with rail.
     - Underground headway 4 minutes.
 - **Stops.** Each stop has an id, a name, its position, the routes that call there and an **entrance**: a road-graph
   node, so that it can be walked to.
@@ -116,6 +120,10 @@ These would count as failures even if they technically work:
 ## Decided
 
 - Slice order: planner + underground first, then trams, then buses (user).
+- Underground stations anchor on rail stations and shopping areas where the route can reach them; the rest are
+  spaced along the route (user).
+- From/To is typed only in this slice; map positions are an input the game passes to the planner, with no new
+  click-to-set on the map (user).
 - Transit is built after the map appears, in the same worker, and posted as a second message (my call, allowed by
   the stage 2 design).
 - Underground: one loop, plus up to two crossing routes, at full size (stage 2 design). Interchange walk 150 m,
