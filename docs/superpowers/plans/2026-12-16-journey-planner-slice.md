@@ -256,7 +256,7 @@ git commit -m "transit: walking graph and interchanges"
 - Produces (`src/gen/names.ts`): `export function stationDistrict(...)`. The existing private function is exported unchanged, with no change in output.
 
 **Placement (decided here; the details of the search are the implementer's):**
-- **Stations.** The ring is centred on `p.centre` with radius `LOOP_R × k`. There are `N = clamp(round(2π·R / (UG_SPACING·k)), 12, 16)` stations at full size, and at least `UG_MIN_LOOP` (6) when `k < 1`. They sit at equal angles, starting from a seeded angle.
+- **Stations.** The ring is centred on `p.centre` with radius `LOOP_R × k`. There are `N = clamp(round(2π·R / (UG_SPACING·k)), 12, 16)` stations (14 at every size, since both terms scale by k). They sit at equal angles, starting from a seeded angle. Dropped slots (below) can leave fewer on small maps.
 - **Anchors.** Each ring slot takes the best anchor in its angular sector, if one lies within `ANCHOR_REACH × k` of the ring point. Priority, in order:
   1. a rail stop that is a terminus or a low-level station;
   2. any other rail stop;
@@ -408,7 +408,7 @@ git commit -m "transit: underground crossing routes"
     - platform i → platform i+1 in the same direction: `minutes[i]`;
     - platform → its stop's entrance node: 0.
   - Each point snaps to the nearest walk-graph node:
-    - on the same `region` (the planner receives no `Water`, so use the nearest node in each of up to the 8 nearest-by-distance candidates whose straight segment to the point crosses no water body's polygon);
+    - the snap takes the nearest of the 8 nearest-by-distance road nodes whose straight segment to the point crosses no edge of any `city.water` body's `polygon`. The planner has no `Water` raster, so this stands in for the same-bank test;
     - the access walk is the straight line at `WALK_KMH`;
     - if no candidate lies within 500 m, return `null`.
   - Run Dijkstra from the From node. It stops when the To node is popped. Heap ties are broken by state id.
@@ -429,7 +429,7 @@ git commit -m "transit: underground crossing routes"
 - `uses the underground across the centre`: between two loop stations on opposite sides, the journey has a `ride` on the loop route, and `minutes` is less than walking.
 - `waits are half the headway`: every `wait` leg equals `route.headway / 2`.
 - `ride legs are consistent`: `stops` equals the index distance along the direction, and the minutes equal the sum of `route.minutes` over that run.
-- `no ride past the destination`: in no journey of the 20 does a ride leg's alighting stop come after a stop on the same ride whose entrance is closer to the destination by walk time, measured with the same path minutes. Check this as: the total is no greater than with that ride cut short at that earlier stop plus the walk from it.
+- `no ride past the destination`: for each of the 20 journeys, take each ride leg and each stop it passes before alighting. Compute the journey's minutes up to that stop, plus the walk from that stop's entrance to To (the `walkPath` metres at `WALK_KMH`, plus the access walk). The journey's `minutes` is no greater than that, within 1e-9.
 - `same place is zero` (Review Focus 2): `planJourney(g, p, p)` is `{ legs: [], minutes: 0 }`.
 - `snaps to the same bank` (Review Focus 1): a point in the river near one bank gives a first walk leg whose path does not cross water, by the same bridge-or-dry test as in Task 2.
 - `deterministic`: two calls give deep-equal journeys.
