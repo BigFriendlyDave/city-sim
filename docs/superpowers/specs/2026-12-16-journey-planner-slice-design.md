@@ -76,6 +76,8 @@ map. **Later slices,** each with its own plan and merge: trams, then buses. Both
 - Clock timetables, first and last services, vehicles on the map, fares and crowding. These are the stage 2 design's
   non-goals.
 - Ferries and canal services.
+- Universities. None exist in the generator yet; a later piece of work adds them, and the underground can then be
+  routed past a campus (user).
 - Changing anything in stage 1's water, roads, rail or plots. The output of every stage up to `units` stays
   byte-identical.
 
