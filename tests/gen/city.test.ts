@@ -57,8 +57,28 @@ describe('generateCity', () => {
     expect(c.transfers.length).toBeGreaterThan(0);
   });
 
-  it('generator version is 5', () => {
-    expect(GENERATOR_VERSION).toBe(5);
+  it('stages up to units are unchanged', () => {
+    for (const [seed, size, h] of [[1, 4000, 307040553], [1, 6000, 1338154869], [4, 6000, 3141132772]]) {
+      expect(hashCity({ ...generateCity(seed, { size }), version: 3, transit: null }), `${seed}@${size}`).toBe(h);
+    }
+  }, 600_000);
+
+  it('hash covers transit', () => {
+    const c = generateCity(3, { size: 3000 });
+    const h = hashCity(c);
+    c.transit!.stops[0].at.x += 1;
+    expect(hashCity(c)).not.toBe(h);
+  }, 120_000);
+
+  it('onCity comes before transit', () => {
+    let seen: unknown = 'unset';
+    const c = generateCity(3, { size: 3000, onCity: (x) => { seen = x.transit; } });
+    expect(seen).toBeNull();
+    expect(c.transit).not.toBeNull();
+  }, 120_000);
+
+  it('generator version is 6', () => {
+    expect(GENERATOR_VERSION).toBe(6);
   });
 
   it('full size seed 1 finishes within 12 s (logs stage timings) with at least 150,000 plots', () => {

@@ -37,7 +37,7 @@ export function hashNumbers(a: ArrayLike<number>, h: number = FNV_OFFSET): numbe
 
 /**
  * Canonical digest of a city: roads, rail, water bodies (id, kind, name, centreline, width), water graph,
- * districts, streets, plots (id, footprint, type, address, units), open spaces, shopping, transfers, in id
+ * districts, streets, plots (id, footprint, type, address, units), open spaces, shopping, transfers, transit (when built), in id
  * order. stats.genMs is excluded. Coordinates are quantised to 1e-3 by hashNumbers.
  */
 export function hashCity(c: City): number {
@@ -97,6 +97,23 @@ export function hashCity(c: City): number {
   for (const o of c.openSpaces) { str(o.id); str(o.kind); str(o.name); for (const p of o.polygon) nums([p.x, p.y]); }
   for (const s of c.shopping) { str(s.id); str(s.kind); str(s.name); nums([s.districtId]); for (const id of s.streetIds) str(id); }
   for (const t of c.transfers) { str(t.id); str(t.kind); nums([t.roadNode, t.railNode ?? -1, t.waterNode ?? -1]); }
+  if (c.transit) {
+    const t = c.transit;
+    nums([t.routes.length]);
+    for (const r of t.routes) {
+      str(r.id); str(r.mode); str(r.name); str(r.colour);
+      nums([r.loop ? 1 : 0, r.headway, r.stopIds.length]); for (const id of r.stopIds) str(id);
+      nums([r.track.length]); for (const p of r.track) nums([p.x, p.y]);
+      nums(r.minutes);
+    }
+    nums([t.stops.length]);
+    for (const s of t.stops) {
+      str(s.id); str(s.name); nums([s.at.x, s.at.y, s.entrance, s.railNode ?? -1, s.routeIds.length]);
+      for (const id of s.routeIds) str(id);
+    }
+    nums([t.interchanges.length]);
+    for (const i of t.interchanges) { str(i.a); str(i.b); nums([i.metres, i.minutes]); }
+  }
   nums([c.stats.dwellings, c.stats.residents, c.stats.businessUnits, c.stats.plots]);
   return h >>> 0;
 }

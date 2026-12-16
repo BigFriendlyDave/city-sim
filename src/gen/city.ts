@@ -1,5 +1,5 @@
 import { GENERATOR_VERSION } from '../model/types';
-import type { City, District, OpenSpace, Plot, ShoppingArea, Street, Terrain, Transfer } from '../model/types';
+import type { City, District, OpenSpace, Plot, ShoppingArea, Street, Terrain, Transfer, TransitNetwork } from '../model/types';
 import { pointAtChainage, polylineLength } from '../core/geom';
 import type { Vec2 } from '../core/geom';
 import { generateTerrain } from './terrain';
@@ -19,6 +19,7 @@ import { buildPlots } from './plots';
 import { assignAddresses } from './addressing';
 import { assignUnits, subUnits, PEOPLE_PER_DWELLING, TARGET_RESIDENTS } from './units';
 import { buildTransfers } from './transfers';
+import { buildTransit } from './transit';
 
 export { hashCity } from '../core/hash';
 
@@ -26,7 +27,7 @@ export const DEFAULT_SIZE = 15000;
 
 /** Pipeline stages in execution order (the one source of truth for the ordering). */
 export const STAGES = [
-  'terrain', 'water', 'centre', 'roads', 'rail', 'districts', 'local', 'streets', 'names', 'plots', 'addressing', 'transfers', 'units',
+  'terrain', 'water', 'centre', 'roads', 'rail', 'districts', 'local', 'streets', 'names', 'plots', 'addressing', 'transfers', 'units', 'transit',
 ] as const;
 export type StageName = (typeof STAGES)[number];
 
@@ -61,6 +62,7 @@ export interface Pipeline {
   transfers: Transfer[];
   /** Plots turned into gap sites to make room for footpaths. */
   converted: number;
+  transit: TransitNetwork;
 }
 
 export interface RunOptions extends GenOptions {
@@ -145,6 +147,7 @@ export function runPipeline(seed: number, opts: RunOptions = {}): Partial<Pipeli
       p.transfers = buildTransfers(seed, p.g!, p.rail!, p.w!.graph, p.w!, p.centre!, p.plots!, p.streets!, stats);
       p.converted = stats.converted;
     },
+    transit: () => { p.transit = buildTransit(seed, p as Pipeline); },
   };
   let tStage = now();
   for (let i = 0; i <= last; i++) {
@@ -159,18 +162,40 @@ export function runPipeline(seed: number, opts: RunOptions = {}): Partial<Pipeli
   return p;
 }
 
-/** Generate the whole city for a seed. */
-export function generateCity(seed: number, opts: GenOptions & { onStageTime?: RunOptions['onStageTime'] } = {}): City {
-  const t0 = now();
-  const p = runPipeline(seed, opts) as Pipeline;
+/** The city from a pipeline run through `units`, without its transit network. */
+function assembleCity(p: Pipeline, t0: number): City {
   let dwellings = 0, businessUnits = 0;
   for (const pl of p.plots) { dwellings += pl.dwellings; businessUnits += pl.businessUnits; }
-  const city: City = {
-    version: GENERATOR_VERSION, seed, size: p.size, centre: p.centre, terrain: p.t, water: p.w.bodies, waterGraph: p.w.graph,
+  return {
+    version: GENERATOR_VERSION, seed: p.seed, size: p.size, centre: p.centre, terrain: p.t, water: p.w.bodies, waterGraph: p.w.graph,
     roads: { nodes: p.g.nodes, edges: p.g.edges }, rail: { nodes: p.rail.nodes, edges: p.rail.edges, lines: p.rail.lines },
     districts: p.districts, streets: p.streets, plots: p.plots, openSpaces: p.openSpaces, shopping: p.shopping, transfers: p.transfers,
+    transit: null,
     stats: { dwellings, residents: dwellings * PEOPLE_PER_DWELLING, businessUnits, plots: p.plots.length, genMs: now() - t0 },
   };
+}
+
+/**
+ * Generate the whole city for a seed. `onCity` gets the city before the transit stage runs (transit null, genMs the
+ * time to that point), so a caller can show the map at once; the returned city has its transit network.
+ */
+export function generateCity(
+  seed: number,
+  opts: GenOptions & { onStageTime?: RunOptions['onStageTime']; onCity?: (c: City) => void } = {},
+): City {
+  const t0 = now();
+  let city: City | null = null;
+  const p = runPipeline(seed, {
+    ...opts,
+    before: (stage, q) => {
+      if (stage !== 'transit') return;
+      city = assembleCity(q as Pipeline, t0);
+      opts.onCity?.(city);
+    },
+  }) as Pipeline;
+  const c = city as City | null;
+  if (!c) throw new Error('transit stage did not run');
+  c.transit = p.transit;
   opts.onProgress?.('done', 1);
-  return city;
+  return c;
 }

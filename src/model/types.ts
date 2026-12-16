@@ -1,6 +1,6 @@
 import type { Vec2 } from '../core/geom';
 
-export const GENERATOR_VERSION = 5;
+export const GENERATOR_VERSION = 6;
 
 // ---- River courses (laid out by gen/courses.ts) ----
 export type Edge = 0 | 1 | 2 | 3; // 0 top (y=0), 1 right, 2 bottom, 3 left
@@ -80,4 +80,16 @@ export interface Plot { id: string; streetId: string; side: 1 | -1; s0: number; 
 export interface OpenSpace { id: string; kind: 'park' | 'cemetery' | 'playing_field'; polygon: Vec2[]; name?: string }
 export interface ShoppingArea { id: string; kind: 'hub' | 'high_street' | 'parade'; districtId: number; streetIds: string[]; name: string }
 export interface Transfer { id: string; kind: 'station_entrance' | 'landing' | 'footbridge'; roadNode: number; railNode?: number; waterNode?: number }
-export interface City { version: number; seed: number; size: number; centre: Vec2; terrain: Terrain; water: WaterBody[]; waterGraph: { nodes: WaterNode[]; edges: WaterEdge[] }; roads: Graph; rail: { nodes: RailNode[]; edges: RailEdge[]; lines: RailLine[] }; districts: District[]; streets: Street[]; plots: Plot[]; openSpaces: OpenSpace[]; shopping: ShoppingArea[]; transfers: Transfer[]; stats: { dwellings: number; residents: number; businessUnits: number; plots: number; genMs: number } }
+export type TransitMode = 'rail' | 'underground';
+/** A place to board: rail stops are `r<railNodeId>`, underground stops `u<n>`. `entrance` is a road node id. */
+export interface TransitStop { id: string; name: string; at: Vec2; entrance: number; routeIds: string[] /* sorted */; railNode?: number }
+/**
+ * A service: rail routes keep their line id (L1, LL1), underground routes are U1.. . A loop does not repeat its first
+ * stop in stopIds; its track ends back at stop 0. minutes[i] is the ride from stop i to i+1 (a loop's last entry
+ * closes it), so it has stopIds.length - 1 entries, or stopIds.length for a loop. headway is in minutes.
+ */
+export interface TransitRoute { id: string; mode: TransitMode; name: string; colour: string; stopIds: string[]; loop: boolean; headway: number; track: Vec2[]; minutes: number[] }
+/** A walk between two stops' entrances along the road graph (a < b). */
+export interface Interchange { a: string; b: string; metres: number; minutes: number }
+export interface TransitNetwork { routes: TransitRoute[]; stops: TransitStop[]; interchanges: Interchange[] }
+export interface City { version: number; seed: number; size: number; centre: Vec2; terrain: Terrain; water: WaterBody[]; waterGraph: { nodes: WaterNode[]; edges: WaterEdge[] }; roads: Graph; rail: { nodes: RailNode[]; edges: RailEdge[]; lines: RailLine[] }; districts: District[]; streets: Street[]; plots: Plot[]; openSpaces: OpenSpace[]; shopping: ShoppingArea[]; transfers: Transfer[]; transit: TransitNetwork | null /* null until the transit stage has run */; stats: { dwellings: number; residents: number; businessUnits: number; plots: number; genMs: number } }
