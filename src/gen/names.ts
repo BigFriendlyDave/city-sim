@@ -103,7 +103,7 @@ const STATION_STEP = 25;
  * straight towards the city centre (a terminus on the map edge or on water), else the district
  * with the nearest outline vertex. Never a made-up name.
  */
-function stationDistrict(p: Vec2, centre: Vec2, districts: District[], districtAt: (x: number, y: number) => number): number {
+export function stationDistrict(p: Vec2, centre: Vec2, districts: District[], districtAt: (x: number, y: number) => number): number {
   const L = dist(p, centre);
   const n = Math.max(1, Math.ceil(L / STATION_STEP));
   for (let i = 0; i <= n; i++) {

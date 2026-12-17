@@ -1,0 +1,165 @@
+import { describe, it, expect, beforeAll } from 'vitest';
+import { generateCity, runPipeline } from '../../src/gen/city';
+import type { Pipeline } from '../../src/gen/city';
+import { segIntersect } from '../../src/core/geom';
+import { segDist2 } from '../../src/gen/plotgeom';
+import { datan2 } from '../../src/core/dmath';
+import { buildWalkGraph, walkPath } from '../../src/transit/walk';
+import type { City, TransitRoute } from '../../src/model/types';
+import type { Water } from '../../src/gen/water';
+
+interface Case { what: string; city: City; w: Water; k: number }
+const full: Case[] = [];
+const small: Case[] = [];
+const mk = (seed: number, size: number): Case => ({
+  what: `${seed}@${size}`, city: generateCity(seed, { size }), w: (runPipeline(seed, { size, until: 'water' }) as Pipeline).w, k: size / 15000,
+});
+beforeAll(() => {
+  for (const s of [1, 8, 21]) full.push(mk(s, 15000));
+  for (const [s, z] of [[1, 4000], [1, 6000], [4, 6000], [12, 6000], [5, 3000]]) small.push(mk(s, z));
+}, 1_200_000);
+
+const ug = (c: City): TransitRoute[] => c.transit!.routes.filter((r) => r.mode === 'underground');
+const stopAt = (c: City, id: string) => c.transit!.stops.find((s) => s.id === id)!;
+const distToPolyline = (p: { x: number; y: number }, pts: { x: number; y: number }[]): number => {
+  let best = Infinity;
+  for (let i = 1; i < pts.length; i++) best = Math.min(best, segDist2(p.x, p.y, pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y));
+  return Math.sqrt(best);
+};
+
+describe('underground loop', () => {
+  it('full size has a loop of 12-16 stations', () => {
+    for (const { what, city } of full) {
+      const loops = ug(city).filter((r) => r.loop);
+      expect(loops.length, what).toBe(1);
+      expect(loops[0].stopIds.length, what).toBeGreaterThanOrEqual(12);
+      expect(loops[0].stopIds.length, what).toBeLessThanOrEqual(16);
+      expect(loops[0].minutes.length).toBe(loops[0].stopIds.length);
+    }
+  });
+
+  it('loop does not double back', () => {
+    for (const { what, city } of [...full, ...small]) {
+      for (const r of ug(city).filter((x) => x.loop)) {
+        const c = city.centre;
+        const ang = r.stopIds.map((id) => { const s = stopAt(city, id); return datan2(s.at.y - c.y, s.at.x - c.x); });
+        let total = 0;
+        const steps: number[] = [];
+        for (let i = 0; i < ang.length; i++) {
+          let d = ang[(i + 1) % ang.length] - ang[i];
+          while (d <= -Math.PI) d += 2 * Math.PI;
+          while (d > Math.PI) d -= 2 * Math.PI;
+          steps.push(d); total += d;
+        }
+        const dir = Math.sign(total);
+        for (const d of steps) expect(Math.sign(d), `${what} ${r.id}`).toBe(dir);
+        expect(Math.abs(Math.abs(total) - 2 * Math.PI), what).toBeLessThan(1e-6);
+        const t = r.track;
+        for (let i = 1; i < t.length; i++) {
+          for (let j = i + 2; j < t.length; j++) {
+            if (i === 1 && j === t.length - 1) continue; // the closing segment meets the first
+            expect(segIntersect(t[i - 1], t[i], t[j - 1], t[j]) !== null, `${what} ${r.id} self-crossing ${i} ${j}`).toBe(false);
+          }
+        }
+      }
+    }
+  });
+
+  it('loop crosses the river (both rivers in a Pittsburgh-like city)', () => {
+    for (const { what, city, w } of full) {
+      const loop = ug(city).find((r) => r.loop)!;
+      const regions = new Set(loop.stopIds.map((id) => w.region(stopAt(city, id).at)));
+      expect(regions.size, what).toBeGreaterThanOrEqual(w.bodies.some((b) => b.id === 'river-b') ? 3 : 2);
+    }
+  });
+
+  it('underground stations are dry with a same-bank entrance', () => {
+    for (const { what, city, w } of [...full, ...small]) {
+      for (const s of city.transit!.stops.filter((x) => x.id.startsWith('u'))) {
+        const e = city.roads.nodes[s.entrance];
+        expect(w.isWater(s.at.x, s.at.y), `${what} ${s.id}`).toBe(false);
+        expect(w.region(e), `${what} ${s.id}`).toBe(w.region(s.at));
+        expect(w.segmentWet(s.at, e), `${what} ${s.id}`).toBe(false);
+      }
+    }
+  });
+
+  it('no underground station on rail track', () => {
+    for (const { what, city, k } of [...full, ...small]) {
+      for (const s of city.transit!.stops.filter((x) => x.id.startsWith('u'))) {
+        for (const e of city.rail.edges) expect(distToPolyline(s.at, e.pts), `${what} ${s.id} rail ${e.id}`).toBeGreaterThanOrEqual(60 * k - 1e-6);
+      }
+    }
+  });
+
+  it('each underground route interchanges with rail', () => {
+    for (const { what, city } of [...full, ...small]) {
+      for (const r of ug(city)) {
+        const mine = new Set(r.stopIds);
+        const ok = city.transit!.interchanges.some((i) => (mine.has(i.a) && i.b.startsWith('r')) || (mine.has(i.b) && i.a.startsWith('r')));
+        expect(ok, `${what} ${r.id}`).toBe(true);
+      }
+    }
+  });
+
+  it('anchors on the centre\'s rail termini', () => {
+    for (const { what, city } of full) {
+      const loop = ug(city).find((r) => r.loop)!;
+      const termini = new Set(city.transit!.stops.filter((s) => s.railNode !== undefined && city.rail.nodes[s.railNode].station!.terminus).map((s) => s.id));
+      const mine = new Set(loop.stopIds);
+      const ok = city.transit!.interchanges.some((i) => (mine.has(i.a) && termini.has(i.b)) || (mine.has(i.b) && termini.has(i.a)));
+      expect(ok, what).toBe(true);
+    }
+  });
+
+  it('every route has at least 2 stops, small sizes', () => {
+    for (const { what, city } of small) {
+      expect(ug(city).length, what).toBeGreaterThanOrEqual(1);
+      for (const r of city.transit!.routes) expect(r.stopIds.length, `${what} ${r.id}`).toBeGreaterThanOrEqual(2);
+    }
+  });
+
+  it('keeps clear of the low-level tunnels', () => {
+    for (const { what, city, k } of [...full, ...small]) {
+      const tunnels = city.rail.edges.filter((e) => e.tunnel).map((e) => e.pts);
+      for (const r of ug(city)) {
+        let run = 0;
+        const t = r.track;
+        for (let i = 1; i < t.length; i++) {
+          const near = tunnels.some((pts) => distToPolyline(t[i], pts) < 25 * k);
+          const step = Math.hypot(t[i].x - t[i - 1].x, t[i].y - t[i - 1].y);
+          run = near ? run + step : 0;
+          expect(run, `${what} ${r.id} at ${i}`).toBeLessThanOrEqual(160 * k + 20);
+        }
+      }
+    }
+  });
+
+  it('names are unique among underground stops', () => {
+    for (const { what, city } of [...full, ...small]) {
+      const names = city.transit!.stops.filter((s) => s.id.startsWith('u')).map((s) => s.name);
+      expect(new Set(names).size, what).toBe(names.length);
+    }
+  });
+
+  it('underground ride minutes follow track length at 30 km/h', () => {
+    for (const { what, city } of full) {
+      for (const r of ug(city)) {
+        let len = 0;
+        for (let i = 1; i < r.track.length; i++) len += Math.hypot(r.track[i].x - r.track[i - 1].x, r.track[i].y - r.track[i - 1].y);
+        const sum = r.minutes.reduce((a, b) => a + b, 0);
+        expect(Math.abs(sum - (len / 1000 / 30) * 60), what).toBeLessThan(1e-6);
+        expect(r.headway).toBe(4);
+      }
+    }
+  });
+
+  it('entrances are walkable to the rail interchange', () => {
+    for (const { what, city } of full.slice(0, 1)) {
+      const g = buildWalkGraph(city.roads);
+      for (const i of city.transit!.interchanges) {
+        expect(walkPath(g, stopAt(city, i.a).entrance, stopAt(city, i.b).entrance, 150), `${what} ${i.a}-${i.b}`).not.toBeNull();
+      }
+    }
+  });
+});

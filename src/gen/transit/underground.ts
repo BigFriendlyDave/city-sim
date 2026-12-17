@@ -1,0 +1,364 @@
+import { dist, pointAtChainage, polylineLength } from '../../core/geom';
+import type { Vec2 } from '../../core/geom';
+import { datan2, dcos, dsin } from '../../core/dmath';
+import { deriveSeed, makeRng } from '../../core/rng';
+import { SpatialGrid } from '../../core/spatial';
+import type { TransitRoute, TransitStop } from '../../model/types';
+import type { Pipeline } from '../city';
+import { segDist2 } from '../plotgeom';
+import { stationDistrict } from '../names';
+import { minRadius } from '../router';
+import type { CostCtx } from '../rail/cost';
+import { buildWalkGraph, walkFrom } from '../../transit/walk';
+import { HEADWAY, INTERCHANGE_M, UNDERGROUND_KMH, minutesAt } from '../transit';
+
+/** Ring radius about the centre (m x k): reaches the central termini (about 800 m out at full size). */
+export const LOOP_R = 1350;
+/** Target station spacing (m x k). */
+export const UG_SPACING = 600;
+/** Extra ring slots over the target spacing. */
+const SPARE_SLOTS = 3;
+/** With fewer surviving stations there is no loop. */
+export const UG_MIN_LOOP = 6;
+/** No underground station this close to any rail track (m x k). */
+export const UG_RAIL_CLEAR = 60;
+/** Tunnel curve radius (m x k). */
+export const UG_RADIUS = 150;
+/** How far from the ring an anchor may pull a station (m x k). */
+export const ANCHOR_REACH = 300;
+/** A station that cannot stand at its ring point slides along the ring in these steps (m), up to half a spacing. */
+const SLIDE_STEP = 25;
+/** A station beside a rail stop stands at most this far off its entrance node, tried in these steps (m x k). */
+const RAIL_SITE_OFF = 90;
+const RAIL_SITE_STEP = 30;
+/** An entrance is a road node within this distance of the station (m x k). */
+const ENTRANCE_R = 250;
+/** The track may run within LL_NEAR (m x k) of a low-level tunnel for at most LL_RUN (m x k): a crossing at >= 30 deg. */
+const LL_NEAR = 25;
+const LL_RUN = 160;
+/** Sampling step (m) of the low-level clearance check. */
+const LL_SAMPLE = 10;
+/** The ring dips to a terminus over this bearing either side (degrees), linearly. */
+const DIP_W = 50;
+/** The ring passes this far beyond a main river's nearest point (m x k), tapering off over BULGE_W degrees of bearing either side, up to RIVER_CAP (m x k) from the centre. */
+const RIVER_PAST = 250;
+const BULGE_W = 45;
+const RIVER_CAP = 1900;
+/** Neighbouring stations at least this fraction of UG_SPACING apart; the line turns at most MAX_TURN degrees at a station. */
+const MIN_SEP = 0.5;
+const MAX_TURN = 70;
+/** Track points every CURVE_SAMPLE (m x k); its radius is measured over RADIUS_SAMPLE (m x k, at least 10 m). */
+const CURVE_SAMPLE = 20;
+const RADIUS_SAMPLE = 50;
+const LOOP_COLOUR = '#e8731a';
+const TWO_PI = 2 * 3.141592653589793;
+
+/**
+ * The centripetal Catmull-Rom curve from b to c (a and d its neighbours), sampled about every `step` metres,
+ * from b exactly to c exactly.
+ */
+export function catmullRom(a: Vec2, b: Vec2, c: Vec2, d: Vec2, step: number): Vec2[] {
+  const knot = (p: Vec2, q: Vec2): number => Math.max(1e-6, Math.sqrt(dist(p, q)));
+  const t0 = 0, t1 = knot(a, b), t2 = t1 + knot(b, c), t3 = t2 + knot(c, d);
+  const mix = (p: Vec2, q: Vec2, ta: number, tb: number, t: number): Vec2 => {
+    const u = (t - ta) / (tb - ta);
+    return { x: p.x + (q.x - p.x) * u, y: p.y + (q.y - p.y) * u };
+  };
+  const n = Math.max(2, Math.ceil(dist(b, c) / step));
+  const out: Vec2[] = [{ x: b.x, y: b.y }];
+  for (let i = 1; i < n; i++) {
+    const t = t1 + ((t2 - t1) * i) / n;
+    const a1 = mix(a, b, t0, t1, t), a2 = mix(b, c, t1, t2, t), a3 = mix(c, d, t2, t3, t);
+    const b1 = mix(a1, a2, t0, t2, t), b2 = mix(a2, a3, t1, t3, t);
+    out.push(mix(b1, b2, t1, t2, t));
+  }
+  out.push({ x: c.x, y: c.y });
+  return out;
+}
+
+export interface UndergroundPlan { routes: TransitRoute[]; stops: TransitStop[] }
+
+/** A place a station may serve, best first by prio: 0 terminus or low-level station, 1 rail, 2 hub, 3 high street, 4 parade. */
+interface Anchor { key: string; at: Vec2; prio: number; rail?: TransitStop; name?: string }
+/** A sited station: where it stands, its entrance road node, and what it serves. */
+interface Site { at: Vec2; entrance: number; anchor?: Anchor; ang: number }
+
+type Seg = [Vec2, Vec2];
+function segGrid(size: number, polylines: Vec2[][]): SpatialGrid<Seg> {
+  const g = new SpatialGrid<Seg>(size, 200);
+  for (const pts of polylines) {
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1], b = pts[i];
+      g.insert([a, b], { minX: Math.min(a.x, b.x), minY: Math.min(a.y, b.y), maxX: Math.max(a.x, b.x), maxY: Math.max(a.y, b.y) });
+    }
+  }
+  return g;
+}
+const within = (g: SpatialGrid<Seg>, p: Vec2, r: number): boolean => {
+  for (const [a, b] of g.query({ minX: p.x - r, minY: p.y - r, maxX: p.x + r, maxY: p.y + r })) {
+    if (segDist2(p.x, p.y, a.x, a.y, b.x, b.y) < r * r) return true;
+  }
+  return false;
+};
+
+/** Angle of v from `from`, in [0, 2pi) relative to `zero`. */
+const relAngle = (v: Vec2, c: Vec2, zero: number): number => {
+  let a = datan2(v.y - c.y, v.x - c.x) - zero;
+  while (a < 0) a += TWO_PI;
+  while (a >= TWO_PI) a -= TWO_PI;
+  return a;
+};
+
+/**
+ * The underground: a loop round the centre, its stations anchored on rail stations and shopping areas where the
+ * ring passes near them, else at the ring point; each dry, clear of rail track, with a same-bank entrance; the
+ * track routed in tunnel between them, clear of the low-level tunnels. No loop (empty plan) if fewer than
+ * UG_MIN_LOOP stations survive.
+ */
+export function planUnderground(seed: number, p: Pipeline, railStops: TransitStop[], ctx: CostCtx): UndergroundPlan {
+  const k = p.size / 15000;
+  const c = p.centre;
+  const R = LOOP_R * k;
+  const rng = makeRng(deriveSeed(seed, 'underground'));
+  const w = p.w;
+  const wg = buildWalkGraph(p.g);
+
+  const railSegs = segGrid(p.size, p.rail.edges.map((e) => e.pts));
+  const tunnelSegs = segGrid(p.size, p.rail.edges.filter((e) => e.tunnel).map((e) => e.pts));
+  const clear = UG_RAIL_CLEAR * k;
+  const walkable = new Uint8Array(p.g.nodes.length);
+  for (const e of p.g.edges) if (e.cls !== 'motorway') { walkable[e.a] = 1; walkable[e.b] = 1; }
+  const nodeGrid = new SpatialGrid<number>(p.size, 100);
+  for (const n of p.g.nodes) if (walkable[n.id]) nodeGrid.insert(n.id, { minX: n.x, minY: n.y, maxX: n.x, maxY: n.y });
+
+  // the ring's shape: radius R, dipping to each central terminus, bulging past each main river's nearest point
+  const bearing = (q: Vec2): number => { let t = datan2(q.y - c.y, q.x - c.x); if (t < 0) t += TWO_PI; return t; };
+  const adiff = (x: number, y: number): number => { let d = Math.abs(x - y) % TWO_PI; if (d > TWO_PI / 2) d = TWO_PI - d; return d; };
+  const termini = railStops.filter((s) => p.rail.nodes[s.railNode!].station!.terminus)
+    .sort((x, y) => dist(x.at, c) - dist(y.at, c) || (x.id < y.id ? -1 : 1)).slice(0, 2);
+  const bulges: { at: number; r: number }[] = [];
+  for (const b of w.bodies) {
+    if (b.id !== 'river' && b.id !== 'river-b') continue;
+    let bi = 0, bd = Infinity;
+    b.centreline.forEach((q, i) => { const d = dist(q, c); if (d < bd) { bd = d; bi = i; } });
+    bulges.push({ at: bearing(b.centreline[bi]), r: Math.min(RIVER_CAP * k, bd + b.width[bi] / 2 + RIVER_PAST * k) });
+  }
+  const dipW = DIP_W * (TWO_PI / 360), bulgeW = BULGE_W * (TWO_PI / 360);
+  const radiusAt = (t: number): number => {
+    let r = R;
+    for (const tm of termini) {
+      const d = adiff(t, bearing(tm.at));
+      if (d < dipW) r += (dist(tm.at, c) - R) * (1 - d / dipW);
+    }
+    for (const bg of bulges) {
+      const d = adiff(t, bg.at);
+      if (d < bulgeW) r = Math.max(r, R + (bg.r - R) * (1 - d / bulgeW));
+    }
+    return r;
+  };
+  let perimeter = 0;
+  for (let i = 0; i < 360; i++) perimeter += (radiusAt((i * TWO_PI) / 360) * TWO_PI) / 360;
+  // slots: a few more than the spacing gives, since water, track and sharp turns cost some (12-16 stations remain)
+  const N = Math.min(16, Math.max(12, Math.round(perimeter / (UG_SPACING * k)) + SPARE_SLOTS));
+  const sector = TWO_PI / N;
+  // slot 0 sits on the nearest terminus's bearing (it is always served), else at a seeded angle
+  const theta0 = termini.length ? bearing(termini[0].at) : rng.next() * sector;
+  const ringPt = (a: number): Vec2 => { const r = radiusAt(theta0 + a); return { x: c.x + r * dcos(theta0 + a), y: c.y + r * dsin(theta0 + a) }; };
+
+  const inBounds = (q: Vec2): boolean => q.x > 0 && q.y > 0 && q.x < p.size && q.y < p.size;
+  const entranceFor = (q: Vec2): number => {
+    const r = ENTRANCE_R * k;
+    const cands = nodeGrid.query({ minX: q.x - r, minY: q.y - r, maxX: q.x + r, maxY: q.y + r })
+      .map((id) => ({ id, d: dist(q, p.g.nodes[id]) })).filter((x) => x.d <= r)
+      .sort((a, b) => a.d - b.d || a.id - b.id);
+    const reg = w.region(q);
+    for (const { id } of cands) {
+      const n = p.g.nodes[id];
+      if (w.region(n) === reg && !w.segmentWet(q, n)) return id;
+    }
+    return -1;
+  };
+  const site = (q: Vec2, anchor?: Anchor, entrance = -1): Site | null => {
+    if (!inBounds(q) || w.isWater(q.x, q.y) || within(railSegs, q, clear)) return null;
+    const e = entrance >= 0 ? entrance : entranceFor(q);
+    return e < 0 ? null : { at: q, entrance: e, anchor, ang: relAngle(q, c, theta0) };
+  };
+  /**
+   * A station beside a rail stop: entered from a road node within the interchange walk of the stop's entrance,
+   * standing at that node or up to RAIL_SITE_OFF (m x k) off it (clear of the track), nearest `toward`, its bearing
+   * within [lo, hi).
+   */
+  const railSite = (a: Anchor, toward: Vec2, lo: number, hi: number): Site | null => {
+    const reach = walkFrom(wg, a.rail!.entrance, INTERCHANGE_M - 1);
+    const cands: { q: Vec2; node: number; d: number }[] = [];
+    for (const id of reach.keys()) {
+      const n = p.g.nodes[id];
+      for (let r = 0; r <= RAIL_SITE_OFF * k + 1e-9; r += RAIL_SITE_STEP * k) {
+        for (let j = 0; j < (r === 0 ? 1 : 8); j++) {
+          const t = (j * TWO_PI) / 8;
+          const q = { x: n.x + r * dcos(t), y: n.y + r * dsin(t) };
+          cands.push({ q, node: id, d: dist(q, toward) });
+        }
+      }
+    }
+    cands.sort((x, y) => x.d - y.d || x.node - y.node || x.q.x - y.q.x || x.q.y - y.q.y);
+    for (const { q, node } of cands) {
+      let ang = relAngle(q, c, theta0);
+      if (ang >= TWO_PI - sector / 2) ang -= TWO_PI;
+      if (ang < lo || ang >= hi) continue;
+      const nd = p.g.nodes[node];
+      if (w.region(nd) !== w.region(q) || w.segmentWet(q, nd)) continue;
+      const s = site(q, a, node);
+      if (s) return s;
+    }
+    return null;
+  };
+
+  // anchors
+  const anchors: Anchor[] = [];
+  for (const s of railStops) {
+    const st = p.rail.nodes[s.railNode!].station!;
+    anchors.push({ key: s.id, at: s.at, prio: st.terminus || st.underground ? 0 : 1, rail: s });
+  }
+  const prioOf = { hub: 2, high_street: 3, parade: 4 } as const;
+  for (const sh of p.shopping) {
+    let best: Vec2[] | null = null, bl = -1;
+    for (const id of sh.streetIds) {
+      const st = p.streets.find((x) => x.id === id);
+      if (st && st.line.length > 1) { const l = polylineLength(st.line); if (l > bl) { bl = l; best = st.line; } }
+    }
+    if (best) anchors.push({ key: sh.id, at: pointAtChainage(best, bl / 2).pt, prio: prioOf[sh.kind], name: sh.name });
+  }
+
+  // one station per slot: the termini on theirs first, then the best anchor near each other ring point, else the ring point
+  const used = new Set<string>();
+  const sites: (Site | null)[] = new Array(N).fill(null);
+  const slotOf = (q: Vec2): number => Math.round(relAngle(q, c, theta0) / sector) % N;
+  for (const tm of termini) {
+    const i = slotOf(tm.at);
+    if (sites[i]) continue;
+    const a = anchors.find((x) => x.key === tm.id)!;
+    let at = relAngle(tm.at, c, theta0);
+    if (at >= TWO_PI - sector / 2) at -= TWO_PI;
+    const s = railSite(a, tm.at, at - sector / 2, at + sector / 2);
+    if (s) { sites[i] = s; used.add(a.key); }
+  }
+  for (let i = 0; i < N; i++) {
+    if (sites[i]) continue;
+    const a = i * sector, lo = a - sector / 2, hi = a + sector / 2;
+    const P = ringPt(a);
+    const cands = anchors.filter((x) => {
+      if (used.has(x.key)) return false;
+      let ra = relAngle(x.at, c, theta0);
+      if (ra >= TWO_PI - sector / 2) ra -= TWO_PI;
+      return ra >= lo && ra < hi && dist(x.at, P) <= ANCHOR_REACH * k;
+    }).sort((x, y) => x.prio - y.prio || dist(x.at, P) - dist(y.at, P) || (x.key < y.key ? -1 : 1));
+    let s: Site | null = null;
+    for (const x of cands) {
+      s = x.rail ? railSite(x, P, lo, hi) : site(x.at, x);
+      if (s) {
+        let ra = s.ang;
+        if (ra >= TWO_PI - sector / 2) ra -= TWO_PI;
+        if (ra < lo || ra >= hi) s = null;
+      }
+      if (s) { used.add(x.key); break; }
+    }
+    for (let d = 0; !s && d <= (UG_SPACING * k) / 2; d += SLIDE_STEP) {
+      for (const sg of d === 0 ? [0] : [1, -1]) {
+        s = site(ringPt(a + (sg * d) / radiusAt(theta0 + a)));
+        if (s) break;
+      }
+    }
+    sites[i] = s;
+  }
+  // order by bearing from slot 0 (a station just before slot 0's bearing belongs at the end)
+  const ordered = (sites.filter((s) => s !== null) as Site[]).map((s) => ({ s, a: s.ang >= TWO_PI - sector / 2 ? s.ang - TWO_PI : s.ang }));
+  ordered.sort((x, y) => x.a - y.a);
+  // drop stations too close to the one before, or where the line would turn too sharply (a zigzag); never a terminus
+  let stations = ordered.map((o) => o.s);
+  const isTerminus = (x: Site): boolean => !!x.anchor?.rail && p.rail.nodes[x.anchor.rail.railNode!].station!.terminus;
+  for (let i = 1; i < stations.length && stations.length > UG_MIN_LOOP;) {
+    const prev = stations[i - 1];
+    if (dist(prev.at, stations[i].at) >= MIN_SEP * UG_SPACING * k) { i++; continue; }
+    // the later of a close pair goes, unless it is a terminus
+    stations = stations.filter((_, j) => j !== (isTerminus(stations[i]) ? i - 1 : i));
+  }
+  {
+    const m = stations.length;
+    const drop = new Set<number>();
+    for (let i = 0; i < m; i++) {
+      if (isTerminus(stations[i]) || drop.has((i + m - 1) % m) || m - drop.size <= UG_MIN_LOOP) continue;
+      const a = stations[(i + m - 1) % m].at, b = stations[i].at, d = stations[(i + 1) % m].at;
+      if (adiff(datan2(b.y - a.y, b.x - a.x), datan2(d.y - b.y, d.x - b.x)) > MAX_TURN * (TWO_PI / 360)) drop.add(i);
+    }
+    stations = stations.filter((_, j) => !drop.has(j));
+  }
+  // the track: a closed centripetal Catmull-Rom curve through the stations (it cannot loop between two of them);
+  // a piece tighter than the tunnel radius, or running along a low-level tunnel, drops a station (never a terminus)
+  const radius = UG_RADIUS * k;
+  const llRun = (pts: Vec2[], carry: number): number => {
+    let run = carry;
+    for (let i = 1; i < pts.length; i++) {
+      const l = dist(pts[i - 1], pts[i]);
+      const n = Math.max(1, Math.ceil(l / LL_SAMPLE));
+      for (let j = 1; j <= n; j++) {
+        const q = { x: pts[i - 1].x + ((pts[i].x - pts[i - 1].x) * j) / n, y: pts[i - 1].y + ((pts[i].y - pts[i - 1].y) * j) / n };
+        run = within(tunnelSegs, q, LL_NEAR * k) ? run + l / n : 0;
+        if (run > LL_RUN * k) return -1;
+      }
+    }
+    return run;
+  };
+  const pieces: Vec2[][] = [];
+  while (stations.length >= UG_MIN_LOOP) {
+    const m = stations.length;
+    pieces.length = 0;
+    let carry = 0, failed = -1;
+    for (let i = 0; i < m; i++) {
+      const j = (i + 1) % m;
+      const pts = catmullRom(stations[(i + m - 1) % m].at, stations[i].at, stations[j].at, stations[(j + 1) % m].at, CURVE_SAMPLE * k);
+      const run = minRadius(pts, Math.max(10, RADIUS_SAMPLE * k)) >= radius ? llRun(pts, carry) : -1;
+      if (run < 0) { failed = isTerminus(stations[j]) ? i : j; break; }
+      pieces.push(pts); carry = run;
+    }
+    if (failed < 0) break;
+    if (isTerminus(stations[failed])) return { routes: [], stops: [] };
+    stations = stations.filter((_, j) => j !== failed);
+  }
+  if (stations.length < UG_MIN_LOOP) return { routes: [], stops: [] };
+
+  // stops, named after their district; a repeat takes its shopping area's or street's name, then a compass suffix
+  const nodeStreet = new Map<number, string>();
+  for (const e of p.g.edges) {
+    if (e.cls === 'motorway' || !e.streetId) continue;
+    for (const n of [e.a, e.b]) if (!nodeStreet.has(n)) nodeStreet.set(n, e.streetId);
+  }
+  const taken = new Map<string, Vec2>();
+  const stops: TransitStop[] = stations.map((s, i) => {
+    const did = stationDistrict(s.at, c, p.districts, p.districtAt);
+    let name = p.districts.find((d) => d.id === did)?.name ?? 'Central';
+    if (taken.has(name)) {
+      const sid = nodeStreet.get(s.entrance);
+      const alt = s.anchor?.name ?? (sid ? p.streets.find((x) => x.id === sid)?.name : undefined);
+      if (alt && !taken.has(alt)) name = alt;
+    }
+    if (taken.has(name)) {
+      const o = taken.get(name)!;
+      const dx = s.at.x - o.x, dy = s.at.y - o.y;
+      const base = name;
+      const dirs = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? [' East', ' West'] : [' West', ' East']) : (dy > 0 ? [' South', ' North'] : [' North', ' South']);
+      name = `${base}${dirs[0]}`;
+      for (let n = 2; taken.has(name); n++) name = `${base}${dirs[0]} ${n}`;
+    }
+    taken.set(name, s.at);
+    return { id: `u${i + 1}`, name, at: s.at, entrance: s.entrance, routeIds: ['U1'] };
+  });
+  const track: Vec2[] = [];
+  for (const pc of pieces) for (let j = track.length ? 1 : 0; j < pc.length; j++) track.push(pc[j]);
+  const route: TransitRoute = {
+    id: 'U1', mode: 'underground', name: 'Circle', colour: LOOP_COLOUR, stopIds: stops.map((s) => s.id), loop: true,
+    headway: HEADWAY.underground, track, minutes: pieces.map((pc) => minutesAt(polylineLength(pc), UNDERGROUND_KMH)),
+  };
+  return { routes: [route], stops };
+}
+

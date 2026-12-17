@@ -3,6 +3,10 @@ import { buildWalkGraph, walkFrom } from '../transit/walk';
 import type { WalkGraph } from '../transit/walk';
 import type { Pipeline } from './city';
 import { railRoutes } from './transit/rail';
+import { planUnderground } from './transit/underground';
+import { GridFrame } from './rail/cost';
+import type { CostCtx } from './rail/cost';
+import { Mask } from './geomutil';
 
 /** Average speeds (km/h), stops included. */
 export const RAIL_KMH = 45;
@@ -16,7 +20,7 @@ export const INTERCHANGE_M = 150;
 /** Minutes to cover `metres` at `kmh`. */
 export const minutesAt = (metres: number, kmh: number): number => (metres / 1000 / kmh) * 60;
 
-/** Every pair of stops whose entrances lie within INTERCHANGE_M walk of each other, sorted by (a, b), with a < b. */
+/** Every pair of stops of different routes (sharing none) whose entrances lie within INTERCHANGE_M walk of each other, sorted by (a, b), with a < b. */
 export function findInterchanges(stops: TransitStop[], g: WalkGraph): Interchange[] {
   const atNode = new Map<number, TransitStop[]>();
   for (const s of stops) {
@@ -27,15 +31,22 @@ export function findInterchanges(stops: TransitStop[], g: WalkGraph): Interchang
   for (const s of stops) {
     for (const [node, metres] of walkFrom(g, s.entrance, INTERCHANGE_M)) {
       for (const o of atNode.get(node) ?? []) {
-        if (s.id < o.id) out.push({ a: s.id, b: o.id, metres, minutes: minutesAt(metres, WALK_KMH) });
+        if (s.id < o.id && !s.routeIds.some((r) => o.routeIds.includes(r))) out.push({ a: s.id, b: o.id, metres, minutes: minutesAt(metres, WALK_KMH) });
       }
     }
   }
   return out.sort((x, y) => (x.a < y.a ? -1 : x.a > y.a ? 1 : x.b < y.b ? -1 : x.b > y.b ? 1 : 0));
 }
 
-/** The transit network of a finished stage-1 city: rail routes and stops, and the walks between nearby stops. */
-export function buildTransit(_seed: number, p: Pipeline): TransitNetwork {
-  const { routes, stops } = railRoutes(p.rail, p.transfers);
+/** The transit network of a finished stage-1 city: rail and underground routes and stops, and the walks between nearby stops. */
+export function buildTransit(seed: number, p: Pipeline): TransitNetwork {
+  const rail = railRoutes(p.rail, p.transfers);
+  const ctx: CostCtx = {
+    size: p.size, k: p.size / 15000, t: p.t, water: p.w, grid: new GridFrame(p.gridPolygon),
+    roadMask: new Mask(p.size), railMask: new Mask(p.size),
+  };
+  const ug = planUnderground(seed, p, rail.stops, ctx);
+  const routes = [...rail.routes, ...ug.routes];
+  const stops = [...rail.stops, ...ug.stops];
   return { routes, stops, interchanges: findInterchanges(stops, buildWalkGraph(p.g)) };
 }

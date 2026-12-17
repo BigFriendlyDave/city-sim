@@ -49,4 +49,12 @@ describe('interchanges', () => {
     expect(r.map((i) => [i.a, i.b, i.metres])).toEqual([['r7', 'u2', 100], ['u2', 'u9', 100]]);
     expect(r[0].minutes).toBeCloseTo(100 / 1000 / 5 * 60, 9);
   });
+
+  it('pairs only stops of different routes', () => {
+    const g = buildWalkGraph(square());
+    const a = { ...stop('u1', 0), routeIds: ['U1'] }, b = { ...stop('u2', 1), routeIds: ['U1'] };
+    const c = { ...stop('r5', 3), routeIds: ['L1', 'U1'] }, d = { ...stop('r9', 2), routeIds: ['L2'] };
+    // u1-u2 and r5-u1 share U1 (100 m apart); r9 shares nothing and is 100 m from u2 and from r5
+    expect(findInterchanges([a, b, c, d], g).map((i) => [i.a, i.b])).toEqual([['r5', 'r9'], ['r9', 'u2']]);
+  });
 });
