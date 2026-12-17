@@ -1,6 +1,8 @@
 import type { Vec2 } from '../core/geom';
 import { SpatialGrid } from '../core/spatial';
 import type { City, RailNode, TransitMode, TransitStop } from '../model/types';
+import type { Journey } from '../transit/planner';
+import type { Camera } from './camera';
 import { entranceStreet, roadNodeById } from './picking';
 import { stationLabel, subwayLabel } from './search';
 import { STATION_PICK_PX } from './style';
@@ -83,4 +85,75 @@ export function makeStopPicker(city: City): (p: Vec2, mpp: number) => TransitSto
     }
     return best;
   };
+}
+
+/** Whole minutes, rounded up (a hair over a whole minute from float sums is not another minute). */
+const upMin = (m: number): number => Math.max(0, Math.ceil(m - 1e-9));
+
+/** The legs panel's rows: one per leg, then the total; each figure is rounded up on its own. */
+export function journeyRows(j: Journey | null, city: City): string[] {
+  if (!j) return ['No route found'];
+  const t = city.transit;
+  const stopById = new Map((t?.stops ?? []).map((s) => [s.id, s]));
+  const label = (id: string): string => {
+    const s = stopById.get(id);
+    if (!s) return id;
+    return s.railNode !== undefined ? stationLabel(s.name) : subwayLabel(s.name);
+  };
+  const name = (id: string): string => stopById.get(id)?.name ?? id;
+  const rows: string[] = [];
+  for (const l of j.legs) {
+    if (l.kind === 'walk') rows.push(`Walk ${upMin(l.minutes)} min`);
+    else if (l.kind === 'wait') rows.push(`Wait ${upMin(l.minutes)} min at ${label(l.stopId)}`);
+    else {
+      const r = t?.routes.find((x) => x.id === l.routeId);
+      rows.push(`${r?.name ?? l.routeId}: ${name(l.board)} → ${name(l.alight)}, ${l.stops} ${l.stops === 1 ? 'stop' : 'stops'}, ${upMin(l.minutes)} min`);
+    }
+  }
+  rows.push(`Total ${upMin(j.minutes)} min`);
+  return rows;
+}
+
+const WALK_COLOUR = '#4a4a4a';
+
+/** The journey over the tiles, in screen space: walks dotted grey, rides in the route colour, a dot at each end. */
+export function drawJourney(ctx: CanvasRenderingContext2D, cam: Camera, j: Journey, city: City): void {
+  const line = (pts: { x: number; y: number }[]) => {
+    ctx.beginPath();
+    pts.forEach((p, i) => { const q = cam.toScreen(p.x, p.y); if (i) ctx.lineTo(q.x, q.y); else ctx.moveTo(q.x, q.y); });
+    ctx.stroke();
+  };
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  let first: { x: number; y: number } | null = null;
+  let last: { x: number; y: number } | null = null;
+  for (const l of j.legs) {
+    if (l.kind === 'wait' || l.path.length < 2) continue;
+    first ??= l.path[0];
+    last = l.path[l.path.length - 1];
+    if (l.kind === 'walk') {
+      ctx.setLineDash([2, 4]);
+      ctx.strokeStyle = WALK_COLOUR;
+      ctx.lineWidth = 3;
+    } else {
+      ctx.setLineDash([]);
+      ctx.strokeStyle = city.transit?.routes.find((r) => r.id === l.routeId)?.colour ?? WALK_COLOUR;
+      ctx.lineWidth = 5;
+    }
+    line(l.path);
+  }
+  ctx.setLineDash([]);
+  for (const p of [first, last]) {
+    if (!p) continue;
+    const q = cam.toScreen(p.x, p.y);
+    ctx.beginPath();
+    ctx.arc(q.x, q.y, 6, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+    ctx.strokeStyle = WALK_COLOUR;
+    ctx.lineWidth = 3;
+    ctx.stroke();
+  }
+  ctx.restore();
 }

@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { generateCity } from '../../src/gen/city';
-import { makeStopPicker, stopForRailNode, stopInfo } from '../../src/map/transit';
+import { journeyRows, makeStopPicker, stopForRailNode, stopInfo } from '../../src/map/transit';
+import type { Journey } from '../../src/transit/planner';
 import type { City, TransitStop } from '../../src/model/types';
 
 let city: City;
@@ -56,5 +57,42 @@ describe('makeStopPicker', () => {
     const r = city.transit!.stops.find((s) => s.railNode !== undefined)!;
     expect(pick(r.at, 1)?.id ?? null).not.toBe(r.id);
     expect(makeStopPicker({ ...city, transit: null })(u[0].at, 1)).toBeNull();
+  });
+});
+
+describe('journeyRows', () => {
+  it('journey rows', () => {
+    const loop = city.transit!.routes.find((r) => r.loop)!;
+    const [a, b, c] = [loop.stopIds[0], loop.stopIds[1], loop.stopIds[3]].map(stop);
+    const p = { x: 0, y: 0 };
+    const j: Journey = {
+      minutes: 16.3,
+      legs: [
+        { kind: 'walk', from: p, to: a.at, minutes: 5.2, path: [p, a.at] },
+        { kind: 'wait', stopId: a.id, routeId: loop.id, minutes: 2 },
+        { kind: 'ride', routeId: loop.id, board: a.id, alight: c.id, stops: 3, minutes: 8.1, path: [a.at, b.at, c.at] },
+        { kind: 'walk', from: c.at, to: p, minutes: 1.0, path: [c.at, p] },
+      ],
+    };
+    expect(loop.name).toBe('Circle');
+    expect(journeyRows(j, city)).toEqual([
+      'Walk 6 min',
+      `Wait 2 min at ${a.name} Subway`,
+      `Circle: ${a.name} → ${c.name}, 3 stops, 9 min`,
+      'Walk 1 min',
+      'Total 17 min',
+    ]);
+  });
+
+  it('no journey', () => {
+    expect(journeyRows(null, city)).toEqual(['No route found']);
+  });
+
+  it('a rail wait names the station', () => {
+    const l1 = city.transit!.routes.find((r) => r.id === 'L1')!;
+    const s = stop(l1.stopIds[0]);
+    const rows = journeyRows({ minutes: 7.5, legs: [{ kind: 'wait', stopId: s.id, routeId: 'L1', minutes: 7.5 }] }, city);
+    expect(rows[0]).toMatch(/^Wait 8 min at .*(Station|Central)$/);
+    expect(rows[1]).toBe('Total 8 min');
   });
 });

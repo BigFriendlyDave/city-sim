@@ -108,6 +108,28 @@ try {
   await page.waitForFunction(() => document.getElementById('panel').hidden, null, { timeout: 5000 });
   console.log('panel cleared on water click');
 
+  // a journey: from an underground stop to the sample address, once the network has arrived
+  await page.waitForFunction(() => !!window.__city.transit, null, { timeout: 120000 });
+  const ugName = await page.evaluate(() => {
+    const t = window.__city.transit;
+    const r = t.routes.find((x) => x.loop) ?? t.routes.find((x) => x.mode === 'underground');
+    return t.stops.find((x) => x.id === r.stopIds[0]).name;
+  });
+  await page.click('#journeybtn');
+  await page.fill('#from', ugName);
+  await page.waitForSelector('#journey .results:not([hidden]) .row', { timeout: 5000 });
+  await page.locator('#journey .results .row', { hasText: `${ugName} Subway` }).first().dispatchEvent('mousedown');
+  assert((await page.inputValue('#from')) === `${ugName} Subway`, 'From shows the chosen stop');
+  await page.fill('#to', addr);
+  await page.waitForSelector('#journey .results:not([hidden]) .row', { timeout: 5000 });
+  await page.press('#to', 'Enter');
+  await page.waitForFunction(() => document.getElementById('panel').textContent.includes('Total'), null, { timeout: 30000 });
+  const legs = await page.$$eval('#panel ol.legs li', (li) => li.map((x) => x.textContent));
+  assert(legs.length >= 2 && legs[legs.length - 1].startsWith('Total '), 'journey legs end with the total');
+  console.log('journey:', legs.join(' | '));
+  await page.screenshot({ path: path.join(shotDir, 'journey7.png') });
+  assert(errors.length === 0, 'page errors after the journey: ' + errors.join('; '));
+
   // new city
   const before = await page.textContent('#stats');
   await page.fill('#seed', '8');

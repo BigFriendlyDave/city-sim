@@ -9,7 +9,8 @@ import { drawLabels } from './map/labels';
 import { makePicker, makeStationPicker } from './map/picking';
 import { SearchIndex, type SearchResult } from './map/search';
 import { createUI } from './map/ui';
-import { makeStopPicker, stopInfo } from './map/transit';
+import { drawJourney, makeStopPicker, stopInfo } from './map/transit';
+import type { Journey } from './transit/planner';
 
 declare global {
   interface Window { __cityReady?: boolean; __city?: City; __cam?: Camera; __tiles?: TileCache; __debug?: { sampleAddress(): string } }
@@ -53,6 +54,9 @@ let pickStop: ((p: { x: number; y: number }, mpp: number) => TransitStop | null)
 /** The selected station: an underground stop, or a rail node (whose stop may not have arrived yet). */
 let selectedStation: { stop: TransitStop | null; node?: RailNode; at: { x: number; y: number } } | null = null;
 let drawnOnce = false;
+/** The journey on the map, and the number of the latest plan request (older answers are dropped). */
+let journey: Journey | null = null;
+let planSeq = 0;
 let sig: number[] = [];
 
 function draw() {
@@ -109,6 +113,7 @@ function draw() {
     ctx.fill();
     ctx.stroke();
   }
+  if (city && journey) drawJourney(ctx, cam, journey, city);
   if (city) drawLabels(ctx, city, cam);
   if (selectedStation) {
     const q = cam.toScreen(selectedStation.at.x, selectedStation.at.y);
@@ -249,7 +254,28 @@ const ui = createUI(document.getElementById('app')!, {
   newCity: (input) => start(input, true),
   search: (q) => index?.search(q) ?? [],
   choose: flyToResult,
+  plan: planJourney,
 });
+
+function planJourney(from: SearchResult, to: SearchResult) {
+  if (!city) return;
+  const c = city;
+  const seq = ++planSeq;
+  journey = null;
+  // before the network arrives the worker queues the request and answers once it is built
+  ui.showJourney(null, c, c.transit ? 'Planning…' : 'Timetables loading…');
+  dirty = true;
+  client.plan(from.at, to.at).then((j) => {
+    if (seq !== planSeq || city !== c) return;
+    journey = j;
+    ui.showJourney(j, c);
+    dirty = true;
+  }, (err) => {
+    if (err instanceof Error && err.message === 'superseded') return;
+    if (seq !== planSeq || city !== c) return;
+    ui.showJourney(null, c, `Planning failed: ${err?.message ?? err}`);
+  });
+}
 
 /** The network arrives after the map: draw it, search it, and refresh an open station panel. */
 function onTransit(t: TransitNetwork) {
@@ -275,7 +301,7 @@ function start(input: string, refit: boolean) {
   fillEl.style.width = '0';
   window.__cityReady = false;
   drawnOnce = false;
-  cache = null; city = null; pick = null; pickStation = null; pickStop = null; index = null; selected = null; selectedStation = null;
+  cache = null; city = null; pick = null; pickStation = null; pickStop = null; index = null; journey = null; planSeq++; selected = null; selectedStation = null;
   dirty = true;
   client.generate(seedFromInput(text), size, (stage, frac) => {
     stageEl.textContent = `Generating city: ${stage}`;

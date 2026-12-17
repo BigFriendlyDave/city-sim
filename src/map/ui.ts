@@ -2,7 +2,8 @@ import { formatAddress } from '../gen/addressing';
 import { subUnits } from '../gen/units';
 import type { City, Plot } from '../model/types';
 import type { SearchResult } from './search';
-import type { StopInfo } from './transit';
+import { journeyRows, type StopInfo } from './transit';
+import type { Journey } from '../transit/planner';
 
 export const SUBUNIT_COLLAPSE_OVER = 6;
 
@@ -10,6 +11,8 @@ export interface UIHooks {
   newCity(input: string): void;
   search(q: string): SearchResult[];
   choose(r: SearchResult): void;
+  /** Both ends of the Journey box are chosen. */
+  plan(from: SearchResult, to: SearchResult): void;
 }
 
 export interface UI {
@@ -18,6 +21,8 @@ export interface UI {
   showPlot(plot: Plot | null, city: City | null): void;
   /** The station panel, for rail and underground stops alike; null hides it. */
   showStop(info: StopInfo | null): void;
+  /** The legs panel; with a status (loading, planning) that is shown in place of the legs. */
+  showJourney(j: Journey | null, city: City, status?: string): void;
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, id?: string, cls?: string): HTMLElementTagNameMap[K] {
@@ -25,6 +30,49 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, id?: string, cls?: st
   if (id) e.id = id;
   if (cls) e.className = cls;
   return e;
+}
+
+/**
+ * A search dropdown under `input`: results as you type, arrow keys, Enter for the highlighted (or first) result,
+ * Escape and blur close it. Returns the wrapper holding the input and its dropdown.
+ */
+export function attachSearch(input: HTMLInputElement, search: (q: string) => SearchResult[], onChoose: (r: SearchResult) => void, dropId?: string): HTMLDivElement {
+  const wrap = el('div', undefined, 'searchwrap');
+  const drop = el('div', dropId, 'results');
+  drop.hidden = true;
+  input.autocomplete = 'off';
+  wrap.append(input, drop);
+  let results: SearchResult[] = [];
+  let active = -1;
+  const closeDrop = (): void => { drop.hidden = true; drop.textContent = ''; results = []; active = -1; };
+  const choose = (r: SearchResult): void => { closeDrop(); input.value = r.label; onChoose(r); };
+  const highlight = (): void => {
+    [...drop.children].forEach((c, i) => c.classList.toggle('active', i === active));
+  };
+  input.addEventListener('input', () => {
+    results = search(input.value);
+    active = -1;
+    drop.textContent = '';
+    drop.hidden = results.length === 0;
+    results.forEach((r) => {
+      const row = el('div', undefined, 'row');
+      row.textContent = r.label;
+      row.addEventListener('mousedown', (e) => { e.preventDefault(); choose(r); });
+      drop.append(row);
+    });
+  });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown' && results.length) { active = (active + 1) % results.length; highlight(); e.preventDefault(); }
+    else if (e.key === 'ArrowUp' && results.length) { active = (active - 1 + results.length) % results.length; highlight(); e.preventDefault(); }
+    else if (e.key === 'Enter') {
+      // fresh results: the dropdown may be stale if the index was not ready on the last keystroke
+      const rs = results.length ? results : search(input.value);
+      const r = rs[active >= 0 ? active : 0];
+      if (r) choose(r);
+    } else if (e.key === 'Escape') closeDrop();
+  });
+  input.addEventListener('blur', () => setTimeout(closeDrop, 100));
+  return wrap;
 }
 
 const cap = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1).replace(/_/g, ' ');
@@ -40,52 +88,44 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
   const search = el('input', 'search');
   search.type = 'search';
   search.placeholder = 'Search address, street, district or station';
-  search.autocomplete = 'off';
   search.setAttribute('aria-label', 'Search');
-  const drop = el('div', 'results');
-  drop.hidden = true;
+  const journeyBtn = el('button', 'journeybtn');
+  journeyBtn.textContent = 'Journey';
   const stats = el('div', 'stats');
   const panel = el('div', 'panel');
   panel.hidden = true;
-  const searchWrap = el('div', 'searchwrap');
-  searchWrap.append(search, drop);
-  bar.append(seed, btn, searchWrap);
-  root.append(bar, stats, panel);
+  const searchWrap = attachSearch(search, hooks.search, hooks.choose, 'results');
+  searchWrap.id = 'searchwrap';
+
+  // the Journey box: From and To, each a search box; both chosen -> plan
+  const jbox = el('div', 'journey');
+  jbox.hidden = true;
+  let fromR: SearchResult | null = null;
+  let toR: SearchResult | null = null;
+  const tryPlan = (): void => { if (fromR && toR) hooks.plan(fromR, toR); };
+  const end = (id: string, label: string, set: (r: SearchResult | null) => void): HTMLDivElement => {
+    const input = el('input', id);
+    input.type = 'search';
+    input.placeholder = label;
+    input.setAttribute('aria-label', label);
+    input.addEventListener('input', () => set(null));
+    return attachSearch(input, hooks.search, (r) => { set(r); tryPlan(); });
+  };
+  jbox.append(
+    end('from', 'From', (r) => { fromR = r; }),
+    end('to', 'To', (r) => { toR = r; }),
+  );
+  journeyBtn.addEventListener('click', () => {
+    jbox.hidden = !jbox.hidden;
+    if (!jbox.hidden) (jbox.querySelector('#from') as HTMLInputElement).focus();
+  });
+
+  bar.append(seed, btn, searchWrap, journeyBtn);
+  root.append(bar, jbox, stats, panel);
 
   const submitSeed = (): void => hooks.newCity(seed.value);
   btn.addEventListener('click', submitSeed);
   seed.addEventListener('keydown', (e) => { if (e.key === 'Enter') submitSeed(); });
-
-  let results: SearchResult[] = [];
-  let active = -1;
-  const closeDrop = (): void => { drop.hidden = true; drop.textContent = ''; results = []; active = -1; };
-  const choose = (r: SearchResult): void => { closeDrop(); search.value = r.label; hooks.choose(r); };
-  const highlight = (): void => {
-    [...drop.children].forEach((c, i) => c.classList.toggle('active', i === active));
-  };
-  search.addEventListener('input', () => {
-    results = hooks.search(search.value);
-    active = -1;
-    drop.textContent = '';
-    drop.hidden = results.length === 0;
-    results.forEach((r) => {
-      const row = el('div', undefined, 'row');
-      row.textContent = r.label;
-      row.addEventListener('mousedown', (e) => { e.preventDefault(); choose(r); });
-      drop.append(row);
-    });
-  });
-  search.addEventListener('keydown', (e) => {
-    if (e.key === 'ArrowDown' && results.length) { active = (active + 1) % results.length; highlight(); e.preventDefault(); }
-    else if (e.key === 'ArrowUp' && results.length) { active = (active - 1 + results.length) % results.length; highlight(); e.preventDefault(); }
-    else if (e.key === 'Enter') {
-      // fresh results: the dropdown may be stale if the index was not ready on the last keystroke
-      const rs = results.length ? results : hooks.search(search.value);
-      const r = rs[active >= 0 ? active : 0];
-      if (r) choose(r);
-    } else if (e.key === 'Escape') closeDrop();
-  });
-  search.addEventListener('blur', () => setTimeout(closeDrop, 100));
 
   return {
     setSeed(text) { seed.value = text; },
@@ -93,6 +133,17 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
       if (!city) { stats.textContent = 'Generating…'; return; }
       const s = city.stats;
       stats.textContent = `${Math.round(s.residents).toLocaleString('en-GB')} residents · ${s.dwellings.toLocaleString('en-GB')} dwellings · ${s.plots.toLocaleString('en-GB')} plots · generated in ${(s.genMs / 1000).toFixed(1)} s`;
+    },
+    showJourney(j, city, status) {
+      panel.textContent = '';
+      panel.hidden = false;
+      const h = el('h2');
+      h.textContent = 'Journey';
+      panel.append(h);
+      const rows = status ? [status] : journeyRows(j, city);
+      const list = el('ol', undefined, 'legs');
+      for (const r of rows) { const li = el('li'); li.textContent = r; list.append(li); }
+      panel.append(list);
     },
     showStop(info) {
       panel.textContent = '';
