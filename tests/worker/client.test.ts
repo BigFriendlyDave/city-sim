@@ -87,4 +87,25 @@ describe('CityClient', () => {
     w.onerror?.({ message: 'boom' });
     await expect(p).rejects.toThrow('boom');
   });
+
+  it('a failure after the city rejects plans with its message, and says so once', async () => {
+    const w = new FakeWorker();
+    const client = new CityClient(() => w);
+    const failed: string[] = [];
+    const p = client.generate(1, 3000, () => {}, () => {}, (msg) => failed.push(msg));
+    const id = w.posted[0].jobId;
+    w.emit({ type: 'city', jobId: id, city: { seed: 1 } });
+    await p;
+    const j1 = client.plan({ x: 1, y: 2 }, { x: 3, y: 4 }).then(() => 'ok', (e) => (e as Error).message);
+    // one plan fails on its own: only that one is rejected
+    w.emit({ type: 'error', jobId: id, reqId: w.posted[1].reqId, message: 'bad point' });
+    expect(await j1).toBe('bad point');
+    expect(failed).toEqual([]);
+    // the network fails: pending and later plans are rejected with the message
+    const j2 = client.plan({ x: 1, y: 2 }, { x: 3, y: 4 }).then(() => 'ok', (e) => (e as Error).message);
+    w.emit({ type: 'error', jobId: id, message: 'transit stage threw' });
+    expect(await j2).toBe('timetables unavailable: transit stage threw');
+    expect(failed).toEqual(['transit stage threw']);
+    expect(await client.plan({ x: 0, y: 0 }, { x: 1, y: 1 }).then(() => 'ok', (e) => (e as Error).message)).toBe('timetables unavailable: transit stage threw');
+  });
 });

@@ -46,7 +46,6 @@ export function railRoutes(
         s = { id: `r${id}`, name: n.station.name, at: { x: n.x, y: n.y }, entrance, routeIds: [], railNode: id };
         stops.set(id, s);
       }
-      s.routeIds.push(line.id);
     };
     for (let i = 0; i < line.nodeIds.length; i++) {
       const a = line.nodeIds[i];
@@ -61,11 +60,14 @@ export function railRoutes(
       }
       visit(a);
     }
+    // a line with one station carries nobody anywhere: no route (its station is a stop only if another line serves it)
+    if (stopIds.length < 2) return;
+    for (const id of stopIds) stops.get(+id.slice(1))!.routeIds.push(line.id);
     routes.push({
       id: line.id, mode: 'rail', name: `Line ${line.id}`, colour: RAIL_COLOURS[li % RAIL_COLOURS.length],
       stopIds, loop: false, headway: HEADWAY[line.kind], track: track.slice(first, last + 1), minutes,
     });
   });
   for (const s of stops.values()) s.routeIds.sort();
-  return { routes, stops: [...stops.values()].sort((a, b) => (a.railNode! - b.railNode!)) };
+  return { routes, stops: [...stops.values()].filter((s) => s.routeIds.length > 0).sort((a, b) => (a.railNode! - b.railNode!)) };
 }

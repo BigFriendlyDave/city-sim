@@ -25,6 +25,8 @@ export interface UI {
   showJourney(j: Journey | null, city: City, status?: string): void;
   /** Empty the From and To boxes and forget their choices (a new city: the old places mean nothing there). */
   resetJourney(): void;
+  /** The network or the planner failed after the map appeared: say so beside the stats. */
+  setTransitFailed(message: string): void;
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, id?: string, cls?: string): HTMLElementTagNameMap[K] {
@@ -131,9 +133,14 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
   return {
     setSeed(text) { seed.value = text; },
     setStats(city) {
+      stats.title = '';
       if (!city) { stats.textContent = 'Generating…'; return; }
       const s = city.stats;
       stats.textContent = `${Math.round(s.residents).toLocaleString('en-GB')} residents · ${s.dwellings.toLocaleString('en-GB')} dwellings · ${s.plots.toLocaleString('en-GB')} plots · generated in ${(s.genMs / 1000).toFixed(1)} s`;
+    },
+    setTransitFailed(message) {
+      stats.textContent += ' · timetables unavailable';
+      stats.title = message;
     },
     resetJourney() {
       fromR = null;

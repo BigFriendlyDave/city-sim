@@ -19,8 +19,9 @@ describe('transit network: rail routes', () => {
   it('rail routes mirror rail lines', () => {
     for (const [what, city] of cities) {
       const routes = city.transit!.routes.filter((r) => r.mode === 'rail');
-      expect(routes.map((r) => r.id), what).toEqual(city.rail.lines.map((l) => l.id));
-      for (const l of city.rail.lines) {
+      const lines = city.rail.lines.filter((l) => l.nodeIds.filter((id) => city.rail.nodes[id].station).length >= 2);
+      expect(routes.map((r) => r.id), what).toEqual(lines.map((l) => l.id));
+      for (const l of lines) {
         const r = routes.find((x) => x.id === l.id)!;
         const stations = l.nodeIds.filter((id) => city.rail.nodes[id].station).map((id) => `r${id}`);
         expect(r.stopIds, `${what} ${l.id}`).toEqual(stations);
@@ -61,6 +62,16 @@ describe('transit network: rail routes', () => {
       for (const s of city.transit!.stops) expect(s.routeIds).toEqual([...s.routeIds].sort());
     }
   });
+});
+
+describe('transit network: short rail lines', () => {
+  it('a rail line with one station is not a route, and no stop is left without one', () => {
+    const c = generateCity(19, { size: 3000 });
+    const t = c.transit!;
+    for (const r of t.routes) expect(r.stopIds.length, r.id).toBeGreaterThanOrEqual(2);
+    for (const s of t.stops) expect(s.routeIds.length, s.id).toBeGreaterThan(0);
+    for (const s of t.stops) for (const id of s.routeIds) expect(t.routes.some((r) => r.id === id && r.stopIds.includes(s.id)), `${s.id} ${id}`).toBe(true);
+  }, 60_000);
 });
 
 describe('transit network: interchanges', () => {

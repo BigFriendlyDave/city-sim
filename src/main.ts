@@ -262,6 +262,9 @@ function planJourney(from: SearchResult, to: SearchResult) {
   const c = city;
   const seq = ++planSeq;
   journey = null;
+  // the journey takes the panel: a station selected before no longer owns it (nor is it refreshed when transit arrives)
+  selected = null;
+  selectedStation = null;
   // before the network arrives the worker queues the request and answers once it is built
   ui.showJourney(null, c, c.transit ? 'Planning…' : 'Timetables loading…');
   dirty = true;
@@ -283,6 +286,8 @@ function onTransit(t: TransitNetwork) {
   city.transit = t;
   cache.setTransit(t);
   index.addTransit(t);
+  const warm = index;
+  setTimeout(() => warm.search('a', 1), 300); // rebuild the index with the stops off the next keystroke
   pickStop = makeStopPicker(city);
   if (selectedStation?.node) selectStation(selectedStation.node);
   dirty = true;
@@ -307,7 +312,10 @@ function start(input: string, refit: boolean) {
   client.generate(seedFromInput(text), size, (stage, frac) => {
     stageEl.textContent = `Generating city: ${stage}`;
     fillEl.style.width = `${Math.round(frac * 100)}%`;
-  }, onTransit).then((c) => {
+  }, onTransit, (msg) => {
+    console.warn('timetables unavailable:', msg);
+    ui.setTransitFailed(msg);
+  }).then((c) => {
     progressEl.style.display = 'none';
     city = c;
     window.__city = c;
