@@ -102,7 +102,8 @@ function riverWidth(u: number): number {
 }
 
 
-function rasterise(polys: Vec2[][], size: number): { isWater(x: number, y: number): boolean; segmentWet(a: Vec2, b: Vec2): boolean } {
+/** A nonzero-winding water mask of the polygons on a MASK_CELL grid (exported for the journey planner's snapping). */
+export function rasterise(polys: Vec2[][], size: number): { isWater(x: number, y: number): boolean; segmentWet(a: Vec2, b: Vec2): boolean } {
   const n = Math.ceil(size / MASK_CELL);
   const mask = new Uint8Array(n * n);
   const xsb: number[] = [];

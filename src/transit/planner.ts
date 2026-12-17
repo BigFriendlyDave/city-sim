@@ -1,8 +1,9 @@
-import { dist, segIntersect } from '../core/geom';
+import { dist } from '../core/geom';
 import type { Vec2 } from '../core/geom';
 import { SpatialGrid } from '../core/spatial';
 import type { City, TransitRoute } from '../model/types';
 import { WALK_KMH } from '../gen/transit';
+import { rasterise } from '../gen/water';
 import { buildWalkGraph, MinHeap } from './walk';
 import type { WalkGraph } from './walk';
 
@@ -15,10 +16,9 @@ export interface Journey { legs: Leg[]; minutes: number }
 /** A point snaps to a road node at most this far away (m). */
 const SNAP_R = 500;
 /** ...choosing among this many nearest nodes the one reached crossing the fewest water outlines. */
-const SNAP_CANDS = 8;
+const SNAP_CANDS = 32;
 const WALK_MPM = (WALK_KMH * 1000) / 60;
 
-type Seg = [Vec2, Vec2];
 
 /**
  * The planner's graph: road nodes 0..n-1 (walking), then one platform state per (route, direction, stop):
@@ -41,7 +41,8 @@ export interface JourneyGraph {
   /** Track vertex index of each route's stops. */
   stopAt: number[][];
   nodeGrid: SpatialGrid<number>;
-  waterSegs: SpatialGrid<Seg>;
+  /** The city's water, filled as stage 1 fills it (nonzero winding on a 10 m grid). */
+  water: ReturnType<typeof rasterise>;
 }
 
 export function buildJourneyGraph(city: City): JourneyGraph {
@@ -90,34 +91,47 @@ export function buildJourneyGraph(city: City): JourneyGraph {
   for (let i = 0; i < n; i++) {
     if (wg.adjStart[i + 1] > wg.adjStart[i]) nodeGrid.insert(i, { minX: wg.xs[i], minY: wg.ys[i], maxX: wg.xs[i], maxY: wg.ys[i] });
   }
-  const waterSegs = new SpatialGrid<Seg>(city.size, 200);
-  for (const b of city.water) {
-    const poly = b.polygon;
-    for (let i = 0; i < poly.length; i++) {
-      const a = poly[i], c = poly[(i + 1) % poly.length];
-      waterSegs.insert([a, c], { minX: Math.min(a.x, c.x), minY: Math.min(a.y, c.y), maxX: Math.max(a.x, c.x), maxY: Math.max(a.y, c.y) });
-    }
-  }
-  return { city, wg, n, route, dir, idx, next, nextMin, entrance, board, stopAt, nodeGrid, waterSegs };
+  const water = rasterise(city.water.map((b) => b.polygon), city.size);
+  return { city, wg, n, route, dir, idx, next, nextMin, entrance, board, stopAt, nodeGrid, water };
 }
 
 /**
- * The road node a point is walked to: of the SNAP_CANDS nearest walkable nodes within SNAP_R, the one whose straight
- * line from the point crosses the fewest water outlines (so the same bank), then the nearest; null if none.
+ * The road node a point is walked to: the nearest of the SNAP_CANDS nearest walkable nodes within SNAP_R whose
+ * straight line from the point stays dry (so the same bank). A point in the water first leaves it for the nearest dry
+ * ground (counted in metres). With no dry line, the nearest node; null if there is no node at all.
  */
 export function snapPoint(g: JourneyGraph, p: Vec2): { node: number; metres: number } | null {
+  let from = p, extra = 0;
+  if (g.water.isWater(p.x, p.y)) {
+    const dry = nearestDry(g, p);
+    if (dry) { from = dry; extra = dist(p, dry); }
+  }
   const r = SNAP_R;
-  const cands = g.nodeGrid.query({ minX: p.x - r, minY: p.y - r, maxX: p.x + r, maxY: p.y + r })
-    .map((id) => ({ id, d: dist(p, { x: g.wg.xs[id], y: g.wg.ys[id] }) })).filter((c) => c.d <= r)
+  const cands = g.nodeGrid.query({ minX: from.x - r, minY: from.y - r, maxX: from.x + r, maxY: from.y + r })
+    .map((id) => ({ id, d: dist(from, { x: g.wg.xs[id], y: g.wg.ys[id] }) })).filter((c) => c.d <= r)
     .sort((a, b) => a.d - b.d || a.id - b.id).slice(0, SNAP_CANDS);
-  let best: { node: number; metres: number } | null = null, bestX = Infinity;
-  for (const c of cands) {
-    const q = { x: g.wg.xs[c.id], y: g.wg.ys[c.id] };
-    let x = 0;
-    for (const [a, b] of g.waterSegs.query({ minX: Math.min(p.x, q.x), minY: Math.min(p.y, q.y), maxX: Math.max(p.x, q.x), maxY: Math.max(p.y, q.y) })) {
-      if (segIntersect(p, q, a, b)) x++;
+  if (!cands.length) return null;
+  const pick = cands.find((c) => !g.water.segmentWet(from, { x: g.wg.xs[c.id], y: g.wg.ys[c.id] })) ?? cands[0];
+  return { node: pick.id, metres: extra + pick.d };
+}
+
+/** The nearest dry point to a point in the water, searched in growing square rings of 10 m cells up to SNAP_R. */
+function nearestDry(g: JourneyGraph, p: Vec2): Vec2 | null {
+  const C = 10;
+  const ci = Math.floor(p.x / C), cj = Math.floor(p.y / C);
+  let best: Vec2 | null = null, bestD = Infinity;
+  for (let ring = 1; ring * C <= SNAP_R + C; ring++) {
+    // once a dry cell is found, rings further out than its distance cannot be nearer
+    if (best && (ring - 1) * C > bestD) break;
+    for (let dj = -ring; dj <= ring; dj++) {
+      for (let di = -ring; di <= ring; di++) {
+        if (Math.max(Math.abs(di), Math.abs(dj)) !== ring) continue;
+        const q = { x: (ci + di + 0.5) * C, y: (cj + dj + 0.5) * C };
+        if (q.x < 0 || q.y < 0 || q.x > g.city.size || q.y > g.city.size || g.water.isWater(q.x, q.y)) continue;
+        const d = dist(p, q);
+        if (d < bestD) { bestD = d; best = q; }
+      }
     }
-    if (x < bestX) { bestX = x; best = { node: c.id, metres: c.d }; }
   }
   return best;
 }

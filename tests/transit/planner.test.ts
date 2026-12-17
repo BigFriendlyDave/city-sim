@@ -172,3 +172,35 @@ describe('journey planner', () => {
   });
 });
 
+describe('snapPoint on a small city', () => {
+  let c4: City, g4: JourneyGraph, w4: Water;
+  beforeAll(() => {
+    c4 = generateCity(1, { size: 4000 });
+    w4 = (runPipeline(1, { size: 4000, until: 'water' }) as Pipeline).w;
+    g4 = buildJourneyGraph(c4);
+  }, 120_000);
+  const at = (id: number): Vec2 => ({ x: g4.wg.xs[id], y: g4.wg.ys[id] });
+
+  it('keeps a point by the river on its own bank', () => {
+    const p = { x: 2070.7263378426433, y: 1823.9129548892379 };
+    expect(w4.isWater(p.x, p.y)).toBe(false);
+    const s = snapPoint(g4, p)!;
+    expect(w4.region(at(s.node))).toBe(w4.region(p));
+    expect(w4.segmentWet(p, at(s.node))).toBe(false);
+  });
+
+  it('random land points snap on their own bank, along a dry line', () => {
+    const rng = makeRng(5);
+    let n = 0, bad = 0;
+    while (n < 2000) {
+      const p = { x: rng.next() * c4.size, y: rng.next() * c4.size };
+      if (w4.isWater(p.x, p.y)) continue;
+      n++;
+      const s = snapPoint(g4, p);
+      if (!s) continue;
+      const q = at(s.node);
+      if (w4.region(q) !== w4.region(p) || w4.segmentWet(p, q)) bad++;
+    }
+    expect(bad).toBe(0);
+  });
+});
