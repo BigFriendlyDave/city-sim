@@ -1,8 +1,11 @@
 import { describe, it, expect, beforeAll } from 'vitest';
-import { runPipeline } from '../../src/gen/city';
+import { generateCity, runPipeline } from '../../src/gen/city';
 import type { Pipeline } from '../../src/gen/city';
 import { railRoutes } from '../../src/gen/transit/rail';
-import { tramLines, TRAM_END_MIN, TRAM_END_MAX, TRAM_APART, TRAM_SPREAD } from '../../src/gen/transit/tram';
+import { tramLines, TRAM_END_MIN, TRAM_END_MAX, TRAM_APART, TRAM_SPREAD, TRAM_COLOURS, STOP_SHARE, STOP_MAX } from '../../src/gen/transit/tram';
+import { INTERCHANGE_M, TRAM_KMH, minutesAt } from '../../src/gen/transit';
+import { buildWalkGraph, walkFrom } from '../../src/transit/walk';
+import type { City, TransitRoute, TransitStop } from '../../src/model/types';
 import type { TramLine } from '../../src/gen/transit/tram';
 import { datan2 } from '../../src/core/dmath';
 import type { Vec2 } from '../../src/core/geom';
@@ -101,4 +104,121 @@ describe('tram lines', () => {
       }
     }
   }, 300_000);
+});
+
+describe('tram routes and stops', () => {
+  const cities: [string, City][] = [];
+  beforeAll(() => {
+    for (const [s, z] of [[1, 15000], [8, 15000], [1, 4000], [4, 6000], [5, 3000]]) cities.push([`${s}@${z}`, generateCity(s, { size: z })]);
+  }, 1_200_000);
+  const trams = (c: City): TransitRoute[] => c.transit!.routes.filter((r) => r.mode === 'tram');
+  const tramStops = (c: City): TransitStop[] => c.transit!.stops.filter((s) => s.id.startsWith('t'));
+  const stop = (c: City, id: string): TransitStop => c.transit!.stops.find((s) => s.id === id)!;
+  const d = (a: Vec2, b: Vec2): number => Math.hypot(a.x - b.x, a.y - b.y);
+  /** Track vertex index of each stop of a route, in order. */
+  const stopIdx = (c: City, r: TransitRoute): number[] => {
+    let from = 0;
+    return r.stopIds.map((id) => {
+      const at = stop(c, id).at;
+      const i = r.track.findIndex((q, j) => j >= from && q.x === at.x && q.y === at.y);
+      from = Math.max(i, 0);
+      return i;
+    });
+  };
+  const trackLen = (pts: Vec2[], a: number, b: number): number => { let s = 0; for (let i = a + 1; i <= b; i++) s += d(pts[i - 1], pts[i]); return s; };
+
+  it('tram routes are numbered and timed', () => {
+    for (const [what, c] of cities) {
+      const rs = trams(c);
+      expect(rs.length, what).toBeGreaterThanOrEqual(1);
+      rs.forEach((r, i) => {
+        expect(r.id, what).toBe(`T${i + 1}`);
+        expect(r.name, what).toBe(`Tram ${i + 1}`);
+        expect(r.headway, what).toBe(8);
+        expect(r.loop, what).toBe(false);
+        expect(TRAM_COLOURS, what).toContain(r.colour);
+        expect(r.minutes.length, what).toBe(r.stopIds.length - 1);
+        const idx = stopIdx(c, r);
+        r.minutes.forEach((m, j) => expect(Math.abs(m - minutesAt(trackLen(r.track, idx[j], idx[j + 1]), TRAM_KMH)), `${what} ${r.id} ${j}`).toBeLessThan(1e-6));
+      });
+      expect(new Set(rs.map((r) => r.colour)).size, what).toBe(rs.length);
+    }
+  });
+
+  it('stops lie on the track', () => {
+    for (const [what, c] of cities) {
+      for (const r of trams(c)) {
+        const idx = stopIdx(c, r);
+        expect(idx.every((i) => i >= 0), `${what} ${r.id}`).toBe(true);
+        for (let j = 1; j < idx.length; j++) expect(idx[j], `${what} ${r.id}`).toBeGreaterThan(idx[j - 1]);
+        expect(idx[0], what).toBe(0);
+        expect(idx[idx.length - 1], what).toBe(r.track.length - 1);
+      }
+      for (const s of tramStops(c)) {
+        const n = c.roads.nodes.find((x) => x.id === s.entrance)!;
+        expect({ x: n.x, y: n.y }, `${what} ${s.id}`).toEqual(s.at);
+        expect([...s.routeIds].sort(), what).toEqual(s.routeIds);
+      }
+    }
+  });
+
+  it('stop spacing', () => {
+    for (const [what, c] of cities) {
+      for (const r of trams(c)) {
+        const idx = stopIdx(c, r);
+        const gaps = idx.slice(1).map((b, j) => trackLen(r.track, idx[j], b));
+        // a gap over 900 m only where the road runs more than STOP_MAX with no node to stop at
+        const nodeAt = new Set(c.roads.nodes.map((n) => `${n.x},${n.y}`));
+        const longestRun = (a: number, b: number): number => {
+          let best = 0, from = a;
+          for (let i = a + 1; i <= b; i++) if (nodeAt.has(`${r.track[i].x},${r.track[i].y}`)) { best = Math.max(best, trackLen(r.track, from, i)); from = i; }
+          return best;
+        };
+        gaps.forEach((g, j) => {
+          expect(g, `${what} ${r.id}`).toBeGreaterThanOrEqual(250);
+          if (g > 900) expect(longestRun(idx[j], idx[j + 1]), `${what} ${r.id} gap ${j}`).toBeGreaterThan(STOP_MAX);
+        });
+        const med = [...gaps].sort((a, b) => a - b)[Math.floor(gaps.length / 2)];
+        expect(med, `${what} ${r.id}`).toBeGreaterThanOrEqual(400);
+        expect(med, `${what} ${r.id}`).toBeLessThanOrEqual(600);
+      }
+    }
+  });
+
+  it('no two tram stops within 60 m', () => {
+    for (const [what, c] of cities) {
+      const ts = tramStops(c);
+      for (let i = 0; i < ts.length; i++) for (let j = i + 1; j < ts.length; j++) expect(d(ts[i].at, ts[j].at), `${what} ${ts[i].id}-${ts[j].id}`).toBeGreaterThanOrEqual(STOP_SHARE);
+      for (const s of ts) for (const rid of s.routeIds) expect(c.transit!.routes.find((r) => r.id === rid)!.stopIds, `${what} ${s.id}`).toContain(s.id);
+    }
+  });
+
+  it('names are unique among tram stops', () => {
+    for (const [what, c] of cities) {
+      const names = tramStops(c).map((s) => s.name);
+      expect(new Set(names).size, what).toBe(names.length);
+      expect(names.every((x) => x.length > 0), what).toBe(true);
+    }
+  });
+
+  it('a stop beside a station takes its name and interchanges', () => {
+    const c = cities[0][1];
+    const g = buildWalkGraph(c.roads);
+    const stations = c.transit!.stops.filter((s) => !s.id.startsWith('t'));
+    const byEntrance = new Map<number, TransitStop[]>();
+    for (const s of stations) { const l = byEntrance.get(s.entrance); if (l) l.push(s); else byEntrance.set(s.entrance, [s]); }
+    let found = 0;
+    for (const t of tramStops(c)) {
+      let best: TransitStop | null = null, bm = Infinity;
+      for (const [node, m] of walkFrom(g, t.entrance, INTERCHANGE_M)) {
+        for (const s of byEntrance.get(node) ?? []) if (m < bm || (m === bm && best && s.id < best.id)) { bm = m; best = s; }
+      }
+      if (!best) continue;
+      found++;
+      expect(t.name, t.id).toBe(best.name);
+      const [a, b] = t.id < best.id ? [t.id, best.id] : [best.id, t.id];
+      expect(c.transit!.interchanges.some((i) => i.a === a && i.b === b), `${t.id}-${best.id}`).toBe(true);
+    }
+    expect(found).toBeGreaterThan(0);
+  });
 });
