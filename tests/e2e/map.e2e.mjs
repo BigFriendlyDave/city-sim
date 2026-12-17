@@ -4,7 +4,8 @@ import { execSync } from 'node:child_process';
 import { createServer as createHttpServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
-import { mkdirSync, readFileSync, statSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -86,9 +87,12 @@ try {
   assert(!(await page.locator('#panel').isHidden()), 'panel hidden after search');
   console.log('panel shows', addr);
 
-  mkdirSync(path.join(root, 'docs/screenshots'), { recursive: true });
+  // the screenshot goes to the system's temp folder; UPDATE_SCREENSHOTS=1 writes the committed one in docs/screenshots
+  const shotDir = process.env.UPDATE_SCREENSHOTS === '1' ? path.join(root, 'docs/screenshots') : mkdtempSync(path.join(tmpdir(), 'city-e2e-'));
+  mkdirSync(shotDir, { recursive: true });
   await page.waitForTimeout(1500); // let tiles at street zoom render
-  await page.screenshot({ path: path.join(root, 'docs/screenshots/seed7.png') });
+  await page.screenshot({ path: path.join(shotDir, 'seed7.png') });
+  console.log('screenshot', path.join(shotDir, 'seed7.png'));
 
   // click empty water at the river centre
   const pt = await page.evaluate(() => {
