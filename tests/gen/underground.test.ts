@@ -198,3 +198,33 @@ describe('underground loop', () => {
     }
   });
 });
+
+describe('underground on every small map', () => {
+  /** Distance between each pair of neighbouring stops of an underground route, as a fraction of 600 m x k (a loop's closing pair included). */
+  const gaps = (c: City, r: TransitRoute): number[] => {
+    const k = c.size / 15000, m = r.stopIds.length, out: number[] = [];
+    for (let i = 0; i < (r.loop ? m : m - 1); i++) {
+      const a = stopAt(c, r.stopIds[i]).at, b = stopAt(c, r.stopIds[(i + 1) % m]).at;
+      out.push(Math.hypot(a.x - b.x, a.y - b.y) / (600 * k));
+    }
+    return out;
+  };
+
+  it('neighbouring stations at least 0.7 x spacing apart, the loop closing pair included', () => {
+    for (const { what, city } of [...full, ...small]) {
+      for (const r of ug(city)) expect(Math.min(...gaps(city, r)), `${what} ${r.id}`).toBeGreaterThanOrEqual(0.7);
+    }
+  });
+
+  it('seeds 1-25 at size 4000 all get an underground route with spaced stations', () => {
+    for (let seed = 1; seed <= 25; seed++) {
+      const c = generateCity(seed, { size: 4000 });
+      const routes = ug(c);
+      expect(routes.length, `seed ${seed}`).toBeGreaterThanOrEqual(1);
+      for (const r of routes) {
+        expect(r.stopIds.length, `seed ${seed} ${r.id}`).toBeGreaterThanOrEqual(3);
+        expect(Math.min(...gaps(c, r)), `seed ${seed} ${r.id}`).toBeGreaterThanOrEqual(0.7);
+      }
+    }
+  }, 300_000);
+});

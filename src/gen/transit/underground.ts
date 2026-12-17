@@ -44,7 +44,7 @@ const RIVER_PAST = 250;
 const BULGE_W = 45;
 const RIVER_CAP = 1900;
 /** Neighbouring stations at least this fraction of UG_SPACING apart; the line turns at most MAX_TURN degrees at a station. */
-const MIN_SEP = 0.5;
+const MIN_SEP = 0.7;
 const MAX_TURN = 70;
 /** Track points every CURVE_SAMPLE (m x k); its radius is measured over RADIUS_SAMPLE (m x k, at least 10 m). */
 const CURVE_SAMPLE = 20;
@@ -57,6 +57,10 @@ const SHARE_R = 300;
 /** Bearings tried for crossing routes (spread over half a turn), and how far apart (degrees) two crossers' bearings must be. */
 const CROSS_TRIES = 8;
 const CROSS_APART = 60;
+/** Fallbacks for a map with no route yet: (end distance as a fraction of LOOP_R, fewest stations), tried in order. */
+const FALLBACK_CROSS: [number, number][] = [[CROSS_END, 3], [1.2, 3], [0.9, 3]];
+/** A loop with fewer stations than this after its passes gets plain ring stations added in its widest gaps. */
+const UG_LOOP_MIN = 12;
 /** A crossing route has at least this many stations. */
 const CROSS_MIN = 4;
 const LOOP_COLOUR = '#e8731a';
@@ -316,30 +320,99 @@ function planLoop(seed: number, p: Pipeline, sit: Siting, railStops: TransitStop
     }
     sites[i] = s;
   }
-  let stations = (sites.filter((s) => s !== null) as Site[]).map((s) => ({ s, a: angOf(s.at) }))
-    .sort((x, y) => x.a - y.a).map((o) => o.s);
-  // drop stations too close to the one before, or where the line would turn too sharply (a zigzag); never a terminus
-  for (let i = 1; i < stations.length && stations.length > UG_MIN_LOOP;) {
-    if (dist(stations[i - 1].at, stations[i].at) >= MIN_SEP * UG_SPACING * k) { i++; continue; }
-    stations = stations.filter((_, j) => j !== (sit.isTerminus(stations[i]) ? i - 1 : i));
+  // neighbours (the closing pair included) at least MIN_SEP x spacing apart: of a pair too close, the station with the
+  // weaker anchor (no anchor weakest; never a terminus) moves away within its slot, or is dropped if it cannot
+  const minSep = MIN_SEP * UG_SPACING * k;
+  let list = sites.map((s, i) => ({ s, slot: i })).filter((x): x is { s: Site; slot: number } => x.s !== null)
+    .map((x) => ({ ...x, a: angOf(x.s.at) })).sort((x, y) => x.a - y.a || x.slot - y.slot);
+  const turnOk = (a: Vec2, b: Vec2, d: Vec2): boolean =>
+    adiff(datan2(b.y - a.y, b.x - a.x), datan2(d.y - b.y, d.x - b.x)) <= MAX_TURN * (TWO_PI / 360);
+  /** A plain ring point in slot `slot`, nearest its centre, at least minSep from prev and next with no sharp turn there. */
+  const resite = (slot: number, prev: Vec2, next: Vec2): Site | null => {
+    const slotA = slot * sector;
+    const inSlot = (q: Vec2): boolean => { const g = angOf(q); return g >= slotA - sector / 2 && g < slotA + sector / 2; };
+    const step = SLIDE_STEP / radiusAt(theta0 + slotA);
+    for (let d = 0; d <= sector / 2; d += step) {
+      for (const sg of d === 0 ? [0] : [1, -1]) {
+        const q = sit.site(ringPt(slotA + sg * d));
+        if (q && inSlot(q.at) && dist(q.at, prev) >= minSep && dist(q.at, next) >= minSep && turnOk(prev, q.at, next)) return q;
+      }
+    }
+    return null;
+  };
+  const weak = (x: Site): number => (sit.isTerminus(x) ? -1 : x.anchor ? x.anchor.prio : 99);
+  for (let guard = 0; list.length >= 2 && guard < 4 * N; guard++) {
+    const m = list.length;
+    let i = -1;
+    for (let j = 0; j < m && i < 0; j++) if (dist(list[j].s.at, list[(j + 1) % m].s.at) < minSep) i = j;
+    if (i < 0) break;
+    const j = (i + 1) % m;
+    const wi = weak(list[i].s), wj = weak(list[j].s);
+    if (wi < 0 && wj < 0) break; // two termini: leave them
+    const v = wj > wi || (wj === wi) ? j : i; // the weaker; on a tie the later one
+    const moved = resite(list[v].slot, list[(v + m - 1) % m].s.at, list[(v + 1) % m].s.at);
+    if (moved) list[v] = { s: moved, slot: list[v].slot, a: angOf(moved.at) };
+    else list = list.filter((_, t) => t !== v);
   }
+  // where the line would turn too sharply (a zigzag), the station moves within its slot, else is dropped (never a
+  // terminus); one pass over the stations as they stand (dropping as we go would cascade: each drop can make a new zigzag)
   {
-    const m = stations.length;
+    const m = list.length;
     const drop = new Set<number>();
     for (let i = 0; i < m; i++) {
-      if (sit.isTerminus(stations[i]) || drop.has((i + m - 1) % m) || m - drop.size <= UG_MIN_LOOP) continue;
-      const a = stations[(i + m - 1) % m].at, b = stations[i].at, d = stations[(i + 1) % m].at;
-      if (adiff(datan2(b.y - a.y, b.x - a.x), datan2(d.y - b.y, d.x - b.x)) > MAX_TURN * (TWO_PI / 360)) drop.add(i);
+      if (sit.isTerminus(list[i].s) || drop.has((i + m - 1) % m) || m - drop.size <= UG_MIN_LOOP) continue;
+      const a = list[(i + m - 1) % m].s.at, b = list[i].s.at, d = list[(i + 1) % m].s.at;
+      if (turnOk(a, b, d)) continue;
+      const moved = list[i].slot >= 0 ? resite(list[i].slot, a, d) : null;
+      if (moved) list[i] = { s: moved, slot: list[i].slot, a: angOf(moved.at) };
+      else drop.add(i);
     }
-    stations = stations.filter((_, j) => !drop.has(j));
+    list = list.filter((_, j) => !drop.has(j));
   }
+  // infill: below UG_LOOP_MIN stations, a plain ring station in the middle of the widest gap that will take one
+  /** Positions the track pass dropped: the infill does not put them back. */
+  const banned = new Set<string>();
+  const pkey = (q: Vec2): string => `${q.x},${q.y}`;
+  const infill = (): void => {
+    const tried = new Set<string>();
+    while (list.length < UG_LOOP_MIN) {
+      const m = list.length;
+      let gi = -1, gd = 0;
+      for (let i = 0; i < m; i++) {
+        const d = dist(list[i].s.at, list[(i + 1) % m].s.at);
+        if (d >= 2 * minSep && d > gd && !tried.has(`${list[i].a}`)) { gd = d; gi = i; }
+      }
+      if (gi < 0) return;
+      const A = list[gi], B = list[(gi + 1) % m];
+      tried.add(`${A.a}`);
+      const span = B.a > A.a ? B.a - A.a : B.a + TWO_PI - A.a;
+      const step = SLIDE_STEP / radiusAt(theta0 + A.a + span / 2);
+      let got: Site | null = null, ga = 0;
+      for (let d = 0; !got && d < span / 2; d += step) {
+        for (const sg of d === 0 ? [0] : [1, -1]) {
+          let g = A.a + span / 2 + sg * d;
+          const q = sit.site(ringPt(g));
+          if (q && !banned.has(pkey(q.at)) && dist(q.at, A.s.at) >= minSep && dist(q.at, B.s.at) >= minSep && turnOk(A.s.at, q.at, B.s.at)) {
+            if (g >= TWO_PI - sector / 2) g -= TWO_PI;
+            got = q; ga = g;
+            break;
+          }
+        }
+      }
+      if (got) list.splice(gi + 1, 0, { s: got, slot: -1, a: ga });
+    }
+  };
+  infill();
   // the track: a closed centripetal Catmull-Rom curve through the stations (it cannot loop between two of them);
   // a piece tighter than the tunnel radius, or running along a low-level tunnel, drops a station (never a terminus)
-  while (stations.length >= UG_MIN_LOOP) {
+  while (list.length >= UG_MIN_LOOP) {
+    const stations = list.map((x) => x.s);
     const r = trackPieces(sit, stations, true);
     if (typeof r !== 'number') return { stations, pieces: r };
     if (sit.isTerminus(stations[r])) return null;
-    stations = stations.filter((_, j) => j !== r);
+    banned.add(pkey(stations[r].at));
+    list = list.filter((_, j) => j !== r);
+    infill();
   }
   return null;
 }
@@ -352,10 +425,10 @@ interface CrossStation { site: Site; shared?: number }
  * points) about CROSS_END x LOOP_R out either side, stations spaced along the line between them, sharing earlier
  * routes' stations (`placed`) it passes. Null if it cannot be laid with CROSS_MIN stations or meets no rail station.
  */
-function planCrossing(p: Pipeline, sit: Siting, bearing: number, placed: Site[]): CrossStation[] | null {
+function planCrossing(p: Pipeline, sit: Siting, bearing: number, placed: Site[], endF = CROSS_END, minN = CROSS_MIN): CrossStation[] | null {
   const k = sit.k, c = p.centre;
   const u = { x: dcos(bearing), y: dsin(bearing) };
-  const D = CROSS_END * LOOP_R * k;
+  const D = endF * LOOP_R * k;
   const along = (q: Vec2): number => (q.x - c.x) * u.x + (q.y - c.y) * u.y;
   const point = (s: number): Vec2 => ({ x: c.x + u.x * s, y: c.y + u.y * s });
   const end = (sgn: number): Site | null => {
@@ -416,7 +489,7 @@ function planCrossing(p: Pipeline, sit: Siting, bearing: number, placed: Site[])
     list = list.filter((_, j) => j !== drop);
   }
   for (;;) {
-    if (list.length < CROSS_MIN) return null;
+    if (list.length < minN) return null;
     const r = trackPieces(sit, list.map((x) => x.site), false);
     if (typeof r !== 'number') break;
     if (r === 0 || r === list.length - 1) return null;
@@ -453,6 +526,14 @@ export function planUnderground(seed: number, p: Pipeline, railStops: TransitSto
       bearings.push(b);
       lines.push({ stations: cr, loop: false });
       for (const x of cr) if (x.shared === undefined) placed.push(x.site);
+    }
+  }
+  // a cramped map with no loop and no crossing route: shorter crossing routes, then ones of 3 stations
+  for (const [endF, minN] of FALLBACK_CROSS) {
+    if (lines.length) break;
+    for (let t = 0; t < 2 * CROSS_TRIES; t++) {
+      const cr = planCrossing(p, sit, phase + (t * (TWO_PI / 2)) / (2 * CROSS_TRIES), placed, endF, minN);
+      if (cr) { lines.push({ stations: cr, loop: false }); break; }
     }
   }
   if (!lines.length) return { routes: [], stops: [] };
