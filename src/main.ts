@@ -3,12 +3,13 @@ import { Camera } from './map/camera';
 import { COLORS } from './map/style';
 import { TileCache } from './map/tiles';
 import { CityClient, type WorkerLike } from './worker/client';
-import type { City, Plot, RailNode } from './model/types';
+import type { City, Plot, RailNode, TransitNetwork, TransitStop } from './model/types';
 import { formatAddress } from './gen/addressing';
 import { drawLabels } from './map/labels';
 import { makePicker, makeStationPicker } from './map/picking';
 import { SearchIndex, type SearchResult } from './map/search';
 import { createUI } from './map/ui';
+import { makeStopPicker, stopInfo } from './map/transit';
 
 declare global {
   interface Window { __cityReady?: boolean; __city?: City; __cam?: Camera; __tiles?: TileCache; __debug?: { sampleAddress(): string } }
@@ -48,7 +49,9 @@ let pick: ((p: { x: number; y: number }) => Plot | null) | null = null;
 let pickStation: ((p: { x: number; y: number }, mpp: number, z?: number) => RailNode | null) | null = null;
 let index: SearchIndex | null = null;
 let selected: Plot | null = null;
-let selectedStation: RailNode | null = null;
+let pickStop: ((p: { x: number; y: number }, mpp: number) => TransitStop | null) | null = null;
+/** The selected station: an underground stop, or a rail node (whose stop may not have arrived yet). */
+let selectedStation: { stop: TransitStop | null; node?: RailNode; at: { x: number; y: number } } | null = null;
 let drawnOnce = false;
 let sig: number[] = [];
 
@@ -108,7 +111,7 @@ function draw() {
   }
   if (city) drawLabels(ctx, city, cam);
   if (selectedStation) {
-    const q = cam.toScreen(selectedStation.x, selectedStation.y);
+    const q = cam.toScreen(selectedStation.at.x, selectedStation.at.y);
     ctx.beginPath();
     ctx.arc(q.x, q.y, 10, 0, Math.PI * 2);
     ctx.strokeStyle = '#d2461e';
@@ -177,16 +180,23 @@ function select(p: Plot | null) {
 }
 function selectStation(n: RailNode) {
   selected = null;
-  selectedStation = n;
-  ui.showStation(n, city);
+  selectedStation = { stop: null, node: n, at: { x: n.x, y: n.y } };
+  ui.showStop(city ? stopInfo(city, null, n) : null);
+  dirty = true;
+}
+function selectStop(s: TransitStop) {
+  selected = null;
+  selectedStation = { stop: s, at: s.at };
+  ui.showStop(city ? stopInfo(city, s) : null);
   dirty = true;
 }
 const endPointer = (e: PointerEvent) => {
   if (e.type === 'pointerup' && down && !down.multi && down.moved < 4 && pointers.size === 1 && pick) {
     const w = cam.toWorld(e.clientX, e.clientY);
     // a station marker sits over whatever plot is underneath, so it wins
-    const st = pickStation?.(w, cam.mpp, cam.zoomLevel(dpr)) ?? null;
-    if (st) selectStation(st); else select(pick(w));
+    const u = pickStop?.(w, cam.mpp) ?? null;
+    const st = u ? null : pickStation?.(w, cam.mpp, cam.zoomLevel(dpr)) ?? null;
+    if (u) selectStop(u); else if (st) selectStation(st); else select(pick(w));
   }
   if (pointers.size <= 1) down = null;
   pointers.delete(e.pointerId);
@@ -207,6 +217,12 @@ const client = new CityClient(() => new Worker(new URL('./worker/genWorker.ts', 
 
 function flyToResult(r: SearchResult) {
   if (!city) return;
+  if (r.stopId !== undefined) {
+    const s = city.transit?.stops.find((q) => q.id === r.stopId);
+    cam.flyTo(r.at, 0.3);
+    if (s) selectStop(s); else dirty = true;
+    return;
+  }
   if (r.stationId !== undefined) {
     const n = city.rail.nodes.find((q) => q.id === r.stationId);
     cam.flyTo(r.at, 0.3);
@@ -235,6 +251,17 @@ const ui = createUI(document.getElementById('app')!, {
   choose: flyToResult,
 });
 
+/** The network arrives after the map: draw it, search it, and refresh an open station panel. */
+function onTransit(t: TransitNetwork) {
+  if (!city || !cache || !index) return;
+  city.transit = t;
+  cache.setTransit(t);
+  index.addTransit(t);
+  pickStop = makeStopPicker(city);
+  if (selectedStation?.node) selectStation(selectedStation.node);
+  dirty = true;
+}
+
 function start(input: string, refit: boolean) {
   const text = input.trim() === '' ? '1' : input.trim();
   const u = new URL(location.href);
@@ -248,12 +275,12 @@ function start(input: string, refit: boolean) {
   fillEl.style.width = '0';
   window.__cityReady = false;
   drawnOnce = false;
-  cache = null; city = null; pick = null; pickStation = null; index = null; selected = null; selectedStation = null;
+  cache = null; city = null; pick = null; pickStation = null; pickStop = null; index = null; selected = null; selectedStation = null;
   dirty = true;
   client.generate(seedFromInput(text), size, (stage, frac) => {
     stageEl.textContent = `Generating city: ${stage}`;
     fillEl.style.width = `${Math.round(frac * 100)}%`;
-  }).then((c) => {
+  }, onTransit).then((c) => {
     progressEl.style.display = 'none';
     city = c;
     window.__city = c;

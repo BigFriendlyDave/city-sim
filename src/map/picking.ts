@@ -46,7 +46,7 @@ export function makeStationPicker(city: City): (p: Vec2, mpp: number, z?: number
 }
 
 /** Road node by id: ids equal array indices once the graph is compacted; a search covers any city where they do not. */
-function roadNodeById(city: City, id: number): GNode | undefined {
+export function roadNodeById(city: City, id: number): GNode | undefined {
   const q = city.roads.nodes[id];
   return q && q.id === id ? q : city.roads.nodes.find((r) => r.id === id);
 }
@@ -70,6 +70,21 @@ export function stationEntrance(city: City, n: RailNode): Vec2 | null {
   return e ? { x: e.x, y: e.y } : null;
 }
 
+/** The street an entrance at road node `road` (position `at`) opens onto: a named incident street, else the nearest one. */
+export function entranceStreet(city: City, road: number, at: Vec2): string | null {
+  const incident = city.roads.edges.filter((e) => (e.a === road || e.b === road) && e.streetId !== undefined).sort((a, b) => a.id - b.id);
+  const named = incident.map((e) => city.streets.find((s) => s.id === e.streetId)).find((s) => s);
+  if (named) return named.name;
+  let street: string | null = null;
+  let bestD = Infinity;
+  for (const s of city.streets) {
+    if (s.line.length < 2) continue;
+    const d = projectToPolyline(s.line, at).dist;
+    if (d < bestD) { bestD = d; street = s.name; }
+  }
+  return street;
+}
+
 export interface StationInfo { name: string; underground: boolean; lineIds: string[]; entrance: Vec2 | null; street: string | null }
 
 /** What the info panel shows for a station; street is the entrance's nearest street name (underground only). */
@@ -77,20 +92,8 @@ export function stationInfo(city: City, n: RailNode): StationInfo {
   const underground = !!n.station?.underground;
   const lineIds = city.rail.lines.filter((l) => l.nodeIds.includes(n.id)).map((l) => l.id);
   const entrance = underground ? stationEntrance(city, n) : null;
-  let street: string | null = null;
-  if (entrance) {
-    const road = city.transfers.find((x) => x.kind === 'station_entrance' && x.railNode === n.id)!.roadNode;
-    const incident = city.roads.edges.filter((e) => (e.a === road || e.b === road) && e.streetId !== undefined).sort((a, b) => a.id - b.id);
-    const named = incident.map((e) => city.streets.find((s) => s.id === e.streetId)).find((s) => s);
-    if (named) street = named.name;
-    else {
-      let bestD = Infinity;
-      for (const s of city.streets) {
-        if (s.line.length < 2) continue;
-        const d = projectToPolyline(s.line, entrance).dist;
-        if (d < bestD) { bestD = d; street = s.name; }
-      }
-    }
-  }
+  const street = entrance
+    ? entranceStreet(city, city.transfers.find((x) => x.kind === 'station_entrance' && x.railNode === n.id)!.roadNode, entrance)
+    : null;
   return { name: n.station?.name ?? '', underground, lineIds, entrance, street };
 }

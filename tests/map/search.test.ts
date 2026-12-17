@@ -187,3 +187,18 @@ describe('SearchIndex: a Pittsburgh-like river', () => {
     expect(projectToPolyline(main.centreline, down.at).s).toBeGreaterThan(main.splitS!);
   }, 60000);
 });
+
+describe('underground stops', () => {
+  it('finds underground stops after addTransit', () => {
+    const c = generateCity(1, { size: 6000 });
+    const i = new SearchIndex(c);
+    const loop = c.transit!.routes.find((r) => r.loop)!;
+    const s = c.transit!.stops.find((x) => x.id === loop.stopIds[0])!;
+    expect(i.search(s.name, 20).some((r) => r.stopId === s.id)).toBe(false);
+    i.addTransit(c.transit!);
+    const hit = i.search(s.name, 20).find((r) => r.stopId === s.id)!;
+    expect(hit).toBeTruthy();
+    expect(hit.label).toBe(`${s.name} Subway`);
+    expect(hit.at).toEqual(s.at);
+  }, 120000);
+});

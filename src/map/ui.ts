@@ -1,8 +1,8 @@
 import { formatAddress } from '../gen/addressing';
 import { subUnits } from '../gen/units';
-import type { City, Plot, RailNode } from '../model/types';
-import { stationInfo } from './picking';
-import { stationLabel, type SearchResult } from './search';
+import type { City, Plot } from '../model/types';
+import type { SearchResult } from './search';
+import type { StopInfo } from './transit';
 
 export const SUBUNIT_COLLAPSE_OVER = 6;
 
@@ -16,7 +16,8 @@ export interface UI {
   setSeed(text: string): void;
   setStats(city: City | null): void;
   showPlot(plot: Plot | null, city: City | null): void;
-  showStation(node: RailNode | null, city: City | null): void;
+  /** The station panel, for rail and underground stops alike; null hides it. */
+  showStop(info: StopInfo | null): void;
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, id?: string, cls?: string): HTMLElementTagNameMap[K] {
@@ -93,18 +94,20 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
       const s = city.stats;
       stats.textContent = `${Math.round(s.residents).toLocaleString('en-GB')} residents · ${s.dwellings.toLocaleString('en-GB')} dwellings · ${s.plots.toLocaleString('en-GB')} plots · generated in ${(s.genMs / 1000).toFixed(1)} s`;
     },
-    showStation(node, city) {
+    showStop(info) {
       panel.textContent = '';
-      if (!node?.station || !city) { panel.hidden = true; return; }
+      if (!info) { panel.hidden = true; return; }
       panel.hidden = false;
-      const info = stationInfo(city, node);
       const h = el('h2');
-      h.textContent = stationLabel(info.name);
+      h.textContent = info.label;
       panel.append(h);
-      const rows: [string, string][] = [
-        ['Type', info.underground ? 'Underground' : 'Surface'],
-        ['Served by', `${info.lineIds.length === 1 ? 'Line' : 'Lines'} ${info.lineIds.join(', ')}`],
-      ];
+      const rows: [string, string][] = [['Type', info.underground ? 'Underground' : 'Surface']];
+      for (const r of info.routes) {
+        const parts = [`every ${r.every} min`];
+        if (r.prev) parts.push(`← ${r.prev}`);
+        if (r.next) parts.push(`${r.next} →`);
+        rows.push([r.name, parts.join(' · ')]);
+      }
       if (info.street) rows.push(['Entrance', info.street]);
       const dl = el('dl');
       for (const [k, v] of rows) {

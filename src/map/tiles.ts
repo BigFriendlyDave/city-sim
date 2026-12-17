@@ -1,6 +1,6 @@
 import type { BBox, Vec2 } from '../core/geom';
 import { SpatialGrid } from '../core/spatial';
-import type { City, GEdge, Plot } from '../model/types';
+import type { City, GEdge, Plot, TransitNetwork } from '../model/types';
 import { COLORS, FOOTPRINT_MIN_Z, NEUTRAL_TYPES, ROAD_ORDER, ROAD_STYLE, SHOP_TYPES, TINT_FADE_Z, TUNNEL_MIN_Z, PORTAL_TICK_PX, WATER_MIN_PX } from './style';
 
 export const MAX_Z = 9;
@@ -32,6 +32,11 @@ function boxOf(pts: Vec2[]): BBox {
 
 interface Boxed<T> { item: T; box: BBox }
 
+const UG_TRACK_W = 3;
+const UG_DASH = [6, 4];
+const UG_STOP_R = 4;
+const UG_RING = 2;
+
 export class TileCache {
   private readonly tiles = new Map<string, TileCanvas>();
   private readonly pending = new Map<string, { z: number; tx: number; ty: number; seq: number }>();
@@ -50,10 +55,20 @@ export class TileCache {
 
   private maxHalfWidth = 0;
   private districtBoxes: Boxed<Vec2[]>[] | null = null;
+  private underground: { colour: string; track: Boxed<Vec2[]>; stops: Vec2[] }[] = [];
 
   constructor(private readonly city: City, readonly tileSize = 256, private readonly maxTiles = 512) {
     for (const d of city.districts) this.lean[d.id] = d.lean === 'business';
     for (const e of city.roads.edges) if (e.width / 2 > this.maxHalfWidth) this.maxHalfWidth = e.width / 2;
+  }
+
+  /** Draw this network's underground routes from now on; every cached tile is dropped and re-rendered on request. */
+  setTransit(t: TransitNetwork): void {
+    const at = new Map(t.stops.map((s) => [s.id, s.at]));
+    this.underground = t.routes
+      .filter((r) => r.mode === 'underground' && r.track.length >= 2)
+      .map((r) => ({ colour: r.colour, track: { item: r.track, box: boxOf(r.track) }, stops: r.stopIds.map((id) => at.get(id)!).filter((p) => p) }));
+    this.tiles.clear();
   }
 
   /** Forget queued requests (the view changed; visible tiles are re-requested by the next draw). */
@@ -401,6 +416,36 @@ export class TileCache {
         if (z >= 7) {
           ctx.strokeStyle = 'rgba(90,70,40,0.35)';
           ctx.lineWidth = 0.6;
+          ctx.stroke();
+        }
+      }
+    }
+
+    // underground routes: above the plots (labels are drawn over the tiles), a fixed width at every zoom
+    if (this.underground.length) {
+      const m = UG_STOP_R + UG_RING;
+      const near = (p: Vec2) => p.x >= x0 - m * mpp && p.y >= y0 - m * mpp && p.x <= x0 + span + m * mpp && p.y <= y0 + span + m * mpp;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      for (const u of this.underground) {
+        if (!hits(u.track.box, box)) continue;
+        ctx.strokeStyle = u.colour;
+        ctx.lineWidth = UG_TRACK_W;
+        ctx.setLineDash(UG_DASH);
+        ctx.beginPath();
+        trace(u.track.item, false);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      for (const u of this.underground) {
+        ctx.strokeStyle = u.colour;
+        ctx.lineWidth = UG_RING;
+        ctx.fillStyle = '#ffffff';
+        for (const p of u.stops) {
+          if (!near(p)) continue;
+          ctx.beginPath();
+          ctx.arc((p.x - x0) * k, (p.y - y0) * k, UG_STOP_R, 0, Math.PI * 2);
+          ctx.fill();
           ctx.stroke();
         }
       }

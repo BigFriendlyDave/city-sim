@@ -24,6 +24,12 @@ let cur: [number, number] = [0, 0];
   calls.push('stroke');
   strokes.push({ colour: this.strokeStyle, width: this.lineWidth, dash, segs: path.slice() });
 };
+/** Every circle drawn: centre and radius in tile pixels, with the fill and stroke styles current at the time. */
+const arcs: { x: number; y: number; r: number; fill: string; stroke: string; width: number }[] = [];
+(StubCtx.prototype as any).arc = function (x: number, y: number, r: number) {
+  calls.push('arc');
+  arcs.push({ x, y, r, fill: this.fillStyle, stroke: this.strokeStyle, width: this.lineWidth });
+};
 for (const m of ['fillRect', 'closePath', 'fill', 'drawImage', 'putImageData']) {
   (StubCtx.prototype as any)[m] = function () { calls.push(m); };
 }
@@ -153,6 +159,51 @@ describe('TileCache', () => {
         return l >= 3 && l <= 24 && distToSeg(px, py, g) <= 1.5 && Math.abs(((g[2] - g[0]) * dx + (g[3] - g[1]) * dy) / l) < 0.2;
       });
       expect(ticks.length).toBeGreaterThan(0);
+    });
+  });
+
+  describe('underground', () => {
+    const distToSeg = (px: number, py: number, [ax, ay, bx, by]: [number, number, number, number]): number => {
+      const dx = bx - ax, dy = by - ay;
+      const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy || 1)));
+      return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+    };
+
+    it('draws underground routes in colour', () => {
+      const t = city.transit!;
+      const route = t.routes.find((r) => r.mode === 'underground')!;
+      expect(route).toBeTruthy();
+      const s = t.stops.find((x) => x.id === route.stopIds[1])!;
+      const z = 4, span = city.size / (1 << z), k = 256 / span;
+      const tx = Math.floor(s.at.x / span), ty = Math.floor(s.at.y / span);
+      const px = (s.at.x - tx * span) * k, py = (s.at.y - ty * span) * k;
+      const draw = (withTransit: boolean) => {
+        const cache = new TileCache(city);
+        if (withTransit) cache.setTransit(t);
+        cache.get(z, tx, ty);
+        strokes.length = 0; arcs.length = 0;
+        cache.renderPending(1000);
+      };
+      draw(false);
+      expect(strokes.some((x) => x.colour === route.colour)).toBe(false);
+      draw(true);
+      // the track: 3 px, dashed [6, 4], passing within 6 px of the stop; the stop rings are the 2 px, undashed strokes
+      const track = strokes.filter((x) => x.colour === route.colour && x.segs.length > 0);
+      expect(track.some((x) => x.segs.some((g) => distToSeg(px, py, g) <= 6))).toBe(true);
+      expect(track.every((x) => x.width === 3 && x.dash.join() === '6,4')).toBe(true);
+      expect(strokes.filter((x) => x.colour === route.colour && x.segs.length === 0).every((x) => x.width === 2 && x.dash.length === 0)).toBe(true);
+      const ring = arcs.find((a) => Math.hypot(a.x - px, a.y - py) < 0.5)!;
+      expect(ring).toMatchObject({ r: 4, fill: '#ffffff', stroke: route.colour, width: 2 });
+    });
+
+    it('setTransit drops the cached tiles', () => {
+      const cache = new TileCache(city);
+      cache.get(2, 1, 1);
+      cache.renderPending(1000);
+      expect(cache.tileCount).toBe(1);
+      cache.setTransit(city.transit!);
+      expect(cache.tileCount).toBe(0);
+      expect(cache.peek(2, 1, 1)).toBeNull();
     });
   });
 });

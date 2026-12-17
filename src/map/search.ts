@@ -3,12 +3,12 @@ import type { Vec2 } from '../core/geom';
 import { formatAddress } from '../gen/addressing';
 import { normaliseStreetName } from '../gen/names';
 import { subUnits } from '../gen/units';
-import type { City, Plot } from '../model/types';
+import type { City, Plot, TransitNetwork } from '../model/types';
 import { districtCentroid } from './labels';
 
-export interface SearchResult { label: string; at: Vec2; plotId?: string; streetId?: string; districtId?: number; stationId?: number }
+export interface SearchResult { label: string; at: Vec2; plotId?: string; streetId?: string; districtId?: number; stationId?: number; stopId?: string }
 
-interface Entry { key: string; label: string; at: Vec2; plot?: Plot; streetId?: string; districtId?: number; stationId?: number }
+interface Entry { key: string; label: string; at: Vec2; plot?: Plot; streetId?: string; districtId?: number; stationId?: number; stopId?: string }
 
 const SCAN_CAP = 5000;
 const cmpEntry = (a: Entry, b: Entry): number => (a.key < b.key ? -1 : a.key > b.key ? 1 : a.label < b.label ? -1 : a.label > b.label ? 1 : 0);
@@ -41,12 +41,28 @@ function parse(q: string): Parsed {
 }
 
 /** Station names usually end in "Station" or "Central" already; otherwise "Station" is appended. */
+/** An underground stop's label. */
+export const subwayLabel = (name: string): string => `${name} Subway`;
+
 export const stationLabel = (name: string): string => (/\s(Station|Central)$/.test(name) ? name : `${name} Station`);
 
 export class SearchIndex {
   private entries: Entry[] | null = null;
 
+  private extra: Entry[] = [];
+
   constructor(private readonly city: City) {}
+
+  /** Adds the network's underground stops (rail stops are already here as stations). */
+  addTransit(t: TransitNetwork): void {
+    this.extra = [];
+    for (const st of t.stops) {
+      if (st.railNode !== undefined) continue;
+      const k = norm(st.name);
+      if (k) this.extra.push({ key: k, label: subwayLabel(st.name), at: { x: st.at.x, y: st.at.y }, stopId: st.id });
+    }
+    this.entries = null;
+  }
 
   private build(): Entry[] {
     const city = this.city;
@@ -94,6 +110,7 @@ export class SearchIndex {
       if (a.name) out.push({ key: norm(`${a.name} ${a.number} ${a.street}`), label, at, plot: p });
       if (a.numberTo !== undefined) out.push({ key: `${a.numberTo} ${street}`, label, at, plot: p });
     }
+    out.push(...this.extra);
     out.sort(cmpEntry);
     return out;
   }
@@ -126,7 +143,7 @@ export class SearchIndex {
         out.push({ label, at: en.at, plotId: en.plot.id });
         return;
       }
-      const id = en.plot ? `p${en.plot.id}` : en.streetId !== undefined ? `s${en.streetId}` : en.stationId !== undefined ? `t${en.stationId}` : `d${en.districtId}`;
+      const id = en.plot ? `p${en.plot.id}` : en.streetId !== undefined ? `s${en.streetId}` : en.stationId !== undefined ? `t${en.stationId}` : en.stopId !== undefined ? `u${en.stopId}` : `d${en.districtId}`;
       if (seen.has(id + en.key)) return;
       seen.add(id + en.key);
       const r: SearchResult = { label: en.label, at: en.at };
@@ -134,6 +151,7 @@ export class SearchIndex {
       if (en.streetId !== undefined) r.streetId = en.streetId;
       if (en.districtId !== undefined) r.districtId = en.districtId;
       if (en.stationId !== undefined) r.stationId = en.stationId;
+      if (en.stopId !== undefined) r.stopId = en.stopId;
       out.push(r);
     };
     // exact matches first, then prefix matches in key order
