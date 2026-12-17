@@ -23,6 +23,8 @@ export interface UI {
   showStop(info: StopInfo | null): void;
   /** The legs panel; with a status (loading, planning) that is shown in place of the legs. */
   showJourney(j: Journey | null, city: City, status?: string): void;
+  /** Empty the From and To boxes and forget their choices (a new city: the old places mean nothing there). */
+  resetJourney(): void;
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, id?: string, cls?: string): HTMLElementTagNameMap[K] {
@@ -111,10 +113,9 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
     input.addEventListener('input', () => set(null));
     return attachSearch(input, hooks.search, (r) => { set(r); tryPlan(); });
   };
-  jbox.append(
-    end('from', 'From', (r) => { fromR = r; }),
-    end('to', 'To', (r) => { toR = r; }),
-  );
+  const fromWrap = end('from', 'From', (r) => { fromR = r; });
+  const toWrap = end('to', 'To', (r) => { toR = r; });
+  jbox.append(fromWrap, toWrap);
   journeyBtn.addEventListener('click', () => {
     jbox.hidden = !jbox.hidden;
     if (!jbox.hidden) (jbox.querySelector('#from') as HTMLInputElement).focus();
@@ -133,6 +134,11 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
       if (!city) { stats.textContent = 'Generating…'; return; }
       const s = city.stats;
       stats.textContent = `${Math.round(s.residents).toLocaleString('en-GB')} residents · ${s.dwellings.toLocaleString('en-GB')} dwellings · ${s.plots.toLocaleString('en-GB')} plots · generated in ${(s.genMs / 1000).toFixed(1)} s`;
+    },
+    resetJourney() {
+      fromR = null;
+      toR = null;
+      for (const w of [fromWrap, toWrap]) (w.querySelector('input') as HTMLInputElement).value = '';
     },
     showJourney(j, city, status) {
       panel.textContent = '';

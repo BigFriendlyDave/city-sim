@@ -295,6 +295,7 @@ function start(input: string, refit: boolean) {
   history.replaceState(null, '', u);
   ui.setSeed(text);
   ui.setStats(null);
+  ui.resetJourney();
   select(null);
   progressEl.style.display = '';
   stageEl.textContent = 'Generating city…';

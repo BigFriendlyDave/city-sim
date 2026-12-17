@@ -138,6 +138,7 @@ try {
   await page.waitForFunction((b) => { const t = document.getElementById('stats').textContent; return t !== b && !t.startsWith('Generating'); }, before, { timeout: 120000 });
   assert((await page.textContent('#stats')) !== before, 'stats unchanged');
   console.log('seed 8 stats:', await page.textContent('#stats'));
+  assert((await page.inputValue('#from')) === '' && (await page.inputValue('#to')) === '', 'New city empties the Journey box');
 
   // an underground station is searchable by name and clickable; seed 4 at size 4000 has a low-level line
   await page.goto(`${base}?seed=4&size=4000`);
