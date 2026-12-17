@@ -4,9 +4,6 @@ import type { WalkGraph } from '../transit/walk';
 import type { Pipeline } from './city';
 import { railRoutes } from './transit/rail';
 import { planUnderground } from './transit/underground';
-import { GridFrame } from './rail/cost';
-import type { CostCtx } from './rail/cost';
-import { Mask } from './geomutil';
 
 /** Average speeds (km/h), stops included. */
 export const RAIL_KMH = 45;
@@ -41,11 +38,7 @@ export function findInterchanges(stops: TransitStop[], g: WalkGraph): Interchang
 /** The transit network of a finished stage-1 city: rail and underground routes and stops, and the walks between nearby stops. */
 export function buildTransit(seed: number, p: Pipeline): TransitNetwork {
   const rail = railRoutes(p.rail, p.transfers);
-  const ctx: CostCtx = {
-    size: p.size, k: p.size / 15000, t: p.t, water: p.w, grid: new GridFrame(p.gridPolygon),
-    roadMask: new Mask(p.size), railMask: new Mask(p.size),
-  };
-  const ug = planUnderground(seed, p, rail.stops, ctx);
+  const ug = planUnderground(seed, p, rail.stops);
   const routes = [...rail.routes, ...ug.routes];
   const stops = [...rail.stops, ...ug.stops];
   return { routes, stops, interchanges: findInterchanges(stops, buildWalkGraph(p.g)) };

@@ -94,3 +94,15 @@ describe('transit network: interchanges', () => {
     }
   });
 });
+
+describe('transit stage time', () => {
+  it('builds in 1.5 s at full size (best of 3)', () => {
+    let best = Infinity;
+    for (let i = 0; i < 3; i++) {
+      let ms = Infinity;
+      generateCity(1, { onStageTime: (s, t) => { if (s === 'transit') ms = t; } });
+      best = Math.min(best, ms);
+    }
+    expect(best).toBeLessThanOrEqual(1500);
+  }, 600_000);
+});

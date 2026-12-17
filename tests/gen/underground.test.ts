@@ -27,6 +27,41 @@ const distToPolyline = (p: { x: number; y: number }, pts: { x: number; y: number
   return Math.sqrt(best);
 };
 
+describe('underground crossing routes', () => {
+  it('full size has 1-3 underground routes, one loop', () => {
+    let crossers = 0;
+    for (const { what, city } of full) {
+      const r = ug(city);
+      expect(r.length, what).toBeGreaterThanOrEqual(1);
+      expect(r.length, what).toBeLessThanOrEqual(3);
+      expect(r.filter((x) => x.loop).length, what).toBe(1);
+      crossers += r.filter((x) => !x.loop).length;
+    }
+    expect(crossers).toBeGreaterThan(0);
+  });
+
+  it('crossing routes do not double back', () => {
+    for (const { what, city } of [...full, ...small]) {
+      for (const r of ug(city).filter((x) => !x.loop)) {
+        const pts = r.stopIds.map((id) => stopAt(city, id).at);
+        const a = pts[0], b = pts[pts.length - 1];
+        const ux = b.x - a.x, uy = b.y - a.y;
+        const proj = pts.map((q) => (q.x - a.x) * ux + (q.y - a.y) * uy);
+        for (let i = 1; i < proj.length; i++) expect(proj[i], `${what} ${r.id} stop ${i}`).toBeGreaterThan(proj[i - 1]);
+        expect(r.stopIds.length).toBeGreaterThanOrEqual(2);
+        expect(r.minutes.length).toBe(r.stopIds.length - 1);
+        expect(r.name).toBe(`${stopAt(city, r.stopIds[0]).name} \u2013 ${stopAt(city, r.stopIds[r.stopIds.length - 1]).name}`);
+      }
+    }
+  });
+
+  it('crossing routes share stops with the loop where they meet', () => {
+    let shared = 0;
+    for (const { city } of full) for (const s of city.transit!.stops) if (s.routeIds.filter((x) => x.startsWith('U')).length > 1) shared++;
+    expect(shared).toBeGreaterThan(0);
+  });
+});
+
 describe('underground loop', () => {
   it('full size has a loop of 12-16 stations', () => {
     for (const { what, city } of full) {
