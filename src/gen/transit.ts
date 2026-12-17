@@ -1,4 +1,6 @@
-import type { TransitNetwork } from '../model/types';
+import type { Interchange, TransitNetwork, TransitStop } from '../model/types';
+import { buildWalkGraph, walkFrom } from '../transit/walk';
+import type { WalkGraph } from '../transit/walk';
 import type { Pipeline } from './city';
 import { railRoutes } from './transit/rail';
 
@@ -14,8 +16,26 @@ export const INTERCHANGE_M = 150;
 /** Minutes to cover `metres` at `kmh`. */
 export const minutesAt = (metres: number, kmh: number): number => (metres / 1000 / kmh) * 60;
 
-/** The transit network of a finished stage-1 city: rail routes and stops. */
+/** Every pair of stops whose entrances lie within INTERCHANGE_M walk of each other, sorted by (a, b), with a < b. */
+export function findInterchanges(stops: TransitStop[], g: WalkGraph): Interchange[] {
+  const atNode = new Map<number, TransitStop[]>();
+  for (const s of stops) {
+    const l = atNode.get(s.entrance);
+    if (l) l.push(s); else atNode.set(s.entrance, [s]);
+  }
+  const out: Interchange[] = [];
+  for (const s of stops) {
+    for (const [node, metres] of walkFrom(g, s.entrance, INTERCHANGE_M)) {
+      for (const o of atNode.get(node) ?? []) {
+        if (s.id < o.id) out.push({ a: s.id, b: o.id, metres, minutes: minutesAt(metres, WALK_KMH) });
+      }
+    }
+  }
+  return out.sort((x, y) => (x.a < y.a ? -1 : x.a > y.a ? 1 : x.b < y.b ? -1 : x.b > y.b ? 1 : 0));
+}
+
+/** The transit network of a finished stage-1 city: rail routes and stops, and the walks between nearby stops. */
 export function buildTransit(_seed: number, p: Pipeline): TransitNetwork {
   const { routes, stops } = railRoutes(p.rail, p.transfers);
-  return { routes, stops, interchanges: [] };
+  return { routes, stops, interchanges: findInterchanges(stops, buildWalkGraph(p.g)) };
 }

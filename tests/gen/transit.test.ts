@@ -2,11 +2,17 @@ import { describe, it, expect, beforeAll } from 'vitest';
 import { generateCity } from '../../src/gen/city';
 import { polylineLength } from '../../src/core/geom';
 import type { City } from '../../src/model/types';
+import { runPipeline } from '../../src/gen/city';
+import type { Pipeline } from '../../src/gen/city';
+import { buildWalkGraph, walkPath } from '../../src/transit/walk';
 
 const cities: [string, City][] = [];
+const wet = new Map<string, (x: number, y: number) => boolean>();
 beforeAll(() => {
-  cities.push(['1@6000', generateCity(1, { size: 6000 })]);
-  cities.push(['4@6000', generateCity(4, { size: 6000 })]);
+  for (const [seed, size] of [[1, 6000], [4, 6000]]) {
+    cities.push([`${seed}@${size}`, generateCity(seed, { size })]);
+    wet.set(`${seed}@${size}`, (runPipeline(seed, { size, until: 'water' }) as Pipeline).w.isWater);
+  }
 }, 600_000);
 
 describe('transit network: rail routes', () => {
@@ -53,6 +59,38 @@ describe('transit network: rail routes', () => {
       const byId = new Map(city.transit!.stops.map((s) => [s.id, s]));
       for (const r of city.transit!.routes) for (const id of r.stopIds) expect(byId.get(id)?.routeIds, `${what} ${r.id} ${id}`).toContain(r.id);
       for (const s of city.transit!.stops) expect(s.routeIds).toEqual([...s.routeIds].sort());
+    }
+  });
+});
+
+describe('transit network: interchanges', () => {
+  it('interchanges are short walks on roads', () => {
+    for (const [what, city] of cities) {
+      const g = buildWalkGraph(city.roads);
+      const ent = new Map(city.transit!.stops.map((s) => [s.id, s.entrance]));
+      for (const i of city.transit!.interchanges) {
+        expect(i.a < i.b, `${what} ${i.a}-${i.b}`).toBe(true);
+        expect(i.metres).toBeLessThanOrEqual(150);
+        const w = walkPath(g, ent.get(i.a)!, ent.get(i.b)!, 150);
+        expect(w, `${what} ${i.a}-${i.b}`).not.toBeNull();
+        expect(Math.abs(w!.metres - i.metres)).toBeLessThan(1e-6);
+      }
+    }
+  });
+
+  it('interchange walks cross water only on bridges', () => {
+    for (const [what, city] of cities) {
+      const g = buildWalkGraph(city.roads);
+      const isWater = wet.get(what)!;
+      const ent = new Map(city.transit!.stops.map((s) => [s.id, s.entrance]));
+      for (const i of city.transit!.interchanges) {
+        const w = walkPath(g, ent.get(i.a)!, ent.get(i.b)!, 150)!;
+        for (let k = 1; k < w.nodes.length; k++) {
+          const a = w.nodes[k - 1], b = w.nodes[k];
+          const e = city.roads.edges.find((x) => (x.a === a && x.b === b) || (x.a === b && x.b === a))!;
+          if (!e.bridge) for (const p of e.pts) expect(isWater(p.x, p.y), `${what} ${i.a}-${i.b} edge ${e.id}`).toBe(false);
+        }
+      }
     }
   });
 });
