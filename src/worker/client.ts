@@ -1,4 +1,6 @@
-import type { City } from '../model/types';
+import type { Vec2 } from '../core/geom';
+import type { City, TransitNetwork } from '../model/types';
+import type { Journey } from '../transit/planner';
 
 export interface WorkerLike {
   postMessage(msg: unknown): void;
@@ -7,47 +9,75 @@ export interface WorkerLike {
   onerror: ((e: any) => void) | null;
 }
 
+interface Pending { resolve: (j: Journey | null) => void; reject: (e: unknown) => void }
+
 interface Job {
   worker: WorkerLike;
   jobId: number;
+  /** Settled once the city has arrived (the worker then stays open for transit and plans). */
+  cityDone: boolean;
   resolve: (c: City) => void;
   reject: (e: unknown) => void;
+  plans: Map<number, Pending>;
 }
 
+/**
+ * Runs generation in a worker. The worker posts the city, then its transit network, and then answers journey
+ * plans until the next city replaces it.
+ */
 export class CityClient {
   private job: Job | null = null;
   private nextId = 1;
+  private nextReq = 1;
 
   constructor(private readonly makeWorker: () => WorkerLike) {}
 
-  generate(seed: number, size: number, onProgress: (stage: string, frac: number) => void = () => {}): Promise<City> {
-    if (this.job) {
-      const old = this.job;
-      this.job = null;
-      old.worker.onmessage = null;
-      old.worker.onerror = null;
-      old.worker.terminate();
-      old.reject(new Error('superseded'));
-    }
+  private end(job: Job, err: Error): void {
+    if (this.job === job) this.job = null;
+    job.worker.onmessage = null;
+    job.worker.onerror = null;
+    job.worker.terminate();
+    if (!job.cityDone) job.reject(err);
+    for (const p of job.plans.values()) p.reject(err);
+    job.plans.clear();
+  }
+
+  generate(
+    seed: number,
+    size: number,
+    onProgress: (stage: string, frac: number) => void = () => {},
+    onTransit: (t: TransitNetwork) => void = () => {},
+  ): Promise<City> {
+    if (this.job) this.end(this.job, new Error('superseded'));
     const jobId = this.nextId++;
     const worker = this.makeWorker();
     return new Promise<City>((resolve, reject) => {
-      const job: Job = { worker, jobId, resolve, reject };
+      const job: Job = { worker, jobId, cityDone: false, resolve, reject, plans: new Map() };
       this.job = job;
-      const finish = () => {
-        if (this.job === job) this.job = null;
-        worker.onmessage = null;
-        worker.onerror = null;
-        worker.terminate();
-      };
       worker.onmessage = (e) => {
         const m = e.data;
         if (!m || m.jobId !== jobId) return;
         if (m.type === 'progress') onProgress(m.stage, m.frac);
-        else if (m.type === 'city') { finish(); resolve(m.city as City); }
+        else if (m.type === 'city') { job.cityDone = true; resolve(m.city as City); }
+        else if (m.type === 'transit') onTransit(m.transit as TransitNetwork);
+        else if (m.type === 'journey') {
+          const p = job.plans.get(m.reqId);
+          if (p) { job.plans.delete(m.reqId); p.resolve(m.journey as Journey | null); }
+        }
       };
-      worker.onerror = (e) => { finish(); reject(e instanceof Error ? e : new Error(String(e?.message ?? 'worker error'))); };
+      worker.onerror = (e) => this.end(job, e instanceof Error ? e : new Error(String(e?.message ?? 'worker error')));
       worker.postMessage({ type: 'generate', seed, size, jobId });
+    });
+  }
+
+  /** The fastest journey between two points in the current city (answered once its transit network is built). */
+  plan(from: Vec2, to: Vec2): Promise<Journey | null> {
+    const job = this.job;
+    if (!job) return Promise.reject(new Error('no city'));
+    const reqId = this.nextReq++;
+    return new Promise<Journey | null>((resolve, reject) => {
+      job.plans.set(reqId, { resolve, reject });
+      job.worker.postMessage({ type: 'plan', jobId: job.jobId, reqId, from, to });
     });
   }
 }
