@@ -80,7 +80,7 @@ export interface Plot { id: string; streetId: string; side: 1 | -1; s0: number; 
 export interface OpenSpace { id: string; kind: 'park' | 'cemetery' | 'playing_field'; polygon: Vec2[]; name?: string }
 export interface ShoppingArea { id: string; kind: 'hub' | 'high_street' | 'parade'; districtId: number; streetIds: string[]; name: string }
 export interface Transfer { id: string; kind: 'station_entrance' | 'landing' | 'footbridge'; roadNode: number; railNode?: number; waterNode?: number }
-export type TransitMode = 'rail' | 'underground';
+export type TransitMode = 'rail' | 'underground' | 'tram';
 /** A place to board: rail stops are `r<railNodeId>`, underground stops `u<n>`. `entrance` is a road node id. */
 export interface TransitStop { id: string; name: string; at: Vec2; entrance: number; routeIds: string[] /* sorted */; railNode?: number }
 /**
