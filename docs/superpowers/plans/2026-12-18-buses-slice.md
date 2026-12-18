@@ -67,7 +67,7 @@ once however many routes share them, and lets a route be picked from a stop's pa
   ```ts
   export const BUS_FULL_MIN = 30, BUS_FULL_MAX = 60, BUS_FLOOR = 3;
   export const COVER_M = 400; // the coverage walk
-  /** Edge ids buses may use: main and local, not removed, outside every dead-end pocket. */
+  /** Edge ids buses may use: main and local, not removed, not on a dead-end branch (cul-de-sac or close). */
   export function busRoads(g: RoadGraph): Set<number>;
   /** A bus route's path: road node ids end to end and the edge ids joining them. radial: an outer end (nodes[0]) to the centre. */
   export interface BusLine { nodes: number[]; edges: number[]; radial: boolean; demand: number }
