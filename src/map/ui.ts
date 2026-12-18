@@ -165,7 +165,7 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
       const h = el('h2');
       h.textContent = info.label;
       panel.append(h);
-      const rows: [string, string][] = [['Type', info.mode === 'tram' ? 'Tram stop' : info.underground ? 'Underground' : 'Surface']];
+      const rows: [string, string][] = [['Type', info.mode === 'tram' ? 'Tram stop' : info.mode === 'bus' ? 'Bus stop' : info.underground ? 'Underground' : 'Surface']];
       for (const r of info.routes) {
         const parts = [`every ${r.every} min`];
         if (r.prev) parts.push(`← ${r.prev}`);

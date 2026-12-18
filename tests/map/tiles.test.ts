@@ -1,7 +1,8 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { generateCity } from '../../src/gen/city';
-import { TileCache } from '../../src/map/tiles';
+import { TileCache, busSegments } from '../../src/map/tiles';
 import { COLORS } from '../../src/map/style';
+import { BUS_COLOUR } from '../../src/gen/transit/bus';
 import type { City } from '../../src/model/types';
 
 const calls: string[] = [];
@@ -265,5 +266,64 @@ describe('TileCache', () => {
       const mx = (na.g[0] + na.g[2]) / 2, my = (na.g[1] + na.g[3]) / 2;
       expect(distToSeg(mx, my, nb.g)).toBeGreaterThanOrEqual(2);
     }, 120000);
+  });
+  describe('buses', () => {
+    let bc: City;
+    beforeAll(() => { bc = generateCity(1, { size: 6000 }); }, 120000);
+    const distToSeg = (px: number, py: number, [ax, ay, bx, by]: [number, number, number, number]): number => {
+      const dx = bx - ax, dy = by - ay;
+      const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy || 1)));
+      return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+    };
+    const drawAt = (c: City, z: number, w: { x: number; y: number }) => {
+      const span = c.size / (1 << z), k = 256 / span;
+      const tx = Math.floor(w.x / span), ty = Math.floor(w.y / span);
+      const cache = new TileCache(c);
+      cache.setTransit(c.transit!);
+      cache.get(z, tx, ty);
+      strokes.length = 0; arcs.length = 0;
+      cache.renderPending(1000);
+      return { px: (w.x - tx * span) * k, py: (w.y - ty * span) * k };
+    };
+    const key = (p: { x: number; y: number }, q: { x: number; y: number }) => [`${p.x},${p.y}`, `${q.x},${q.y}`].sort().join('|');
+    const buses = () => bc.transit!.routes.filter((r) => r.mode === 'bus');
+
+    it('busSegments draws each shared segment once', () => {
+      const keys = new Set<string>();
+      for (const r of buses()) for (let i = 1; i < r.track.length; i++) keys.add(key(r.track[i - 1], r.track[i]));
+      expect(busSegments(buses()).length).toBe(keys.size);
+    });
+
+    it('bus lines and stops from BUS_MIN_Z', () => {
+      const r = buses()[0];
+      const s = bc.transit!.stops.find((x) => x.id === r.stopIds[1])!;
+      let { px, py } = drawAt(bc, 5, s.at);
+      expect(strokes.some((x) => x.colour === BUS_COLOUR && x.width === 2 && x.dash.length === 0 && x.segs.some((g) => distToSeg(px, py, g) <= 3))).toBe(true);
+      expect(arcs.some((a) => Math.hypot(a.x - px, a.y - py) < 0.5 && a.r === 2.5 && a.fill === '#ffffff' && a.stroke === BUS_COLOUR && a.width === 1.5)).toBe(true);
+      ({ px, py } = drawAt(bc, 4, s.at));
+      expect(strokes.some((x) => x.colour === BUS_COLOUR)).toBe(false);
+      expect(arcs.some((a) => a.stroke === BUS_COLOUR)).toBe(false);
+    });
+
+    it('a road with several bus routes is drawn once', () => {
+      const users = new Map<string, Set<string>>();
+      for (const r of buses()) for (let i = 1; i < r.track.length; i++) {
+        const k = key(r.track[i - 1], r.track[i]);
+        const u = users.get(k); if (u) u.add(r.id); else users.set(k, new Set([r.id]));
+      }
+      let seg: [{ x: number; y: number }, { x: number; y: number }] | null = null;
+      for (const r of buses()) {
+        for (let i = 1; i < r.track.length && !seg; i++) {
+          const a = r.track[i - 1], b = r.track[i];
+          if (users.get(key(a, b))!.size >= 2 && Math.hypot(b.x - a.x, b.y - a.y) > 40) seg = [a, b];
+        }
+        if (seg) break;
+      }
+      expect(seg).toBeTruthy();
+      const mid = { x: (seg![0].x + seg![1].x) / 2, y: (seg![0].y + seg![1].y) / 2 };
+      const { px, py } = drawAt(bc, 6, mid);
+      const n = strokes.filter((x) => x.colour === BUS_COLOUR).reduce((m, x) => m + x.segs.filter((g) => distToSeg(px, py, g) <= 1).length, 0);
+      expect(n).toBe(1);
+    });
   });
 });

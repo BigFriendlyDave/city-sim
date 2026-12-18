@@ -55,7 +55,7 @@ export function stopMode(t: TransitNetwork, s: TransitStop): TransitMode {
 /** How a stop is named in search, the panel heading and journey rows. */
 export function stopLabel(t: TransitNetwork, s: TransitStop): string {
   const m = stopMode(t, s);
-  return m === 'rail' ? stationLabel(s.name) : m === 'tram' ? `${s.name} tram stop` : subwayLabel(s.name);
+  return m === 'rail' ? stationLabel(s.name) : m === 'tram' ? `${s.name} tram stop` : m === 'bus' ? `${s.name} bus stop` : subwayLabel(s.name);
 }
 
 export class SearchIndex {
@@ -65,7 +65,7 @@ export class SearchIndex {
 
   constructor(private readonly city: City) {}
 
-  /** Adds the network's underground and tram stops, keyed by name (rail stops are already here as stations). */
+  /** Adds the network's underground, tram and bus stops, keyed by name (rail stops are already here as stations). */
   addTransit(t: TransitNetwork): void {
     this.extra = [];
     for (const st of t.stops) {
