@@ -52,9 +52,9 @@ let index: SearchIndex | null = null;
 let selected: Plot | null = null;
 let pickStop: ((p: { x: number; y: number }, mpp: number, z?: number) => TransitStop | null) | null = null;
 /** The selected station: an underground or tram stop, or a rail node (whose stop may not have arrived yet). */
+let selectedStation: { stop: TransitStop | null; node?: RailNode; at: { x: number; y: number } } | null = null;
 /** The route picked from a stop's panel, drawn across the map until the panel closes. */
 let pickedRoute: TransitRoute | null = null;
-let selectedStation: { stop: TransitStop | null; node?: RailNode; at: { x: number; y: number } } | null = null;
 let drawnOnce = false;
 /** The journey on the map, and the number of the latest plan request (older answers are dropped). */
 let journey: Journey | null = null;

@@ -338,7 +338,7 @@ export function busLines(seed: number, p: Pipeline): BusLine[] {
     let radial = false;
     // keep the mix: a radial while radials are below their share of the routes so far (counting this one)
     const wantRadial = radials < radialQuota && (crosses >= crossQuota || radials < Math.round(RADIAL_SHARE * (lines.length + 1)));
-    if (dc >= RADIAL_FROM * kk && (wantRadial || dc <= CROSS_CLEAR * kk || crosses >= crossQuota)) {
+    if (dc >= RADIAL_FROM * kk && (wantRadial || crosses >= crossQuota)) {
       if (radials < radialQuota) { cand = path(sNode, centreNode, false); radial = true; }
     }
     if (!cand && dc > CROSS_CLEAR * kk && crosses < crossQuota) {
@@ -450,7 +450,10 @@ export function planBuses(seed: number, p: Pipeline, others: TransitStop[]): { r
     while (b - a > 1 && crowded(line.nodes[b])) b--;
     line = { ...line, nodes: line.nodes.slice(a, b + 1), edges: line.edges.slice(a, b) };
     const { track, cum } = lineTrack(g, line);
-    const picks = pickStops(cum, line.nodes, BUS_STOPS, (v) => stopAtNode.has(v), crowded, (v) => g.degree(v));
+    // trimming stops at two nodes: an end still crowded there gets no stop of its own; a route left with under two stops is dropped
+    const all = pickStops(cum, line.nodes, BUS_STOPS, (v) => stopAtNode.has(v), crowded, (v) => g.degree(v));
+    const picks = all.filter((j, n) => (n > 0 && n < all.length - 1) || stopAtNode.has(line.nodes[j]) || !crowded(line.nodes[j]));
+    if (picks.length < 2) return;
     const stopIds: string[] = [];
     const minutes: number[] = [];
     picks.forEach((j, n) => {

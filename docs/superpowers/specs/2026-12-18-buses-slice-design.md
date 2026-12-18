@@ -37,9 +37,10 @@ every address is a short walk from some service and the planner covers the whole
   so that most addresses are within about 400 m walk of a bus stop. **Coverage (user, after measuring Task 1):** about
   80% of dwellings within 400 m walk of a bus stop at full size is accepted; the centre is near fully covered and the
   outer suburbs more thinly, as 60 routes run out there. The test floor is 70% per seed (seed 8 measures lowest).
-- **Roads:** main and local roads only (never motorway, lane or footpath), and never into a part of the street network
-  that can be reached by only one road (a cul-de-sac, close or dead-end pocket). Water is crossed only on road
-  bridges. A route never doubles back along the same street.
+- **Roads:** main and local roads only (never motorway, lane or footpath), and never into a dead end: a cul-de-sac,
+  close or branch of streets that ends without a loop. **Estate termini (user, after the final review):** an estate
+  reached by one road whose streets loop may hold a route's end, as a terminal loop; a route's middle never enters
+  one. Water is crossed only on road bridges. A route never doubles back along the same street.
 - **Numbers:** radial routes 1–49, numbered clockwise round the compass from north by the bearing of their outer end;
   cross-town routes from 50 up, in the same compass order by their midpoint. Route names are "Bus 1", "Bus 52", ….
 - **Frequency:** every 10, 12, 15 or 20 minutes; the routes serving the most people get the most frequent service.

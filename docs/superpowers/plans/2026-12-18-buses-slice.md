@@ -22,7 +22,7 @@ once however many routes share them, and lets a route be picked from a stop's pa
 - The rail, underground and tram routes and stops are unchanged: buses are planned after them and change only `interchanges`.
 - Bus speed `14` km/h including stops; headway one of `10`, `12`, `15`, `20` min. Stops every `300–400` m in real metres (not × k).
 - Routes: `30–60` at full size; below, at most `max(3, round(60·k²))` and at least `max(3, round(30·k²))` (k = size / 15000); at least 3 from size 3000; generation never throws. About two thirds radial.
-- Buses use only `main` and `local` road edges, never a dead-end pocket; they cross water only on bridge edges; a route never visits a road node twice.
+- Buses use only `main` and `local` road edges, never a dead end (a branch of streets ending without a loop; a looped estate behind one road may hold a route's end, user ruling after the final review); they cross water only on bridge edges; a route never visits a road node twice.
 - Route ids `B<n>` and names `Bus <n>`: radial routes n = 1–49 clockwise from north by their outer end; cross-town n = 50, 51, … clockwise by their midpoint. Stop ids `b1…`. Labels: search `<name> bus stop`; panel Type `Bus stop`.
 - Coverage: at full size, at least 70% of dwellings lie within `400` m (straight line to the nearest road node + walk) of a bus stop on each tested seed; about 80% is the aim (user accepted after Task 1's measurement).
 - `transit` stage ≤ 1500 ms at full size; the city is still posted before the `transit` stage runs. `planJourney` ≤ 100 ms at full size.
