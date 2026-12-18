@@ -13,7 +13,7 @@ import { drawJourney, drawRoute, makeStopPicker, nearerPick, stopInfo } from './
 import type { Journey } from './transit/planner';
 
 declare global {
-  interface Window { __cityReady?: boolean; __city?: City; __cam?: Camera; __tiles?: TileCache; __debug?: { sampleAddress(): string; pickedRoute(): string | null } }
+  interface Window { __cityReady?: boolean; __city?: City; __cam?: Camera; __tiles?: TileCache; __debug?: { sampleAddress(): string; pickedRoute(): string | null; stopLabels(): string[] } }
 }
 
 const params = new URLSearchParams(location.search);
@@ -39,6 +39,7 @@ function resize() {
 }
 let dirty = true;
 let fitted = false;
+let stopNames: string[] = []; // stop names drawn in the last frame
 window.addEventListener('resize', resize);
 resize();
 cam.fit();
@@ -117,7 +118,7 @@ function draw() {
   }
   if (city && pickedRoute) drawRoute(ctx, cam, pickedRoute, city);
   if (city && journey) drawJourney(ctx, cam, journey, city);
-  if (city) drawLabels(ctx, city, cam);
+  if (city) stopNames = drawLabels(ctx, city, cam);
   if (selectedStation) {
     const q = cam.toScreen(selectedStation.at.x, selectedStation.at.y);
     ctx.beginPath();
@@ -343,6 +344,7 @@ function start(input: string, refit: boolean) {
 }
 
 window.__debug = {
+  stopLabels: () => stopNames.slice(),
   pickedRoute: () => pickedRoute?.id ?? null,
   sampleAddress() {
     if (!city) return '';
