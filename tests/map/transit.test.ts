@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { generateCity } from '../../src/gen/city';
 import { journeyRows, makeStopPicker, stopForRailNode, stopInfo } from '../../src/map/transit';
+import { TRAM_STOP_MIN_Z } from '../../src/map/style';
 import type { Journey } from '../../src/transit/planner';
 import type { City, TransitStop } from '../../src/model/types';
 
@@ -57,6 +58,47 @@ describe('makeStopPicker', () => {
     const r = city.transit!.stops.find((s) => s.railNode !== undefined)!;
     expect(pick(r.at, 1)?.id ?? null).not.toBe(r.id);
     expect(makeStopPicker({ ...city, transit: null })(u[0].at, 1)).toBeNull();
+  });
+});
+
+describe('tram stops', () => {
+  const tram = () => city.transit!.routes.find((r) => r.id === 'T1')!;
+
+  it('stopInfo for a tram stop', () => {
+    const s = stop(tram().stopIds[1]);
+    const info = stopInfo(city, s);
+    expect(info.mode).toBe('tram');
+    expect(info.label).toBe(`${s.name} tram stop`);
+    expect(info.routes).toContainEqual(expect.objectContaining({ id: 'T1', mode: 'tram', every: 8 }));
+    expect(info.entrance).toBeNull();
+    expect(info.underground).toBe(false);
+  });
+
+  it('a rail node before transit has mode rail', () => {
+    const n = city.rail.nodes.find((x) => x.station)!;
+    expect(stopInfo({ ...city, transit: null }, null, n).mode).toBe('rail');
+  });
+
+  it('tram labels in journey rows', () => {
+    const r = tram();
+    const [a, b] = [stop(r.stopIds[0]), stop(r.stopIds[2])];
+    const j: Journey = {
+      minutes: 9,
+      legs: [
+        { kind: 'wait', stopId: a.id, routeId: 'T1', minutes: 4 },
+        { kind: 'ride', routeId: 'T1', board: a.id, alight: b.id, stops: 2, minutes: 4.2, path: [a.at, b.at] },
+      ],
+    };
+    expect(journeyRows(j, city)).toEqual([`Wait 4 min at ${a.name} tram stop`, `Tram 1: ${a.name} → ${b.name}, 2 stops, 5 min`, 'Total 9 min']);
+  });
+
+  it('stop picker skips tram stops below TRAM_STOP_MIN_Z', () => {
+    const s = stop(tram().stopIds[1]);
+    const pick = makeStopPicker(city);
+    expect(TRAM_STOP_MIN_Z).toBe(3);
+    expect(pick(s.at, 1, 2)).toBeNull();
+    expect(pick(s.at, 1, 3)?.id).toBe(s.id);
+    expect(pick(s.at, 1)?.id).toBe(s.id);
   });
 });
 

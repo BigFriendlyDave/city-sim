@@ -59,6 +59,15 @@ export const STATION_NAME_MIN_Z = 5;
 /** Station marker radius and the pick radius around it (screen px); a portal tick's half-length (px). */
 export const STATION_R_PX = 4.5;
 export const STATION_PICK_PX = 8;
+/** Tram stop markers are drawn, and tram stops picked, from this tile zoom. */
+export const TRAM_STOP_MIN_Z = 3;
+/** Tram lines: width and the step between routes drawn side by side on a shared street, in screen px. */
+export const TRAM_TRACK_W = 3;
+export const TRAM_SIDE_PX = 4;
+/** Tram stop marker: a white square of this side, with a dark border. */
+export const TRAM_STOP_PX = 6;
+export const TRAM_STOP_BORDER = 1.5;
+export const TRAM_STOP_EDGE = '#333333';
 export const PORTAL_TICK_PX = 6;
 
 /** Plot footprints are drawn from this z. */

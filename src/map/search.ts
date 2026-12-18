@@ -3,7 +3,7 @@ import type { Vec2 } from '../core/geom';
 import { formatAddress } from '../gen/addressing';
 import { normaliseStreetName } from '../gen/names';
 import { subUnits } from '../gen/units';
-import type { City, Plot, TransitNetwork } from '../model/types';
+import type { City, Plot, TransitMode, TransitNetwork, TransitStop } from '../model/types';
 import { districtCentroid } from './labels';
 
 export interface SearchResult { label: string; at: Vec2; plotId?: string; streetId?: string; districtId?: number; stationId?: number; stopId?: string }
@@ -46,6 +46,18 @@ export const subwayLabel = (name: string): string => `${name} Subway`;
 
 export const stationLabel = (name: string): string => (/\s(Station|Central)$/.test(name) ? name : `${name} Station`);
 
+/** A stop's mode: that of its first route (a stop serves one mode); a stop with no known route is rail or underground. */
+export function stopMode(t: TransitNetwork, s: TransitStop): TransitMode {
+  const r = s.routeIds.length ? t.routes.find((x) => x.id === s.routeIds[0]) : undefined;
+  return r?.mode ?? (s.railNode !== undefined ? 'rail' : 'underground');
+}
+
+/** How a stop is named in search, the panel heading and journey rows. */
+export function stopLabel(t: TransitNetwork, s: TransitStop): string {
+  const m = stopMode(t, s);
+  return m === 'rail' ? stationLabel(s.name) : m === 'tram' ? `${s.name} tram stop` : subwayLabel(s.name);
+}
+
 export class SearchIndex {
   private entries: Entry[] | null = null;
 
@@ -53,13 +65,13 @@ export class SearchIndex {
 
   constructor(private readonly city: City) {}
 
-  /** Adds the network's underground stops (rail stops are already here as stations). */
+  /** Adds the network's underground and tram stops, keyed by name (rail stops are already here as stations). */
   addTransit(t: TransitNetwork): void {
     this.extra = [];
     for (const st of t.stops) {
       if (st.railNode !== undefined) continue;
       const k = norm(st.name);
-      if (k) this.extra.push({ key: k, label: subwayLabel(st.name), at: { x: st.at.x, y: st.at.y }, stopId: st.id });
+      if (k) this.extra.push({ key: k, label: stopLabel(t, st), at: { x: st.at.x, y: st.at.y }, stopId: st.id });
     }
     this.entries = null;
   }

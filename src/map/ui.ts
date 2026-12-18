@@ -19,7 +19,7 @@ export interface UI {
   setSeed(text: string): void;
   setStats(city: City | null): void;
   showPlot(plot: Plot | null, city: City | null): void;
-  /** The station panel, for rail and underground stops alike; null hides it. */
+  /** The station panel, for rail, underground and tram stops alike; null hides it. */
   showStop(info: StopInfo | null): void;
   /** The legs panel; with a status (loading, planning) that is shown in place of the legs. */
   showJourney(j: Journey | null, city: City, status?: string): void;
@@ -165,7 +165,7 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
       const h = el('h2');
       h.textContent = info.label;
       panel.append(h);
-      const rows: [string, string][] = [['Type', info.underground ? 'Underground' : 'Surface']];
+      const rows: [string, string][] = [['Type', info.mode === 'tram' ? 'Tram stop' : info.underground ? 'Underground' : 'Surface']];
       for (const r of info.routes) {
         const parts = [`every ${r.every} min`];
         if (r.prev) parts.push(`← ${r.prev}`);

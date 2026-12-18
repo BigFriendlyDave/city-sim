@@ -4,8 +4,8 @@ import type { City, RailNode, TransitMode, TransitStop } from '../model/types';
 import type { Journey } from '../transit/planner';
 import type { Camera } from './camera';
 import { entranceStreet, roadNodeById } from './picking';
-import { stationLabel, subwayLabel } from './search';
-import { STATION_PICK_PX } from './style';
+import { stationLabel, stopLabel, stopMode } from './search';
+import { STATION_PICK_PX, TRAM_STOP_MIN_Z } from './style';
 
 const CELL = 100;
 
@@ -16,7 +16,8 @@ export interface StopRouteInfo {
 }
 export interface StopInfo {
   name: string;
-  label: string; // the panel heading: "X Station" for rail, "X Subway" for the underground
+  label: string; // the panel heading: "X Station" for rail, "X Subway" for the underground, "X tram stop" for trams
+  mode: TransitMode; // 'rail' for a rail node before transit arrives
   underground: boolean;
   routes: StopRouteInfo[]; // empty while transit is null
   entrance: Vec2 | null;
@@ -37,7 +38,8 @@ export function stopInfo(city: City, stop: TransitStop | null, node?: RailNode):
   const rn = node ?? (s?.railNode !== undefined ? city.rail.nodes.find((n) => n.id === s.railNode) : undefined);
   const isRail = !!rn || s?.railNode !== undefined;
   const name = s?.name ?? rn?.station?.name ?? '';
-  const underground = isRail ? !!rn?.station?.underground : !!s;
+  const mode: TransitMode = s && city.transit ? stopMode(city.transit, s) : isRail ? 'rail' : 'underground';
+  const underground = isRail ? !!rn?.station?.underground : mode === 'underground';
   const routes: StopRouteInfo[] = [];
   if (s && city.transit) {
     const byId = new Map(city.transit.stops.map((x) => [x.id, x]));
@@ -65,19 +67,27 @@ export function stopInfo(city: City, stop: TransitStop | null, node?: RailNode):
       street = entranceStreet(city, q.id, entrance);
     }
   }
-  return { name, label: isRail ? stationLabel(name) : subwayLabel(name), underground, routes, entrance, street };
+  const label = s && city.transit ? stopLabel(city.transit, s) : stationLabel(name);
+  return { name, label, mode, underground, routes, entrance, street };
 }
 
-/** Underground stop within STATION_PICK_PX screen pixels of a world point (mpp = metres per pixel), at every zoom. */
-export function makeStopPicker(city: City): (p: Vec2, mpp: number) => TransitStop | null {
-  const stops = (city.transit?.stops ?? []).filter((s) => s.railNode === undefined);
+/**
+ * The non-rail stop within STATION_PICK_PX screen pixels of a world point (mpp = metres per pixel): underground stops
+ * at every zoom, tram stops only from TRAM_STOP_MIN_Z (where their markers are drawn), or when z is not given.
+ */
+export function makeStopPicker(city: City): (p: Vec2, mpp: number, z?: number) => TransitStop | null {
+  const t = city.transit;
+  const stops = (t?.stops ?? []).filter((s) => s.railNode === undefined);
+  const tram = new Set(stops.filter((s) => stopMode(t!, s) === 'tram').map((s) => s.id));
   const grid = new SpatialGrid<TransitStop>(city.size, CELL);
   for (const s of stops) grid.insert(s, { minX: s.at.x, minY: s.at.y, maxX: s.at.x, maxY: s.at.y });
-  return (p, mpp) => {
+  return (p, mpp, z) => {
+    const trams = z === undefined || z >= TRAM_STOP_MIN_Z;
     const r = STATION_PICK_PX * mpp;
     let best: TransitStop | null = null;
     let bestD = Infinity;
     for (const s of grid.query({ minX: p.x - r, minY: p.y - r, maxX: p.x + r, maxY: p.y + r })) {
+      if (!trams && tram.has(s.id)) continue;
       const d = Math.hypot(s.at.x - p.x, s.at.y - p.y);
       if (d > r || d > bestD || (d === bestD && best && s.id > best.id)) continue;
       best = s;
@@ -97,8 +107,7 @@ export function journeyRows(j: Journey | null, city: City): string[] {
   const stopById = new Map((t?.stops ?? []).map((s) => [s.id, s]));
   const label = (id: string): string => {
     const s = stopById.get(id);
-    if (!s) return id;
-    return s.railNode !== undefined ? stationLabel(s.name) : subwayLabel(s.name);
+    return s && t ? stopLabel(t, s) : id;
   };
   const name = (id: string): string => stopById.get(id)?.name ?? id;
   const rows: string[] = [];

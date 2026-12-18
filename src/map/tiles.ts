@@ -1,7 +1,8 @@
 import type { BBox, Vec2 } from '../core/geom';
 import { SpatialGrid } from '../core/spatial';
 import type { City, GEdge, Plot, TransitNetwork } from '../model/types';
-import { COLORS, FOOTPRINT_MIN_Z, NEUTRAL_TYPES, ROAD_ORDER, ROAD_STYLE, SHOP_TYPES, TINT_FADE_Z, TUNNEL_MIN_Z, PORTAL_TICK_PX, WATER_MIN_PX } from './style';
+import { COLORS, FOOTPRINT_MIN_Z, NEUTRAL_TYPES, ROAD_ORDER, ROAD_STYLE, SHOP_TYPES, TINT_FADE_Z, TUNNEL_MIN_Z, PORTAL_TICK_PX, WATER_MIN_PX, TRAM_SIDE_PX, TRAM_STOP_BORDER, TRAM_STOP_EDGE, TRAM_STOP_MIN_Z, TRAM_STOP_PX, TRAM_TRACK_W } from './style';
+import { stopMode } from './search';
 
 export const MAX_Z = 9;
 const now = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now());
@@ -56,6 +57,9 @@ export class TileCache {
   private maxHalfWidth = 0;
   private districtBoxes: Boxed<Vec2[]>[] | null = null;
   private underground: { colour: string; track: Boxed<Vec2[]>; stops: Vec2[] }[] = [];
+  /** Tram routes, ordered by route number; off[i] is vertex i's sideways shift in screen px (shared streets). */
+  private trams: { colour: string; track: Boxed<Vec2[]>; off: Vec2[] }[] = [];
+  private tramStops: Vec2[] = [];
 
   constructor(private readonly city: City, readonly tileSize = 256, private readonly maxTiles = 512) {
     for (const d of city.districts) this.lean[d.id] = d.lean === 'business';
@@ -68,6 +72,10 @@ export class TileCache {
     this.underground = t.routes
       .filter((r) => r.mode === 'underground' && r.track.length >= 2)
       .map((r) => ({ colour: r.colour, track: { item: r.track, box: boxOf(r.track) }, stops: r.stopIds.map((id) => at.get(id)!).filter((p) => p) }));
+    const num = (id: string) => Number(id.slice(1)) || 0;
+    const trams = t.routes.filter((r) => r.mode === 'tram' && r.track.length >= 2).sort((a, b) => num(a.id) - num(b.id) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    this.trams = tramOffsets(trams.map((r) => r.track)).map((off, i) => ({ colour: trams[i].colour, track: { item: trams[i].track, box: boxOf(trams[i].track) }, off }));
+    this.tramStops = t.stops.filter((s) => s.railNode === undefined && stopMode(t, s) === 'tram').map((s) => s.at);
     this.tiles.clear();
   }
 
@@ -421,6 +429,42 @@ export class TileCache {
       }
     }
 
+    // tram routes: above the plots, below the underground; routes on a shared street side by side, a fixed width
+    if (this.trams.length) {
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.setLineDash([]);
+      ctx.lineWidth = TRAM_TRACK_W;
+      for (const r of this.trams) {
+        if (!hits(r.track.box, box)) continue;
+        const pts = r.track.item;
+        ctx.strokeStyle = r.colour;
+        ctx.beginPath();
+        ctx.moveTo((pts[0].x - x0) * k + r.off[0].x, (pts[0].y - y0) * k + r.off[0].y);
+        for (let i = 1; i < pts.length; i++) ctx.lineTo((pts[i].x - x0) * k + r.off[i].x, (pts[i].y - y0) * k + r.off[i].y);
+        ctx.stroke();
+      }
+      if (z >= TRAM_STOP_MIN_Z) {
+        const h = TRAM_STOP_PX / 2, m = (h + TRAM_STOP_BORDER) * mpp;
+        ctx.beginPath();
+        let any = false;
+        for (const p of this.tramStops) {
+          if (p.x < x0 - m || p.y < y0 - m || p.x > x0 + span + m || p.y > y0 + span + m) continue;
+          const cx = (p.x - x0) * k, cy = (p.y - y0) * k;
+          ctx.moveTo(cx - h, cy - h); ctx.lineTo(cx + h, cy - h); ctx.lineTo(cx + h, cy + h); ctx.lineTo(cx - h, cy + h);
+          ctx.closePath();
+          any = true;
+        }
+        if (any) {
+          ctx.fillStyle = '#ffffff';
+          ctx.fill();
+          ctx.strokeStyle = TRAM_STOP_EDGE;
+          ctx.lineWidth = TRAM_STOP_BORDER;
+          ctx.stroke();
+        }
+      }
+    }
+
     // underground routes: above the plots (labels are drawn over the tiles), a fixed width at every zoom
     if (this.underground.length) {
       const m = UG_STOP_R + UG_RING;
@@ -452,4 +496,41 @@ export class TileCache {
     }
     return canvas;
   }
+}
+
+/**
+ * Sideways screen-pixel shifts so that tram routes sharing a road segment are drawn side by side: on a segment used by
+ * n routes, the i-th (in the given order) sits (i - (n - 1) / 2) * TRAM_SIDE_PX from the centreline, on the same side
+ * whichever way each route runs. A vertex takes the mean of its segments' shifts.
+ */
+export function tramOffsets(tracks: Vec2[][]): Vec2[][] {
+  const pk = (p: Vec2) => `${p.x},${p.y}`;
+  const users = new Map<string, number[]>();
+  const segKey = (a: Vec2, b: Vec2) => { const ka = pk(a), kb = pk(b); return ka < kb ? `${ka}|${kb}` : `${kb}|${ka}`; };
+  tracks.forEach((tr, ri) => {
+    for (let i = 1; i < tr.length; i++) {
+      const key = segKey(tr[i - 1], tr[i]);
+      const u = users.get(key);
+      if (!u) users.set(key, [ri]);
+      else if (u[u.length - 1] !== ri) u.push(ri);
+    }
+  });
+  return tracks.map((tr, ri) => {
+    const seg: (Vec2 | null)[] = [];
+    for (let i = 1; i < tr.length; i++) {
+      const a = tr[i - 1], b = tr[i];
+      const u = users.get(segKey(a, b))!;
+      const len = Math.sqrt((b.x - a.x) ** 2 + (b.y - a.y) ** 2);
+      if (u.length < 2 || len === 0) { seg.push(len === 0 ? null : { x: 0, y: 0 }); continue; }
+      // the canonical direction runs from the lower key to the higher, so the normal is the same for every route
+      const [p, q] = pk(a) < pk(b) ? [a, b] : [b, a];
+      const d = (u.indexOf(ri) - (u.length - 1) / 2) * TRAM_SIDE_PX;
+      seg.push({ x: (-(q.y - p.y) / len) * d, y: ((q.x - p.x) / len) * d });
+    }
+    return tr.map((_, i) => {
+      const adj = [seg[i - 1], seg[i]].filter((v): v is Vec2 => !!v);
+      if (!adj.length) return { x: 0, y: 0 };
+      return { x: adj.reduce((s, v) => s + v.x, 0) / adj.length, y: adj.reduce((s, v) => s + v.y, 0) / adj.length };
+    });
+  });
 }

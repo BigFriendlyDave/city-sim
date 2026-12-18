@@ -130,6 +130,34 @@ try {
   await page.screenshot({ path: path.join(shotDir, 'journey7.png') });
   assert(errors.length === 0, 'page errors after the journey: ' + errors.join('; '));
 
+  // a tram stop: found by name, its panel, then a journey from it to the sample address
+  const tramName = await page.evaluate(() => {
+    const t = window.__city.transit;
+    const r = t.routes.find((x) => x.mode === 'tram');
+    return t.stops.find((x) => x.id === r.stopIds[0]).name;
+  });
+  await page.click('#journeybtn'); // close the Journey box
+  await page.fill('#search', tramName);
+  await page.waitForSelector('#results:not([hidden]) .row', { timeout: 5000 });
+  await page.locator('#results .row', { hasText: `${tramName} tram stop` }).first().dispatchEvent('mousedown');
+  await page.waitForFunction(() => document.getElementById('panel').textContent.includes('Tram stop'), null, { timeout: 10000 });
+  const tramPanel = await page.textContent('#panel');
+  assert(tramPanel.includes(`${tramName} tram stop`) && tramPanel.includes('every 8 min') && !tramPanel.includes('Entrance'), 'tram stop panel: ' + tramPanel);
+  console.log('tram stop panel:', tramPanel);
+  await page.click('#journeybtn');
+  await page.fill('#from', tramName);
+  await page.waitForSelector('#journey .results:not([hidden]) .row', { timeout: 5000 });
+  await page.locator('#journey .results .row', { hasText: `${tramName} tram stop` }).first().dispatchEvent('mousedown');
+  assert((await page.inputValue('#from')) === `${tramName} tram stop`, 'From shows the chosen tram stop');
+  await page.fill('#to', addr);
+  await page.waitForSelector('#journey .results:not([hidden]) .row', { timeout: 5000 });
+  await page.press('#to', 'Enter');
+  await page.waitForFunction((n) => { const p = document.getElementById('panel').textContent; return p.includes('Total') && !p.includes('every 8 min'); }, tramName, { timeout: 30000 });
+  const tramLegs = await page.$$eval('#panel ol.legs li', (li) => li.map((x) => x.textContent));
+  assert(tramLegs.length >= 1 && tramLegs[tramLegs.length - 1].startsWith('Total '), 'tram journey legs end with the total');
+  console.log('tram journey:', tramLegs.join(' | '));
+  assert(errors.length === 0, 'page errors after the tram journey: ' + errors.join('; '));
+
   // new city
   const before = await page.textContent('#stats');
   await page.fill('#seed', '8');

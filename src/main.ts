@@ -50,8 +50,8 @@ let pick: ((p: { x: number; y: number }) => Plot | null) | null = null;
 let pickStation: ((p: { x: number; y: number }, mpp: number, z?: number) => RailNode | null) | null = null;
 let index: SearchIndex | null = null;
 let selected: Plot | null = null;
-let pickStop: ((p: { x: number; y: number }, mpp: number) => TransitStop | null) | null = null;
-/** The selected station: an underground stop, or a rail node (whose stop may not have arrived yet). */
+let pickStop: ((p: { x: number; y: number }, mpp: number, z?: number) => TransitStop | null) | null = null;
+/** The selected station: an underground or tram stop, or a rail node (whose stop may not have arrived yet). */
 let selectedStation: { stop: TransitStop | null; node?: RailNode; at: { x: number; y: number } } | null = null;
 let drawnOnce = false;
 /** The journey on the map, and the number of the latest plan request (older answers are dropped). */
@@ -199,7 +199,7 @@ const endPointer = (e: PointerEvent) => {
   if (e.type === 'pointerup' && down && !down.multi && down.moved < 4 && pointers.size === 1 && pick) {
     const w = cam.toWorld(e.clientX, e.clientY);
     // a station marker sits over whatever plot is underneath, so it wins
-    const u = pickStop?.(w, cam.mpp) ?? null;
+    const u = pickStop?.(w, cam.mpp, cam.zoomLevel(dpr)) ?? null;
     const st = u ? null : pickStation?.(w, cam.mpp, cam.zoomLevel(dpr)) ?? null;
     if (u) selectStop(u); else if (st) selectStation(st); else select(pick(w));
   }

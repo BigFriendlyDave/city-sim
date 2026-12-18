@@ -206,4 +206,64 @@ describe('TileCache', () => {
       expect(cache.peek(2, 1, 1)).toBeNull();
     });
   });
+
+  describe('trams', () => {
+    const distToSeg = (px: number, py: number, [ax, ay, bx, by]: [number, number, number, number]): number => {
+      const dx = bx - ax, dy = by - ay;
+      const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy || 1)));
+      return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+    };
+    /** Render the tile at z holding world point w, with transit; returns w in tile pixels. */
+    const drawAt = (c: City, z: number, w: { x: number; y: number }) => {
+      const span = c.size / (1 << z), k = 256 / span;
+      const tx = Math.floor(w.x / span), ty = Math.floor(w.y / span);
+      const cache = new TileCache(c);
+      cache.setTransit(c.transit!);
+      cache.get(z, tx, ty);
+      strokes.length = 0; arcs.length = 0;
+      cache.renderPending(1000);
+      return { px: (w.x - tx * span) * k, py: (w.y - ty * span) * k };
+    };
+
+    it('draws tram routes in colour', () => {
+      const route = city.transit!.routes.find((r) => r.mode === 'tram')!;
+      expect(route).toBeTruthy();
+      const s = city.transit!.stops.find((x) => x.id === route.stopIds[1])!;
+      const { px, py } = drawAt(city, 4, s.at);
+      const track = strokes.filter((x) => x.colour === route.colour && x.segs.length > 0);
+      expect(track.some((x) => x.width === 3 && x.dash.length === 0 && x.segs.some((g) => distToSeg(px, py, g) <= 4))).toBe(true);
+    });
+
+    it('tram stop markers from TRAM_STOP_MIN_Z', () => {
+      const route = city.transit!.routes.find((r) => r.mode === 'tram')!;
+      const s = city.transit!.stops.find((x) => x.id === route.stopIds[1])!;
+      let { px, py } = drawAt(city, 5, s.at);
+      expect(strokes.some((x) => x.colour === '#333333' && x.width === 1.5 && x.segs.some((g) => distToSeg(px, py, g) <= 4))).toBe(true);
+      ({ px, py } = drawAt(city, 2, s.at));
+      expect(strokes.some((x) => x.colour === '#333333' && x.segs.some((g) => distToSeg(px, py, g) <= 6))).toBe(false);
+    });
+
+    it('shared streets draw both routes side by side', () => {
+      const c = generateCity(8, { size: 6000 });
+      const [a, b] = c.transit!.routes.filter((r) => r.mode === 'tram');
+      expect(b).toBeTruthy();
+      const key = (p: { x: number; y: number }, q: { x: number; y: number }) => [`${p.x},${p.y}`, `${q.x},${q.y}`].sort().join('|');
+      const inB = new Set(b.track.slice(1).map((q, i) => key(b.track[i], q)));
+      const i = a.track.findIndex((q, j) => j > 0 && inB.has(key(a.track[j - 1], q)) && Math.hypot(q.x - a.track[j - 1].x, q.y - a.track[j - 1].y) > 30);
+      expect(i).toBeGreaterThan(0);
+      const mid = { x: (a.track[i - 1].x + a.track[i].x) / 2, y: (a.track[i - 1].y + a.track[i].y) / 2 };
+      const { px, py } = drawAt(c, 6, mid);
+      const nearest = (colour: string) => {
+        let best: [number, number, number, number] | null = null, bd = Infinity;
+        for (const x of strokes) if (x.colour === colour && x.width === 3) for (const g of x.segs) { const d = distToSeg(px, py, g); if (d < bd) { bd = d; best = g; } }
+        return { g: best!, d: bd };
+      };
+      const na = nearest(a.colour), nb = nearest(b.colour);
+      expect(na.d).toBeLessThanOrEqual(6);
+      expect(nb.d).toBeLessThanOrEqual(6);
+      // the two lines' nearest segments are apart: the midpoint of one is at least 2 px from the other
+      const mx = (na.g[0] + na.g[2]) / 2, my = (na.g[1] + na.g[3]) / 2;
+      expect(distToSeg(mx, my, nb.g)).toBeGreaterThanOrEqual(2);
+    }, 120000);
+  });
 });

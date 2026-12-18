@@ -202,3 +202,17 @@ describe('underground stops', () => {
     expect(hit.at).toEqual(s.at);
   }, 120000);
 });
+
+describe('tram stops', () => {
+  it('finds tram stops after addTransit', () => {
+    const c = generateCity(1, { size: 6000 });
+    const i = new SearchIndex(c);
+    const t1 = c.transit!.routes.find((r) => r.id === 'T1')!;
+    const s = c.transit!.stops.find((x) => x.id === t1.stopIds[1])!;
+    i.addTransit(c.transit!);
+    const hit = i.search(s.name, 20).find((r) => r.stopId === s.id)!;
+    expect(hit).toBeTruthy();
+    expect(hit.label).toBe(`${s.name} tram stop`);
+    expect(hit.at).toEqual(s.at);
+  }, 120000);
+});
