@@ -122,6 +122,6 @@ every address is a short walk from some service and the planner covers the whole
 - From street zoom, plain bus lines and stop markers; nothing bus-related at city zoom.
 - Clicking a bus stop shows its routes, frequencies and neighbours; picking a route draws it.
 - Search finds "<name> bus stop". A journey across the city can use buses, and its legs read correctly.
-- Tests cover: route roads (main/local only, no dead-end pockets, water only on bridges, no doubling back), route
+- Tests cover: route roads (main/local only, no dead ends, water only on bridges, no doubling back), route
   numbers and mix, stop spacing 300–400 m, shared stops, unique names, interchanges, coverage, small sizes, stage
   time, stages up to `units` and the earlier transit unchanged, and the e2e journey still passing.

@@ -6,7 +6,7 @@
 journey planner, the stop panel and search, and drawn as plain bus lines with stop markers from street zoom.
 
 **Architecture:** A new module `src/gen/transit/bus.ts` runs inside the `transit` stage after the trams. It prunes the
-road graph to bus roads (main and local, no dead-end pockets), then greedily adds the route that reaches the most
+road graph to bus roads (main and local, no dead ends), then greedily adds the route that reaches the most
 not-yet-served demand, radial or cross-town. Stop placement and naming move from `tram.ts` into a shared
 `src/gen/transit/stops.ts` (trams unchanged). The map learns the bus mode as it learned trams, draws the bus roads
 once however many routes share them, and lets a route be picked from a stop's panel.
