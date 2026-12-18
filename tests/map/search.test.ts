@@ -216,3 +216,16 @@ describe('tram stops', () => {
     expect(hit.at).toEqual(s.at);
   }, 120000);
 });
+
+describe('bus stops', () => {
+  it('finds bus stops after addTransit', () => {
+    const c = generateCity(1, { size: 6000 });
+    const i = new SearchIndex(c);
+    i.addTransit(c.transit!);
+    const bus = c.transit!.routes.find((r) => r.mode === 'bus')!;
+    const s = c.transit!.stops.find((x) => x.id === bus.stopIds[1])!;
+    const hit = i.search(s.name, 50).find((r) => r.stopId === s.id)!;
+    expect(hit).toBeTruthy();
+    expect(hit.label).toBe(`${s.name} bus stop`);
+  }, 120000);
+});

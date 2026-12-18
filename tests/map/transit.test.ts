@@ -1,8 +1,10 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { generateCity } from '../../src/gen/city';
-import { journeyRows, makeStopPicker, nearerPick, stopForRailNode, stopInfo } from '../../src/map/transit';
-import { TRAM_STOP_MIN_Z } from '../../src/map/style';
+import { drawRoute, journeyRows, makeStopPicker, nearerPick, stopForRailNode, stopInfo } from '../../src/map/transit';
+import { BUS_MIN_Z, TRAM_STOP_MIN_Z } from '../../src/map/style';
 import type { Journey } from '../../src/transit/planner';
+import { Camera } from '../../src/map/camera';
+import { BUS_COLOUR } from '../../src/gen/transit/bus';
 import type { City, TransitStop } from '../../src/model/types';
 
 let city: City;
@@ -100,6 +102,76 @@ describe('tram stops', () => {
     expect(pick(s.at, 1, 2)).toBeNull();
     expect(pick(s.at, 1, 3)?.id).toBe(s.id);
     expect(pick(s.at, 1)?.id).toBe(s.id);
+  });
+});
+
+describe('bus stops', () => {
+  const bus = () => city.transit!.routes.find((r) => r.mode === 'bus')!;
+
+  it('stopInfo for a bus stop', () => {
+    const s = stop(bus().stopIds[1]);
+    const info = stopInfo(city, s);
+    expect(info.mode).toBe('bus');
+    expect(info.label).toBe(`${s.name} bus stop`);
+    const r = info.routes.find((x) => x.mode === 'bus')!;
+    expect(r).toBeTruthy();
+    expect([10, 12, 15, 20]).toContain(r.every);
+    expect(info.entrance).toBeNull();
+    expect(info.underground).toBe(false);
+  });
+
+  it('bus labels in journey rows', () => {
+    const r = bus();
+    const [a, b] = [stop(r.stopIds[0]), stop(r.stopIds[2])];
+    const j: Journey = {
+      minutes: 9,
+      legs: [
+        { kind: 'wait', stopId: a.id, routeId: r.id, minutes: 4 },
+        { kind: 'ride', routeId: r.id, board: a.id, alight: b.id, stops: 2, minutes: 4.2, path: [a.at, b.at] },
+      ],
+    };
+    expect(journeyRows(j, city)).toEqual([`Wait 4 min at ${a.name} bus stop`, `${r.name}: ${a.name} → ${b.name}, 2 stops, 5 min`, 'Total 9 min']);
+    expect(r.name).toBe(`Bus ${r.id.slice(1)}`);
+  });
+
+  it('stop picker: bus stops from BUS_MIN_Z', () => {
+    expect(BUS_MIN_Z).toBe(5);
+    const pick = makeStopPicker(city);
+    const t = city.transit!;
+    const busIds = new Set(t.routes.filter((r) => r.mode === 'bus').map((r) => r.id));
+    const isBus = (x: TransitStop) => x.routeIds.some((id) => busIds.has(id));
+    let checked = 0;
+    for (const s of t.stops.filter(isBus).slice(0, 40)) {
+      const lo = pick(s.at, 1, 4);
+      expect(lo && isBus(lo), s.id).toBeFalsy();
+      const hi = pick(s.at, 1, 5)!;
+      expect(hi).toBeTruthy();
+      if (hi.id !== s.id) expect(Math.hypot(hi.at.x - s.at.x, hi.at.y - s.at.y)).toBe(0);
+      else checked++;
+    }
+    expect(checked).toBeGreaterThan(30);
+  });
+});
+
+describe('drawRoute', () => {
+  it('drawRoute strokes the track and rings the stops', () => {
+    const r = city.transit!.routes.find((x) => x.mode === 'bus')!;
+    const cam = new Camera(city.size);
+    cam.resize(800, 600);
+    const strokes: { colour: string; width: number; segs: number }[] = [];
+    const arcs: { stroke: string }[] = [];
+    let segs = 0;
+    const ctx = {
+      strokeStyle: '', fillStyle: '', lineWidth: 1, lineCap: '', lineJoin: '',
+      save() {}, restore() {}, setLineDash() {}, closePath() {}, fill() {},
+      beginPath() { segs = 0; }, moveTo() {}, lineTo() { segs++; },
+      arc() { arcs.push({ stroke: ctx.strokeStyle }); },
+      stroke() { strokes.push({ colour: ctx.strokeStyle, width: ctx.lineWidth, segs }); },
+    };
+    drawRoute(ctx as unknown as CanvasRenderingContext2D, cam, r, city);
+    const track = strokes.filter((x) => x.colour === BUS_COLOUR && x.width === 5);
+    expect(track.reduce((n, x) => n + x.segs, 0)).toBe(r.track.length - 1);
+    expect(arcs.length).toBe(r.stopIds.length);
   });
 });
 

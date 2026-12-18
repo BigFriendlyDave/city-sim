@@ -1,7 +1,7 @@
 import type { BBox, Vec2 } from '../core/geom';
 import { SpatialGrid } from '../core/spatial';
-import type { City, GEdge, Plot, TransitNetwork } from '../model/types';
-import { COLORS, FOOTPRINT_MIN_Z, NEUTRAL_TYPES, ROAD_ORDER, ROAD_STYLE, SHOP_TYPES, TINT_FADE_Z, TUNNEL_MIN_Z, PORTAL_TICK_PX, WATER_MIN_PX, TRAM_SIDE_PX, TRAM_STOP_BORDER, TRAM_STOP_EDGE, TRAM_STOP_MIN_Z, TRAM_STOP_PX, TRAM_TRACK_W } from './style';
+import type { City, GEdge, Plot, TransitNetwork, TransitRoute } from '../model/types';
+import { COLORS, FOOTPRINT_MIN_Z, NEUTRAL_TYPES, ROAD_ORDER, ROAD_STYLE, SHOP_TYPES, TINT_FADE_Z, TUNNEL_MIN_Z, PORTAL_TICK_PX, WATER_MIN_PX, TRAM_SIDE_PX, TRAM_STOP_BORDER, TRAM_STOP_EDGE, TRAM_STOP_MIN_Z, TRAM_STOP_PX, TRAM_TRACK_W, BUS_MIN_Z, BUS_LINE_W, BUS_STOP_R, BUS_STOP_RING } from './style';
 import { stopMode } from './search';
 
 export const MAX_Z = 9;
@@ -60,6 +60,10 @@ export class TileCache {
   /** Tram routes, ordered by route number; off[i] is vertex i's sideways shift in screen px (shared streets). */
   private trams: { colour: string; track: Boxed<Vec2[]>; off: Vec2[] }[] = [];
   private tramStops: Vec2[] = [];
+  /** Bus roads, each segment once, and bus stops; drawn in busColour from BUS_MIN_Z. */
+  private busSegs: [Vec2, Vec2][] = [];
+  private busStops: Vec2[] = [];
+  private busColour = '';
 
   constructor(private readonly city: City, readonly tileSize = 256, private readonly maxTiles = 512) {
     for (const d of city.districts) this.lean[d.id] = d.lean === 'business';
@@ -76,6 +80,10 @@ export class TileCache {
     const trams = t.routes.filter((r) => r.mode === 'tram' && r.track.length >= 2).sort((a, b) => num(a.id) - num(b.id) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     this.trams = tramOffsets(trams.map((r) => r.track)).map((off, i) => ({ colour: trams[i].colour, track: { item: trams[i].track, box: boxOf(trams[i].track) }, off }));
     this.tramStops = t.stops.filter((s) => s.railNode === undefined && stopMode(t, s) === 'tram').map((s) => s.at);
+    const buses = t.routes.filter((r) => r.mode === 'bus' && r.track.length >= 2);
+    this.busSegs = busSegments(buses);
+    this.busColour = buses[0]?.colour ?? '';
+    this.busStops = t.stops.filter((s) => s.railNode === undefined && stopMode(t, s) === 'bus').map((s) => s.at);
     this.tiles.clear();
   }
 
@@ -429,6 +437,33 @@ export class TileCache {
       }
     }
 
+    // bus roads: above the plots, below the trams; one plain line however many routes share a road, then the stops
+    if (z >= BUS_MIN_Z && this.busSegs.length) {
+      const m = (BUS_LINE_W / 2) * mpp;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.setLineDash([]);
+      ctx.strokeStyle = this.busColour;
+      ctx.lineWidth = BUS_LINE_W;
+      ctx.beginPath();
+      for (const [a, b] of this.busSegs) {
+        if (Math.max(a.x, b.x) < x0 - m || Math.max(a.y, b.y) < y0 - m || Math.min(a.x, b.x) > x0 + span + m || Math.min(a.y, b.y) > y0 + span + m) continue;
+        ctx.moveTo((a.x - x0) * k, (a.y - y0) * k);
+        ctx.lineTo((b.x - x0) * k, (b.y - y0) * k);
+      }
+      ctx.stroke();
+      const r = (BUS_STOP_R + BUS_STOP_RING) * mpp;
+      ctx.fillStyle = '#ffffff';
+      ctx.lineWidth = BUS_STOP_RING;
+      for (const p of this.busStops) {
+        if (p.x < x0 - r || p.y < y0 - r || p.x > x0 + span + r || p.y > y0 + span + r) continue;
+        ctx.beginPath();
+        ctx.arc((p.x - x0) * k, (p.y - y0) * k, BUS_STOP_R, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+
     // tram routes: above the plots, below the underground; routes on a shared street side by side, a fixed width
     if (this.trams.length) {
       ctx.lineCap = 'round';
@@ -496,6 +531,23 @@ export class TileCache {
     }
     return canvas;
   }
+}
+
+/** Each road segment used by any bus route, once (endpoints as in the tracks, in first-seen order). */
+export function busSegments(routes: TransitRoute[]): [Vec2, Vec2][] {
+  const seen = new Set<string>();
+  const out: [Vec2, Vec2][] = [];
+  for (const r of routes) {
+    for (let i = 1; i < r.track.length; i++) {
+      const a = r.track[i - 1], b = r.track[i];
+      const ka = `${a.x},${a.y}`, kb = `${b.x},${b.y}`;
+      const key = ka < kb ? `${ka}|${kb}` : `${kb}|${ka}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push([a, b]);
+    }
+  }
+  return out;
 }
 
 /**

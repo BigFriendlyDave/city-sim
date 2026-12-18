@@ -61,6 +61,10 @@ export const STATION_R_PX = 4.5;
 export const STATION_PICK_PX = 8;
 /** Tram stop markers are drawn, and tram stops picked, from this tile zoom. */
 export const TRAM_STOP_MIN_Z = 3;
+/** Bus lines and stops are drawn, and bus stops picked, from this tile zoom. */
+export const BUS_MIN_Z = 5;
+/** Bus lines: one plain line per road however many routes share it; stops are white circles with a ring, in screen px. */
+export const BUS_LINE_W = 2, BUS_STOP_R = 2.5, BUS_STOP_RING = 1.5;
 /** Tram lines: width and the step between routes drawn side by side on a shared street, in screen px. */
 export const TRAM_TRACK_W = 3;
 export const TRAM_SIDE_PX = 4;

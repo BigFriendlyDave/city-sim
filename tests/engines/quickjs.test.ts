@@ -42,6 +42,7 @@ describe('cross-engine determinism', () => {
     expect(city.transfers.length).toBeGreaterThan(0);
     expect(city.transit!.routes.some((r) => r.mode === 'underground')).toBe(true);
     expect(city.transit!.routes.some((r) => r.mode === 'tram')).toBe(true);
+    expect(city.transit!.routes.some((r) => r.mode === 'bus')).toBe(true);
     expect(q.h).toBe(hashCity(city));
   }, 300_000);
 

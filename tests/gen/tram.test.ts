@@ -8,6 +8,7 @@ import { buildWalkGraph, walkFrom } from '../../src/transit/walk';
 import type { City, TransitRoute, TransitStop } from '../../src/model/types';
 import type { TramLine } from '../../src/gen/transit/tram';
 import { datan2 } from '../../src/core/dmath';
+import { fnv1a32 } from '../../src/core/hash';
 import type { Vec2 } from '../../src/core/geom';
 
 interface Case { what: string; p: Pipeline; k: number; full: boolean; lines: TramLine[] }
@@ -151,6 +152,16 @@ describe('tram routes and stops', () => {
   };
   const trackLen = (pts: Vec2[], a: number, b: number): number => { let s = 0; for (let i = a + 1; i <= b; i++) s += d(pts[i - 1], pts[i]); return s; };
 
+  it('trams unchanged by the move', () => {
+    const snap = (c: City): number => {
+      const routes = c.transit!.routes.filter((r) => r.mode === 'tram');
+      const stops = c.transit!.stops.filter((s) => s.id.startsWith('t'));
+      return fnv1a32(JSON.stringify({ routes, stops }));
+    };
+    const got = { '1@4000': snap(cities.find(([w]) => w === '1@4000')![1]), '8@15000': snap(cities.find(([w]) => w === '8@15000')![1]) };
+    expect(got).toEqual({ '1@4000': 1400898477, '8@15000': 1546250021 }); // recorded before the stop code moved to stops.ts
+  });
+
   it('tram routes are numbered and timed', () => {
     for (const [what, c] of cities) {
       const rs = trams(c);
@@ -228,12 +239,12 @@ describe('tram routes and stops', () => {
   it('a route end near a station interchanges with a station', () => {
     for (const [what, c] of cities.slice(0, 2)) {
       const k = c.size / 15000;
-      const stations = c.transit!.stops.filter((s) => !s.id.startsWith('t'));
+      const stations = c.transit!.stops.filter((s) => !/^[tb]/.test(s.id));
       for (const r of trams(c)) {
         for (const id of [r.stopIds[0], r.stopIds[r.stopIds.length - 1]]) {
           const e = stop(c, id);
           if (!stations.some((s) => d(s.at, e.at) <= 300 * k)) continue;
-          expect(c.transit!.interchanges.some((i) => (i.a === id && !i.b.startsWith('t')) || (i.b === id && !i.a.startsWith('t'))), `${what} ${r.id} ${e.name}`).toBe(true);
+          expect(c.transit!.interchanges.some((i) => (i.a === id && !/^[tb]/.test(i.b)) || (i.b === id && !/^[tb]/.test(i.a))), `${what} ${r.id} ${e.name}`).toBe(true);
         }
       }
     }
@@ -242,7 +253,7 @@ describe('tram routes and stops', () => {
   it('a stop beside a station takes its name (one stop per name) and interchanges', () => {
     const c = cities[0][1];
     const g = buildWalkGraph(c.roads);
-    const stations = c.transit!.stops.filter((s) => !s.id.startsWith('t'));
+    const stations = c.transit!.stops.filter((s) => !/^[tb]/.test(s.id));
     const byEntrance = new Map<number, TransitStop[]>();
     for (const s of stations) { const l = byEntrance.get(s.entrance); if (l) l.push(s); else byEntrance.set(s.entrance, [s]); }
     let found = 0;

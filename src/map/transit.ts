@@ -1,11 +1,11 @@
 import type { Vec2 } from '../core/geom';
 import { SpatialGrid } from '../core/spatial';
-import type { City, RailNode, TransitMode, TransitStop } from '../model/types';
+import type { City, RailNode, TransitMode, TransitRoute, TransitStop } from '../model/types';
 import type { Journey } from '../transit/planner';
 import type { Camera } from './camera';
 import { entranceStreet, roadNodeById } from './picking';
 import { stationLabel, stopLabel, stopMode } from './search';
-import { STATION_PICK_PX, TRAM_STOP_MIN_Z } from './style';
+import { BUS_MIN_Z, STATION_PICK_PX, TRAM_STOP_MIN_Z } from './style';
 
 const CELL = 100;
 
@@ -16,7 +16,7 @@ export interface StopRouteInfo {
 }
 export interface StopInfo {
   name: string;
-  label: string; // the panel heading: "X Station" for rail, "X Subway" for the underground, "X tram stop" for trams
+  label: string; // the panel heading: "X Station" for rail, "X Subway" for the underground, "X tram stop" for trams, "X bus stop" for buses
   mode: TransitMode; // 'rail' for a rail node before transit arrives
   underground: boolean;
   routes: StopRouteInfo[]; // empty while transit is null
@@ -73,21 +73,25 @@ export function stopInfo(city: City, stop: TransitStop | null, node?: RailNode):
 
 /**
  * The non-rail stop within STATION_PICK_PX screen pixels of a world point (mpp = metres per pixel): underground stops
- * at every zoom, tram stops only from TRAM_STOP_MIN_Z (where their markers are drawn), or when z is not given.
+ * at every zoom, tram stops only from TRAM_STOP_MIN_Z and bus stops only from BUS_MIN_Z (where their markers are
+ * drawn), or when z is not given.
  */
 export function makeStopPicker(city: City): (p: Vec2, mpp: number, z?: number) => TransitStop | null {
   const t = city.transit;
   const stops = (t?.stops ?? []).filter((s) => s.railNode === undefined);
   const tram = new Set(stops.filter((s) => stopMode(t!, s) === 'tram').map((s) => s.id));
+  const bus = new Set(stops.filter((s) => stopMode(t!, s) === 'bus').map((s) => s.id));
   const grid = new SpatialGrid<TransitStop>(city.size, CELL);
   for (const s of stops) grid.insert(s, { minX: s.at.x, minY: s.at.y, maxX: s.at.x, maxY: s.at.y });
   return (p, mpp, z) => {
     const trams = z === undefined || z >= TRAM_STOP_MIN_Z;
+    const buses = z === undefined || z >= BUS_MIN_Z;
     const r = STATION_PICK_PX * mpp;
     let best: TransitStop | null = null;
     let bestD = Infinity;
     for (const s of grid.query({ minX: p.x - r, minY: p.y - r, maxX: p.x + r, maxY: p.y + r })) {
       if (!trams && tram.has(s.id)) continue;
+      if (!buses && bus.has(s.id)) continue;
       const d = Math.hypot(s.at.x - p.x, s.at.y - p.y);
       if (d > r || d > bestD || (d === bestD && best && s.id > best.id)) continue;
       best = s;
@@ -134,6 +138,33 @@ export function journeyRows(j: Journey | null, city: City): string[] {
 }
 
 const WALK_COLOUR = '#4a4a4a';
+
+/** A picked route over the tiles, in screen space: its track in its colour, 5 px, with its stops as rings. */
+export function drawRoute(ctx: CanvasRenderingContext2D, cam: Camera, r: TransitRoute, city: City): void {
+  if (r.track.length < 2) return;
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.setLineDash([]);
+  ctx.strokeStyle = r.colour;
+  ctx.lineWidth = 5;
+  ctx.beginPath();
+  r.track.forEach((p, i) => { const q = cam.toScreen(p.x, p.y); if (i) ctx.lineTo(q.x, q.y); else ctx.moveTo(q.x, q.y); });
+  ctx.stroke();
+  const at = new Map((city.transit?.stops ?? []).map((s) => [s.id, s.at]));
+  ctx.fillStyle = '#ffffff';
+  ctx.lineWidth = 2;
+  for (const id of r.stopIds) {
+    const p = at.get(id);
+    if (!p) continue;
+    const q = cam.toScreen(p.x, p.y);
+    ctx.beginPath();
+    ctx.arc(q.x, q.y, 4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+  ctx.restore();
+}
 
 /** The journey over the tiles, in screen space: walks dotted grey, rides in the route colour, a dot at each end. */
 export function drawJourney(ctx: CanvasRenderingContext2D, cam: Camera, j: Journey, city: City): void {
