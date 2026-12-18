@@ -4,6 +4,7 @@ import { datan2 } from '../../core/dmath';
 import { deriveSeed, makeRng } from '../../core/rng';
 import type { TransitRoute, TransitStop } from '../../model/types';
 import { MinHeap, buildWalkGraph, walkFrom } from '../../transit/walk';
+import type { WalkGraph } from '../../transit/walk';
 import { stationDistrict } from '../names';
 import { HEADWAY, INTERCHANGE_M, TRAM_KMH, minutesAt } from '../transit';
 import type { Pipeline } from '../city';
@@ -14,12 +15,19 @@ export const TRAM_END_MIN = 5000, TRAM_END_MAX = 6500;
 export const TRAM_APART = 90;
 /** Degrees between the ends of different routes (so they take different radials). */
 export const TRAM_SPREAD = 35;
+/** A route passes within this distance of the centre (m x kk): its two halves meet there. */
+export const TRAM_CENTRE_R = 800;
+/** An end must head inward: within its first TRAM_END_RUN m x kk of track it closes TRAM_END_CLOSE m x kk on the centre. */
+export const TRAM_END_RUN = 600, TRAM_END_CLOSE = 200;
+/** The route-shape distances scale by kk = max(k, TRAM_MIN_K): on small maps one road edge is longer than 600 m x k. */
+export const TRAM_MIN_K = 0.5;
 /** The fallback band's inner edge (m x k), for a map where no pair of ends fits the band. */
 const TRAM_END_FALLBACK = 3000;
 /** Cost per metre: trams keep to main roads and take local streets only where they must. */
 const MAIN_COST = 1, LOCAL_COST = 3;
-/** An end near a rail stop or a shopping street (m x k) is preferred. */
+/** An end within INTERCHANGE_M walk of a station is preferred, then one near a shopping street (m x k). */
 const END_ANCHOR_R = 300;
+
 /** Most spread ends considered for pairing. */
 const PAIR_POOL = 12;
 
@@ -35,7 +43,7 @@ interface End { node: number; bearing: number; prio: number; direct: number }
  * The tram routes' paths: ends in the outer suburbs (TRAM_END_MIN-TRAM_END_MAX m x k out), paired across the centre at
  * least TRAM_APART apart, each joined by the cheapest path over main and local roads (main roads cheaper).
  */
-export function tramLines(seed: number, p: Pipeline, railStops: TransitStop[]): TramLine[] {
+export function tramLines(seed: number, p: Pipeline, railStops: TransitStop[], wg?: WalkGraph): TramLine[] {
   const g = p.g;
   const size = g.size;
   const k = size / 15000;
@@ -80,35 +88,63 @@ export function tramLines(seed: number, p: Pipeline, railStops: TransitStop[]): 
   }
 
   const bearingOf = (q: Vec2): number => datan2(q.y - c.y, q.x - c.x) * DEG;
+  const toC = (id: number): number => dist(g.nodes[id], c);
+  const kk = Math.max(k, TRAM_MIN_K);
+  // anchors: road nodes within INTERCHANGE_M walk of a station's entrance (an end there interchanges with it)
+  const walk = wg ?? buildWalkGraph(g);
+  const atStation = new Set<number>();
+  for (const s of railStops) for (const v of walkFrom(walk, s.entrance, INTERCHANGE_M).keys()) atStation.add(v);
   const shopLines = p.streets.filter((s) => p.shopping.some((a) => a.streetIds.includes(s.id)) && s.line.length >= 2).map((s) => s.line);
   const anchorR = END_ANCHOR_R * k;
-  const prioOf = (q: Vec2): number => {
-    if (railStops.some((s) => dist(s.at, q) <= anchorR)) return 0;
+  const prioOf = (id: number): number => {
+    if (atStation.has(id)) return 0;
     for (const line of shopLines) {
-      if (projectToPolyline(line, q).dist <= anchorR) return 1;
+      if (projectToPolyline(line, g.nodes[id]).dist <= anchorR) return 1;
     }
     return 2;
   };
-  const candidates = (lo: number, hi: number): End[] => {
+  /** Does the path in from this node close TRAM_END_CLOSE on the centre within its first TRAM_END_RUN? (no ring-road hook) */
+  const radial = (id: number): boolean => {
+    let v = id;
+    while (v !== root) {
+      const e = g.edges[parent[v]];
+      const u = e.a === v ? e.b : e.a;
+      if (metres[id] - metres[u] > TRAM_END_RUN * kk) break;
+      v = u;
+    }
+    return toC(id) - toC(v) >= TRAM_END_CLOSE * kk;
+  };
+  const candidates = (lo: number, hi: number, inwardOnly: boolean): End[] => {
     const out: End[] = [];
     for (let i = 0; i < n; i++) {
       if (!Number.isFinite(cost[i]) || i === root || !touches(i, 'main')) continue;
-      const d = dist(g.nodes[i], c);
+      const d = toC(i);
       if (d < lo || d > hi) continue;
-      out.push({ node: i, bearing: bearingOf(g.nodes[i]), prio: prioOf(g.nodes[i]), direct: metres[i] / d });
+      if (inwardOnly && !radial(i)) continue;
+      out.push({ node: i, bearing: bearingOf(g.nodes[i]), prio: prioOf(i), direct: metres[i] / d });
     }
     return out.sort((a, b) => a.prio - b.prio || a.direct - b.direct || a.node - b.node);
   };
 
+  /** Where the paths in from a and b meet (the first node of b's path that is on a's). */
+  const meet = (a: number, b: number): number => {
+    const onA = new Set<number>([a]);
+    for (let v = a; v !== root;) { const e = g.edges[parent[v]]; v = e.a === v ? e.b : e.a; onA.add(v); }
+    let v = b;
+    while (!onA.has(v)) { const e = g.edges[parent[v]]; v = e.a === v ? e.b : e.a; }
+    return v;
+  };
+
   const rng = makeRng(deriveSeed(seed, 'trams'));
   const want = k >= 1 ? 3 + rng.int(0, 1) : 1 + rng.int(0, 1);
+  const need = k >= 1 ? 3 : 1;
 
   /**
-   * Up to `want` pairs of ends from the candidates, at least TRAM_APART apart. The ends are spread TRAM_SPREAD apart
-   * (best first, up to PAIR_POOL). The pairing is searched exactly: the most pairs, then the best-ranked ends, then the
-   * most nearly opposite pairs.
+   * Up to `want` pairs of ends from the candidates, at least TRAM_APART apart (and, if `central`, meeting within
+   * TRAM_CENTRE_R m x k of the centre). The ends are spread TRAM_SPREAD apart (best first, up to PAIR_POOL). The pairing
+   * is searched exactly: the most pairs, then the best-ranked ends, then the most nearly opposite pairs.
    */
-  const pairsFrom = (cands: End[]): [End, End][] => {
+  const pairsFrom = (cands: End[], central: boolean): [End, End][] => {
     const chosen: End[] = [];
     for (const e of cands) {
       if (chosen.length >= PAIR_POOL) break;
@@ -116,6 +152,8 @@ export function tramLines(seed: number, p: Pipeline, railStops: TransitStop[]): 
       chosen.push(e);
     }
     const m = chosen.length;
+    const ok: boolean[][] = chosen.map((a, i) => chosen.map((b, j) =>
+      j > i && adiff(a.bearing, b.bearing) >= TRAM_APART && (!central || toC(meet(a.node, b.node)) <= TRAM_CENTRE_R * kk)));
     let best: [number, number][] = [], bestRank = Infinity, bestOpp = -1;
     const cur: [number, number][] = [];
     const used = new Array<boolean>(m).fill(false);
@@ -128,11 +166,9 @@ export function tramLines(seed: number, p: Pipeline, railStops: TransitStop[]): 
         if (used[a]) continue;
         used[a] = true;
         for (let b = a + 1; b < m; b++) {
-          if (used[b]) continue;
-          const d = adiff(chosen[a].bearing, chosen[b].bearing);
-          if (d < TRAM_APART) continue;
+          if (used[b] || !ok[a][b]) continue;
           used[b] = true; cur.push([a, b]);
-          search(a + 1, rank + a + b, opp + d);
+          search(a + 1, rank + a + b, opp + adiff(chosen[a].bearing, chosen[b].bearing));
           cur.pop(); used[b] = false;
         }
         used[a] = false;
@@ -142,11 +178,20 @@ export function tramLines(seed: number, p: Pipeline, railStops: TransitStop[]): 
     return best.map(([a, b]) => [chosen[a], chosen[b]] as [End, End]);
   };
 
-  let pairs = pairsFrom(candidates(TRAM_END_MIN * k, TRAM_END_MAX * k));
-  if (!pairs.length) pairs = pairsFrom(candidates(TRAM_END_FALLBACK * k, TRAM_END_MAX * k));
+  // the strictest rules first, relaxed in turn until enough routes fit: inward-heading ends that meet near the centre,
+  // in the band then the fallback band; then ends that hook; then pairs that skirt the centre
+  let pairs: [End, End][] = [];
+  for (const [inwardOnly, central] of [[true, true], [false, true], [false, false]]) {
+    for (const lo of [TRAM_END_MIN, TRAM_END_FALLBACK]) {
+      const got = pairsFrom(candidates(lo * k, TRAM_END_MAX * k, inwardOnly), central);
+      if (got.length > pairs.length) pairs = got;
+      if (pairs.length >= need) break;
+    }
+    if (pairs.length >= need) break;
+  }
   if (!pairs.length) {
     // last resort: the two most distant reachable main-road nodes at least TRAM_APART apart
-    const all = candidates(0, Infinity).sort((a, b) => dist(g.nodes[b.node], c) - dist(g.nodes[a.node], c) || a.node - b.node);
+    const all = candidates(0, Infinity, false).sort((a, b) => toC(b.node) - toC(a.node) || a.node - b.node);
     for (let i = 0; i < all.length && !pairs.length; i++) {
       const j = all.findIndex((x) => adiff(x.bearing, all[i].bearing) >= TRAM_APART);
       if (j >= 0) pairs = [[all[i], all[j]]];
@@ -189,8 +234,8 @@ const STOP_LAST_MIN = 250;
  */
 export function planTrams(seed: number, p: Pipeline, stations: TransitStop[]): { routes: TransitRoute[]; stops: TransitStop[] } {
   const g = p.g;
-  const lines = tramLines(seed, p, stations.filter((s) => s.railNode !== undefined));
   const wg = buildWalkGraph(g);
+  const lines = tramLines(seed, p, stations.filter((s) => s.railNode !== undefined), wg);
   const stationAt = new Map<number, TransitStop[]>();
   for (const s of stations) { const l = stationAt.get(s.entrance); if (l) l.push(s); else stationAt.set(s.entrance, [s]); }
   const streetName = new Map(p.streets.map((s) => [s.id, s.name]));
@@ -206,12 +251,13 @@ export function planTrams(seed: number, p: Pipeline, stations: TransitStop[]): {
     return stops.some((s) => s.entrance !== node && dist(s.at, q) < STOP_SHARE);
   };
   const nameFor = (node: number, arriving: number): string => {
-    // a station within INTERCHANGE_M walk: the nearest (ties by id)
-    let best: TransitStop | null = null, bm = Infinity;
-    for (const [v, m] of walkFrom(wg, node, INTERCHANGE_M)) {
-      for (const s of stationAt.get(v) ?? []) if (m < bm || (m === bm && best && s.id < best.id)) { bm = m; best = s; }
-    }
-    if (best) return best.name;
+    // a station within INTERCHANGE_M walk: the nearest (ties by id) whose name no tram stop has yet; a second stop by
+    // the same station is named by its streets instead (it still interchanges)
+    const near: [number, TransitStop][] = [];
+    for (const [v, m] of walkFrom(wg, node, INTERCHANGE_M)) for (const s of stationAt.get(v) ?? []) near.push([m, s]);
+    near.sort((a, b) => a[0] - b[0] || (a[1].id < b[1].id ? -1 : a[1].id > b[1].id ? 1 : 0));
+    const free = near.find(([, s]) => !taken.has(s.name));
+    if (free) return free[1].name;
     const own = g.edges[arriving]?.streetId;
     const cross = g.edgesAt(node).map((eid) => g.edges[eid]).filter((e) => e.streetId && e.streetId !== own && e.cls !== 'motorway')
       .sort((a, b) => a.id - b.id).map((e) => streetName.get(e.streetId!)).find((x) => x);

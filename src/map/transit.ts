@@ -97,6 +97,16 @@ export function makeStopPicker(city: City): (p: Vec2, mpp: number, z?: number) =
   };
 }
 
+/**
+ * A click near both a non-rail stop and a rail station takes the nearer of the two (a station on a tie): tram stops
+ * sit beside the stations they are named after, and must not hide them.
+ */
+export function nearerPick(p: Vec2, stop: TransitStop | null, station: RailNode | null): TransitStop | RailNode | null {
+  if (!stop || !station) return stop ?? station;
+  const ds = Math.hypot(stop.at.x - p.x, stop.at.y - p.y), dn = Math.hypot(station.x - p.x, station.y - p.y);
+  return ds < dn ? stop : station;
+}
+
 /** Whole minutes, rounded up (a hair over a whole minute from float sums is not another minute). */
 const upMin = (m: number): number => Math.max(0, Math.ceil(m - 1e-9));
 

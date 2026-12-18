@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { generateCity } from '../../src/gen/city';
-import { journeyRows, makeStopPicker, stopForRailNode, stopInfo } from '../../src/map/transit';
+import { journeyRows, makeStopPicker, nearerPick, stopForRailNode, stopInfo } from '../../src/map/transit';
 import { TRAM_STOP_MIN_Z } from '../../src/map/style';
 import type { Journey } from '../../src/transit/planner';
 import type { City, TransitStop } from '../../src/model/types';
@@ -53,7 +53,8 @@ describe('makeStopPicker', () => {
     const u = city.transit!.stops.filter((s) => s.id.startsWith('u'));
     expect(u.length).toBeGreaterThan(0);
     for (const mpp of [0.5, 4, 30]) {
-      for (const s of u) expect(pick({ x: s.at.x + mpp, y: s.at.y }, mpp)?.id).toBe(s.id);
+      // zoom 0: tram stops (pickable from TRAM_STOP_MIN_Z) stay out of the way
+      for (const s of u) expect(pick({ x: s.at.x + mpp, y: s.at.y }, mpp, 0)?.id).toBe(s.id);
     }
     const r = city.transit!.stops.find((s) => s.railNode !== undefined)!;
     expect(pick(r.at, 1)?.id ?? null).not.toBe(r.id);
@@ -99,6 +100,19 @@ describe('tram stops', () => {
     expect(pick(s.at, 1, 2)).toBeNull();
     expect(pick(s.at, 1, 3)?.id).toBe(s.id);
     expect(pick(s.at, 1)?.id).toBe(s.id);
+  });
+});
+
+describe('nearerPick', () => {
+  it('a click near both a station and a stop takes the nearer; a tie goes to the station', () => {
+    const st = { ...city.rail.nodes.find((n) => n.station)!, x: 2, y: 0 };
+    const s = { ...city.transit!.stops.find((x) => x.id.startsWith('t'))!, at: { x: 10, y: 0 } };
+    expect(nearerPick({ x: 0, y: 0 }, s, st)).toBe(st);
+    expect(nearerPick({ x: 9, y: 0 }, s, st)).toBe(s);
+    expect(nearerPick({ x: 6, y: 0 }, s, st)).toBe(st);
+    expect(nearerPick({ x: 0, y: 0 }, s, null)).toBe(s);
+    expect(nearerPick({ x: 0, y: 0 }, null, st)).toBe(st);
+    expect(nearerPick({ x: 0, y: 0 }, null, null)).toBeNull();
   });
 });
 

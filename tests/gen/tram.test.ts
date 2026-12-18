@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll } from 'vitest';
 import { generateCity, runPipeline } from '../../src/gen/city';
 import type { Pipeline } from '../../src/gen/city';
 import { railRoutes } from '../../src/gen/transit/rail';
-import { tramLines, TRAM_END_MIN, TRAM_END_MAX, TRAM_APART, TRAM_SPREAD, TRAM_COLOURS, STOP_SHARE, STOP_MAX } from '../../src/gen/transit/tram';
+import { tramLines, TRAM_CENTRE_R, TRAM_END_RUN, TRAM_END_CLOSE, TRAM_MIN_K, TRAM_END_MIN, TRAM_END_MAX, TRAM_APART, TRAM_SPREAD, TRAM_COLOURS, STOP_SHARE, STOP_MAX } from '../../src/gen/transit/tram';
 import { INTERCHANGE_M, TRAM_KMH, minutesAt } from '../../src/gen/transit';
 import { buildWalkGraph, walkFrom } from '../../src/transit/walk';
 import type { City, TransitRoute, TransitStop } from '../../src/model/types';
@@ -19,7 +19,7 @@ const mk = (seed: number, size: number): Case => {
 };
 
 beforeAll(() => {
-  for (const [s, z] of [[1, 15000], [8, 15000], [1, 4000], [4, 6000], [5, 3000]]) cases.push(mk(s, z));
+  for (const [s, z] of [[1, 15000], [8, 15000], [1, 4000], [4, 6000], [5, 3000], [21, 3000]]) cases.push(mk(s, z));
 }, 1_200_000);
 
 const DEG = 180 / Math.PI;
@@ -94,6 +94,30 @@ describe('tram lines', () => {
   it('deterministic', () => {
     const c = cases[2];
     expect(tramLines(1, c.p, railRoutes(c.p.rail, c.p.transfers).stops)).toEqual(c.lines);
+  });
+
+  it('ends head inward: each end closes TRAM_END_CLOSE on the centre within its first TRAM_END_RUN (m x kk)', () => {
+    for (const c of cases) {
+      const len = (eid: number) => { const pts = c.p.g.edges[eid].pts; let s = 0; for (let i = 1; i < pts.length; i++) s += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y); return s; };
+      const toC = (id: number) => Math.hypot(node(c.p, id).x - c.p.centre.x, node(c.p, id).y - c.p.centre.y);
+      for (const [li, l] of c.lines.entries()) {
+        for (const [nodes, edges] of [[l.nodes, l.edges], [[...l.nodes].reverse(), [...l.edges].reverse()]]) {
+          let m = 0, i = 0;
+          const kk = Math.max(c.k, TRAM_MIN_K);
+          while (i < edges.length && m + len(edges[i]) <= TRAM_END_RUN * kk) m += len(edges[i++]);
+          expect(toC(nodes[0]) - toC(nodes[i]), `${c.what} line ${li} end ${nodes[0]}`).toBeGreaterThanOrEqual(TRAM_END_CLOSE * kk);
+        }
+      }
+    }
+  });
+
+  it('every line passes within TRAM_CENTRE_R x kk of the centre', () => {
+    for (const c of cases) {
+      for (const [li, l] of c.lines.entries()) {
+        const near = Math.min(...l.nodes.map((id) => Math.hypot(node(c.p, id).x - c.p.centre.x, node(c.p, id).y - c.p.centre.y)));
+        expect(near, `${c.what} line ${li}`).toBeLessThanOrEqual(TRAM_CENTRE_R * Math.max(c.k, TRAM_MIN_K));
+      }
+    }
   });
 
   it('sweep: seeds 1-25 at 3000 and 4000', () => {
@@ -201,7 +225,21 @@ describe('tram routes and stops', () => {
     }
   });
 
-  it('a stop beside a station takes its name and interchanges', () => {
+  it('a route end near a station interchanges with a station', () => {
+    for (const [what, c] of cities.slice(0, 2)) {
+      const k = c.size / 15000;
+      const stations = c.transit!.stops.filter((s) => !s.id.startsWith('t'));
+      for (const r of trams(c)) {
+        for (const id of [r.stopIds[0], r.stopIds[r.stopIds.length - 1]]) {
+          const e = stop(c, id);
+          if (!stations.some((s) => d(s.at, e.at) <= 300 * k)) continue;
+          expect(c.transit!.interchanges.some((i) => (i.a === id && !i.b.startsWith('t')) || (i.b === id && !i.a.startsWith('t'))), `${what} ${r.id} ${e.name}`).toBe(true);
+        }
+      }
+    }
+  });
+
+  it('a stop beside a station takes its name (one stop per name) and interchanges', () => {
     const c = cities[0][1];
     const g = buildWalkGraph(c.roads);
     const stations = c.transit!.stops.filter((s) => !s.id.startsWith('t'));
@@ -215,7 +253,11 @@ describe('tram routes and stops', () => {
       }
       if (!best) continue;
       found++;
-      expect(t.name, t.id).toBe(best.name);
+      // the station's name, unless another tram stop by the same station already has it
+      if (t.name !== best.name) {
+        expect(tramStops(c).some((o) => o.name === best!.name), t.id).toBe(true);
+        expect(t.name.startsWith(best.name), t.id).toBe(false);
+      }
       const [a, b] = t.id < best.id ? [t.id, best.id] : [best.id, t.id];
       expect(c.transit!.interchanges.some((i) => i.a === a && i.b === b), `${t.id}-${best.id}`).toBe(true);
     }

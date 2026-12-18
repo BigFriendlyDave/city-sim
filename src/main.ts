@@ -9,7 +9,7 @@ import { drawLabels } from './map/labels';
 import { makePicker, makeStationPicker } from './map/picking';
 import { SearchIndex, type SearchResult } from './map/search';
 import { createUI } from './map/ui';
-import { drawJourney, makeStopPicker, stopInfo } from './map/transit';
+import { drawJourney, makeStopPicker, nearerPick, stopInfo } from './map/transit';
 import type { Journey } from './transit/planner';
 
 declare global {
@@ -198,10 +198,10 @@ function selectStop(s: TransitStop) {
 const endPointer = (e: PointerEvent) => {
   if (e.type === 'pointerup' && down && !down.multi && down.moved < 4 && pointers.size === 1 && pick) {
     const w = cam.toWorld(e.clientX, e.clientY);
-    // a station marker sits over whatever plot is underneath, so it wins
-    const u = pickStop?.(w, cam.mpp, cam.zoomLevel(dpr)) ?? null;
-    const st = u ? null : pickStation?.(w, cam.mpp, cam.zoomLevel(dpr)) ?? null;
-    if (u) selectStop(u); else if (st) selectStation(st); else select(pick(w));
+    // a station or stop marker sits over whatever plot is underneath, so it wins; between the two, the nearer
+    const z = cam.zoomLevel(dpr);
+    const hit = nearerPick(w, pickStop?.(w, cam.mpp, z) ?? null, pickStation?.(w, cam.mpp, z) ?? null);
+    if (hit && 'routeIds' in hit) selectStop(hit); else if (hit) selectStation(hit); else select(pick(w));
   }
   if (pointers.size <= 1) down = null;
   pointers.delete(e.pointerId);
