@@ -1,8 +1,10 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { generateCity } from '../../src/gen/city';
-import { journeyRows, makeStopPicker, nearerPick, stopForRailNode, stopInfo } from '../../src/map/transit';
+import { drawRoute, journeyRows, makeStopPicker, nearerPick, stopForRailNode, stopInfo } from '../../src/map/transit';
 import { BUS_MIN_Z, TRAM_STOP_MIN_Z } from '../../src/map/style';
 import type { Journey } from '../../src/transit/planner';
+import { Camera } from '../../src/map/camera';
+import { BUS_COLOUR } from '../../src/gen/transit/bus';
 import type { City, TransitStop } from '../../src/model/types';
 
 let city: City;
@@ -148,6 +150,28 @@ describe('bus stops', () => {
       else checked++;
     }
     expect(checked).toBeGreaterThan(30);
+  });
+});
+
+describe('drawRoute', () => {
+  it('drawRoute strokes the track and rings the stops', () => {
+    const r = city.transit!.routes.find((x) => x.mode === 'bus')!;
+    const cam = new Camera(city.size);
+    cam.resize(800, 600);
+    const strokes: { colour: string; width: number; segs: number }[] = [];
+    const arcs: { stroke: string }[] = [];
+    let segs = 0;
+    const ctx = {
+      strokeStyle: '', fillStyle: '', lineWidth: 1, lineCap: '', lineJoin: '',
+      save() {}, restore() {}, setLineDash() {}, closePath() {}, fill() {},
+      beginPath() { segs = 0; }, moveTo() {}, lineTo() { segs++; },
+      arc() { arcs.push({ stroke: ctx.strokeStyle }); },
+      stroke() { strokes.push({ colour: ctx.strokeStyle, width: ctx.lineWidth, segs }); },
+    };
+    drawRoute(ctx as unknown as CanvasRenderingContext2D, cam, r, city);
+    const track = strokes.filter((x) => x.colour === BUS_COLOUR && x.width === 5);
+    expect(track.reduce((n, x) => n + x.segs, 0)).toBe(r.track.length - 1);
+    expect(arcs.length).toBe(r.stopIds.length);
   });
 });
 

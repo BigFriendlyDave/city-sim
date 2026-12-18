@@ -1,6 +1,6 @@
 import type { Vec2 } from '../core/geom';
 import { SpatialGrid } from '../core/spatial';
-import type { City, RailNode, TransitMode, TransitStop } from '../model/types';
+import type { City, RailNode, TransitMode, TransitRoute, TransitStop } from '../model/types';
 import type { Journey } from '../transit/planner';
 import type { Camera } from './camera';
 import { entranceStreet, roadNodeById } from './picking';
@@ -138,6 +138,33 @@ export function journeyRows(j: Journey | null, city: City): string[] {
 }
 
 const WALK_COLOUR = '#4a4a4a';
+
+/** A picked route over the tiles, in screen space: its track in its colour, 5 px, with its stops as rings. */
+export function drawRoute(ctx: CanvasRenderingContext2D, cam: Camera, r: TransitRoute, city: City): void {
+  if (r.track.length < 2) return;
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.setLineDash([]);
+  ctx.strokeStyle = r.colour;
+  ctx.lineWidth = 5;
+  ctx.beginPath();
+  r.track.forEach((p, i) => { const q = cam.toScreen(p.x, p.y); if (i) ctx.lineTo(q.x, q.y); else ctx.moveTo(q.x, q.y); });
+  ctx.stroke();
+  const at = new Map((city.transit?.stops ?? []).map((s) => [s.id, s.at]));
+  ctx.fillStyle = '#ffffff';
+  ctx.lineWidth = 2;
+  for (const id of r.stopIds) {
+    const p = at.get(id);
+    if (!p) continue;
+    const q = cam.toScreen(p.x, p.y);
+    ctx.beginPath();
+    ctx.arc(q.x, q.y, 4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+  ctx.restore();
+}
 
 /** The journey over the tiles, in screen space: walks dotted grey, rides in the route colour, a dot at each end. */
 export function drawJourney(ctx: CanvasRenderingContext2D, cam: Camera, j: Journey, city: City): void {

@@ -158,6 +158,47 @@ try {
   console.log('tram journey:', tramLegs.join(' | '));
   assert(errors.length === 0, 'page errors after the tram journey: ' + errors.join('; '));
 
+  // a bus stop: found by name, its panel, a route picked from the panel, then a journey from it
+  const bus = await page.evaluate(() => {
+    const t = window.__city.transit;
+    const r = t.routes.find((x) => x.mode === 'bus');
+    return { name: t.stops.find((x) => x.id === r.stopIds[0]).name, id: r.id };
+  });
+  await page.click('#journeybtn'); // close the Journey box
+  await page.fill('#search', bus.name);
+  await page.waitForSelector('#results:not([hidden]) .row', { timeout: 5000 });
+  await page.locator('#results .row', { hasText: `${bus.name} bus stop` }).first().dispatchEvent('mousedown');
+  await page.waitForFunction(() => document.getElementById('panel').textContent.includes('Bus stop'), null, { timeout: 10000 });
+  const busPanel = await page.textContent('#panel');
+  assert(busPanel.includes(`${bus.name} bus stop`) && busPanel.includes('every'), 'bus stop panel: ' + busPanel);
+  console.log('bus stop panel:', busPanel);
+  const row = page.locator('#panel .route').first();
+  const rowId = await row.getAttribute('data-route');
+  await row.click();
+  assert((await page.evaluate(() => window.__debug.pickedRoute())) === rowId, 'the clicked row picks its route');
+  assert(await row.evaluate((e) => e.classList.contains('picked')), 'the picked row is marked');
+  await row.click();
+  assert((await page.evaluate(() => window.__debug.pickedRoute())) === null, 'clicking the picked row again drops it');
+  await row.click();
+  assert((await page.evaluate(() => window.__debug.pickedRoute())) === rowId, 'picked again');
+  await page.evaluate(() => window.__cam.fit()); // then click the empty water from before
+  await page.waitForTimeout(300);
+  await page.mouse.click(pt.x, pt.y);
+  await page.waitForFunction(() => document.getElementById('panel').hidden, null, { timeout: 5000 });
+  assert((await page.evaluate(() => window.__debug.pickedRoute())) === null, 'closing the panel drops the picked route');
+  console.log('route picked from the bus stop panel:', rowId);
+  await page.click('#journeybtn');
+  await page.fill('#from', bus.name);
+  await page.waitForSelector('#journey .results:not([hidden]) .row', { timeout: 5000 });
+  await page.locator('#journey .results .row', { hasText: `${bus.name} bus stop` }).first().dispatchEvent('mousedown');
+  await page.fill('#to', addr);
+  await page.waitForSelector('#journey .results:not([hidden]) .row', { timeout: 5000 });
+  await page.press('#to', 'Enter');
+  await page.waitForFunction(() => document.getElementById('panel').textContent.includes('Total'), null, { timeout: 30000 });
+  const busLegs = await page.$$eval('#panel ol.legs li', (li) => li.map((x) => x.textContent));
+  console.log('bus journey:', busLegs.join(' | '));
+  assert(errors.length === 0, 'page errors after the bus journey: ' + errors.join('; '));
+
   // new city
   const before = await page.textContent('#stats');
   await page.fill('#seed', '8');

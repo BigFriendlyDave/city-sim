@@ -3,17 +3,17 @@ import { Camera } from './map/camera';
 import { COLORS } from './map/style';
 import { TileCache } from './map/tiles';
 import { CityClient, type WorkerLike } from './worker/client';
-import type { City, Plot, RailNode, TransitNetwork, TransitStop } from './model/types';
+import type { City, Plot, RailNode, TransitNetwork, TransitRoute, TransitStop } from './model/types';
 import { formatAddress } from './gen/addressing';
 import { drawLabels } from './map/labels';
 import { makePicker, makeStationPicker } from './map/picking';
 import { SearchIndex, type SearchResult } from './map/search';
 import { createUI } from './map/ui';
-import { drawJourney, makeStopPicker, nearerPick, stopInfo } from './map/transit';
+import { drawJourney, drawRoute, makeStopPicker, nearerPick, stopInfo } from './map/transit';
 import type { Journey } from './transit/planner';
 
 declare global {
-  interface Window { __cityReady?: boolean; __city?: City; __cam?: Camera; __tiles?: TileCache; __debug?: { sampleAddress(): string } }
+  interface Window { __cityReady?: boolean; __city?: City; __cam?: Camera; __tiles?: TileCache; __debug?: { sampleAddress(): string; pickedRoute(): string | null } }
 }
 
 const params = new URLSearchParams(location.search);
@@ -52,6 +52,8 @@ let index: SearchIndex | null = null;
 let selected: Plot | null = null;
 let pickStop: ((p: { x: number; y: number }, mpp: number, z?: number) => TransitStop | null) | null = null;
 /** The selected station: an underground or tram stop, or a rail node (whose stop may not have arrived yet). */
+/** The route picked from a stop's panel, drawn across the map until the panel closes. */
+let pickedRoute: TransitRoute | null = null;
 let selectedStation: { stop: TransitStop | null; node?: RailNode; at: { x: number; y: number } } | null = null;
 let drawnOnce = false;
 /** The journey on the map, and the number of the latest plan request (older answers are dropped). */
@@ -113,6 +115,7 @@ function draw() {
     ctx.fill();
     ctx.stroke();
   }
+  if (city && pickedRoute) drawRoute(ctx, cam, pickedRoute, city);
   if (city && journey) drawJourney(ctx, cam, journey, city);
   if (city) drawLabels(ctx, city, cam);
   if (selectedStation) {
@@ -255,6 +258,10 @@ const ui = createUI(document.getElementById('app')!, {
   search: (q) => index?.search(q) ?? [],
   choose: flyToResult,
   plan: planJourney,
+  pickRoute: (id) => {
+    pickedRoute = (id && city?.transit?.routes.find((r) => r.id === id)) || null;
+    dirty = true;
+  },
 });
 
 function planJourney(from: SearchResult, to: SearchResult) {
@@ -307,7 +314,7 @@ function start(input: string, refit: boolean) {
   fillEl.style.width = '0';
   window.__cityReady = false;
   drawnOnce = false;
-  cache = null; city = null; pick = null; pickStation = null; pickStop = null; index = null; journey = null; planSeq++; selected = null; selectedStation = null;
+  cache = null; city = null; pick = null; pickStation = null; pickStop = null; index = null; journey = null; planSeq++; selected = null; selectedStation = null; pickedRoute = null;
   dirty = true;
   client.generate(seedFromInput(text), size, (stage, frac) => {
     stageEl.textContent = `Generating city: ${stage}`;
@@ -336,6 +343,7 @@ function start(input: string, refit: boolean) {
 }
 
 window.__debug = {
+  pickedRoute: () => pickedRoute?.id ?? null,
   sampleAddress() {
     if (!city) return '';
     const mid = Math.floor(city.plots.length / 2);

@@ -13,6 +13,8 @@ export interface UIHooks {
   choose(r: SearchResult): void;
   /** Both ends of the Journey box are chosen. */
   plan(from: SearchResult, to: SearchResult): void;
+  /** A route row in the stop panel was picked (its id), or the pick was dropped (null). */
+  pickRoute(routeId: string | null): void;
 }
 
 export interface UI {
@@ -97,6 +99,12 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
   journeyBtn.textContent = 'Journey';
   const stats = el('div', 'stats');
   const panel = el('div', 'panel');
+  /** Whether a route row in the panel is picked: replacing or hiding the panel drops the pick. */
+  let pickedHere = false;
+  const clearPanel = (): void => {
+    panel.textContent = '';
+    if (pickedHere) { pickedHere = false; hooks.pickRoute(null); }
+  };
   panel.hidden = true;
   const searchWrap = attachSearch(search, hooks.search, hooks.choose, 'results');
   searchWrap.id = 'searchwrap';
@@ -148,7 +156,7 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
       for (const w of [fromWrap, toWrap]) (w.querySelector('input') as HTMLInputElement).value = '';
     },
     showJourney(j, city, status) {
-      panel.textContent = '';
+      clearPanel();
       panel.hidden = false;
       const h = el('h2');
       h.textContent = 'Journey';
@@ -159,30 +167,51 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
       panel.append(list);
     },
     showStop(info) {
-      panel.textContent = '';
+      clearPanel();
       if (!info) { panel.hidden = true; return; }
       panel.hidden = false;
       const h = el('h2');
       h.textContent = info.label;
       panel.append(h);
       const rows: [string, string][] = [['Type', info.mode === 'tram' ? 'Tram stop' : info.mode === 'bus' ? 'Bus stop' : info.underground ? 'Underground' : 'Surface']];
+      const dl = el('dl');
+      const row = (k: string, v: string): void => {
+        const dt = el('dt'); dt.textContent = k;
+        const dd = el('dd'); dd.textContent = v;
+        dl.append(dt, dd);
+      };
+      for (const [k, v] of rows) row(k, v);
+      // one button per route: picking one draws it across the map; picking it again drops it
+      const buttons: HTMLButtonElement[] = [];
       for (const r of info.routes) {
         const parts = [`every ${r.every} min`];
         if (r.prev) parts.push(`← ${r.prev}`);
         if (r.next) parts.push(`${r.next} →`);
-        rows.push([r.name, parts.join(' · ')]);
+        const b = el('button', undefined, 'route');
+        b.type = 'button';
+        b.dataset.route = r.id;
+        b.style.borderLeftColor = r.colour;
+        b.title = `Show ${r.name} on the map`;
+        b.textContent = `${r.name} — ${parts.join(' · ')}`;
+        b.addEventListener('click', () => {
+          const on = !b.classList.contains('picked');
+          for (const x of buttons) x.classList.remove('picked');
+          if (on) b.classList.add('picked');
+          pickedHere = on;
+          hooks.pickRoute(on ? r.id : null);
+        });
+        buttons.push(b);
       }
-      if (info.street) rows.push(['Entrance', info.street]);
-      const dl = el('dl');
-      for (const [k, v] of rows) {
-        const dt = el('dt'); dt.textContent = k;
-        const dd = el('dd'); dd.textContent = v;
-        dl.append(dt, dd);
-      }
+      if (info.street) row('Entrance', info.street);
       panel.append(dl);
+      if (buttons.length) {
+        const list = el('div', undefined, 'routes');
+        list.append(...buttons);
+        panel.insertBefore(list, dl.nextSibling);
+      }
     },
     showPlot(plot, city) {
-      panel.textContent = '';
+      clearPanel();
       if (!plot || !city) { panel.hidden = true; return; }
       panel.hidden = false;
       const h = el('h2');
