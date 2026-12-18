@@ -24,7 +24,7 @@ once however many routes share them, and lets a route be picked from a stop's pa
 - Routes: `30–60` at full size; below, at most `max(3, round(60·k²))` and at least `max(3, round(30·k²))` (k = size / 15000); at least 3 from size 3000; generation never throws. About two thirds radial.
 - Buses use only `main` and `local` road edges, never a dead-end pocket; they cross water only on bridge edges; a route never visits a road node twice.
 - Route ids `B<n>` and names `Bus <n>`: radial routes n = 1–49 clockwise from north by their outer end; cross-town n = 50, 51, … clockwise by their midpoint. Stop ids `b1…`. Labels: search `<name> bus stop`; panel Type `Bus stop`.
-- Coverage: at full size, at least 90% of dwellings lie within `400` m (straight line to the nearest road node + walk) of a bus stop.
+- Coverage: at full size, at least 70% of dwellings lie within `400` m (straight line to the nearest road node + walk) of a bus stop on each tested seed; about 80% is the aim (user accepted after Task 1's measurement).
 - `transit` stage ≤ 1500 ms at full size; the city is still posted before the `transit` stage runs. `planJourney` ≤ 100 ms at full size.
 - Nothing bus-related is drawn or pickable below `BUS_MIN_Z = 5`.
 - Commits end with the two trailer lines from the session attribution (`Co-Authored-By: …` / `Claude-Session: …`). No model IDs in commits or code.
@@ -165,7 +165,7 @@ git commit -m "buses: bus roads and route paths by demand"
   - `no two bus stops within 60 m`; a stop on several routes lists them all.
   - `bus stop names are unique and rarely numbered`: names unique among bus stops; at full size at most 1% end in a space and a number.
   - `a bus stop beside a station interchanges`: at 1@15000 every bus stop whose entrance is within `INTERCHANGE_M` walk of a rail, subway or tram stop's entrance has an interchange with one of them; at least one bus stop takes a station's name.
-  - `coverage at full size`: for 1@15000 and 8@15000, the dwellings of plots whose centroid lies within `COVER_M` of a bus stop (straight line to the nearest road node + walk from a stop entrance, multi-source over `buildWalkGraph`) are at least 90% of all dwellings.
+  - `coverage at full size`: for 1@15000 and 8@15000, the dwellings of plots whose centroid lies within `COVER_M` of a bus stop (straight line to the nearest road node + walk from a stop entrance, multi-source over `buildWalkGraph`) are at least 70% of all dwellings for each seed; print both shares for the report.
   - `earlier transit unchanged`: the rail, underground and tram routes and stops of 1@4000 deep-equal those built without buses (call `buildTransit`'s parts directly).
   - `stage time`: the `transit` stage on 1@15000 ≤ 1500 ms (best of 3).
   - In `tests/transit/planner.test.ts`: `plans with buses quickly`: on 1@15000, three cross-city journeys each ≤ 100 ms (best of 3), and at least one has a `ride` leg on a `B…` route.

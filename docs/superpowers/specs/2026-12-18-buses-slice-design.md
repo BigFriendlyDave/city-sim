@@ -34,9 +34,9 @@ every address is a short walk from some service and the planner covers the whole
 - **Mix:** about two thirds radial (an outer district to the centre) and one third cross-town (district to district
   without passing through the centre).
 - **Coverage:** routes are chosen by how many people live and work along them (plot dwellings and business units),
-  so that nearly every address is within about 400 m walk of a bus stop. At full size, at least 90% of dwellings lie
-  within 400 m walk of a bus stop (if a measured baseline shows the city's shape rules this out, the plan sets the
-  threshold from the measurement and says so).
+  so that most addresses are within about 400 m walk of a bus stop. **Coverage (user, after measuring Task 1):** about
+  80% of dwellings within 400 m walk of a bus stop at full size is accepted; the centre is near fully covered and the
+  outer suburbs more thinly, as 60 routes run out there. The test floor is 70% per seed (seed 8 measures lowest).
 - **Roads:** main and local roads only (never motorway, lane or footpath), and never into a part of the street network
   that can be reached by only one road (a cul-de-sac, close or dead-end pocket). Water is crossed only on road
   bridges. A route never doubles back along the same street.
@@ -116,7 +116,7 @@ every address is a short walk from some service and the planner covers the whole
 
 ## Done looks like
 
-- Full size: 30–60 bus routes; at least 90% of dwellings within 400 m walk of a bus stop (or the measured threshold).
+- Full size: 30–60 bus routes; about 80% of dwellings within 400 m walk of a bus stop (at least 70% on any seed).
 - Small sizes (3000–6000): at least 3 routes.
 - From street zoom, plain bus lines and stop markers; nothing bus-related at city zoom.
 - Clicking a bus stop shows its routes, frequencies and neighbours; picking a route draws it.
