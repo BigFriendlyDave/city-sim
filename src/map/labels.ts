@@ -2,9 +2,10 @@ import type { Camera } from './camera';
 import { bbox, dist, pointAtChainage, polylineLength } from '../core/geom';
 import type { Vec2 } from '../core/geom';
 import { SpatialGrid } from '../core/spatial';
-import { COLORS, STATION_MIN_Z, STATION_NAME_MIN_Z, STATION_R_PX, UNDERGROUND_MIN_Z } from './style';
+import { BUS_STOP_R, BUS_STOP_RING, COLORS, STATION_MIN_Z, STATION_NAME_MIN_Z, STATION_R_PX, UNDERGROUND_MIN_Z } from './style';
+import { stopMode } from './search';
 import { stationEntrance } from './picking';
-import type { City, District, Plot, RailNode, Street, WaterBody } from '../model/types';
+import type { City, District, Plot, RailNode, Street, TransitNetwork, TransitStop, WaterBody } from '../model/types';
 
 /** Label visibility by zoom level (Camera.zoomLevel). */
 export const DISTRICT_MAX_Z = 4;
@@ -316,6 +317,77 @@ export class Placed {
   add(b: Box): void { this.boxes.push(b); }
 }
 
+/** Zoom levels from which subway/tram stops and bus stops are named; stops repeating a name within STOP_REPEAT_M are not. */
+export const STOP_NAME_MIN_Z = STATION_NAME_MIN_Z;
+export const BUS_NAME_MIN_Z = 6;
+export const STOP_REPEAT_M = 150;
+
+/** Names shown so far this frame, with their world positions. */
+export class NameLog {
+  private readonly byName = new Map<string, Vec2[]>();
+  add(name: string, at: Vec2): void {
+    const l = this.byName.get(name);
+    if (l) l.push(at); else this.byName.set(name, [at]);
+  }
+  /** Whether `name` was added within m metres of `at`. */
+  near(name: string, at: Vec2, m: number): boolean {
+    const l = this.byName.get(name);
+    if (!l) return false;
+    for (const p of l) if (dist(p, at) <= m) return true;
+    return false;
+  }
+}
+
+export interface StopLabel { stopId: string; text: string; x: number; y: number; box: Box; colour: string; bus: boolean }
+
+interface StopEntry { stop: TransitStop; bus: boolean }
+const stopGrids = new WeakMap<TransitNetwork, SpatialGrid<StopEntry>>();
+
+/** Non-rail stops in a grid, each with its kind (the mode of its first route). */
+function stopGridFor(t: TransitNetwork, size: number): SpatialGrid<StopEntry> {
+  let g = stopGrids.get(t);
+  if (g) return g;
+  g = new SpatialGrid<StopEntry>(size, 250);
+  for (const stop of t.stops) {
+    if (stop.railNode !== undefined) continue;
+    g.insert({ stop, bus: stopMode(t, stop) === 'bus' }, { minX: stop.at.x, minY: stop.at.y, maxX: stop.at.x, maxY: stop.at.y });
+  }
+  stopGrids.set(t, g);
+  return g;
+}
+
+/**
+ * Stop names that fit, in placement order. which 'rapid' = underground and tram stops (z >= STOP_NAME_MIN_Z),
+ * 'bus' = bus stops (z >= BUS_NAME_MIN_Z). Stops in view (plus 40 px) are tried busiest first, then by id; each
+ * placed box is added to `placed`, each name to `log`. x, y: the text's left-middle anchor in screen px.
+ * measure(text, bus) gives the width in px at that kind's font.
+ */
+export function placeStopLabels(city: City, cam: Camera, z: number, which: 'rapid' | 'bus',
+  measure: (text: string, bus: boolean) => number, placed: Placed, log: NameLog): StopLabel[] {
+  const bus = which === 'bus';
+  const t = city.transit;
+  if (!t || z < (bus ? BUS_NAME_MIN_Z : STOP_NAME_MIN_Z)) return [];
+  const tl = cam.toWorld(-40, -40), br = cam.toWorld(cam.w + 40, cam.h + 40);
+  const cands = stopGridFor(t, city.size).query({ minX: tl.x, minY: tl.y, maxX: br.x, maxY: br.y })
+    .filter((e) => e.bus === bus && e.stop.at.x >= tl.x && e.stop.at.x <= br.x && e.stop.at.y >= tl.y && e.stop.at.y <= br.y);
+  cands.sort((a, b) => b.stop.routeIds.length - a.stop.routeIds.length || (a.stop.id < b.stop.id ? -1 : a.stop.id > b.stop.id ? 1 : 0));
+  const colour = bus ? t.routes.find((r) => r.mode === 'bus')?.colour ?? COLORS.stationText : COLORS.stationText;
+  const dx = bus ? BUS_STOP_R + BUS_STOP_RING + 3 : STATION_R_PX + 4;
+  const out: StopLabel[] = [];
+  for (const { stop } of cands) {
+    const s = cam.toScreen(stop.at.x, stop.at.y);
+    const x = s.x + dx, y = s.y;
+    const box = { x0: x - 2, y0: y - 8, x1: x + measure(stop.name, bus) + 2, y1: y + 8 };
+    if (!placed.free(box) || log.near(stop.name, stop.at, STOP_REPEAT_M)) continue;
+    placed.add(box);
+    log.add(stop.name, stop.at);
+    out.push({ stopId: stop.id, text: stop.name, x, y, box, colour, bus });
+  }
+  return out;
+}
+
+const stopFont = (bus: boolean): string => (bus ? `10px ${FONT}` : `600 11px ${FONT}`);
+
 const widths = new Map<string, number>();
 function textWidth(ctx: CanvasRenderingContext2D, text: string): number {
   const k = ctx.font + '|' + text;
@@ -355,18 +427,32 @@ function frontageAnchor(data: LabelData, p: Plot): [number, number] {
   return a;
 }
 
-/** Draws district names, street names and house numbers in screen space over the tiles. */
-export function drawLabels(ctx: CanvasRenderingContext2D, city: City, cam: Camera): void {
+/** Draws district, station, stop and street names and house numbers in screen space over the tiles; returns the stop names drawn (rapid then bus). */
+export function drawLabels(ctx: CanvasRenderingContext2D, city: City, cam: Camera): string[] {
   const z = cam.zoomLevel();
   const showDistricts = z <= DISTRICT_MAX_Z;
   const showMain = z >= MAIN_MIN_Z;
   const showLocal = z >= LOCAL_MIN_Z;
   const showNumbers = z >= NUMBER_MIN_Z;
-  if (!showDistricts && !showMain && !showNumbers) return;
+  if (!showDistricts && !showMain && !showNumbers) return [];
   const data = dataFor(city);
   const tl = cam.toWorld(-40, -40), br = cam.toWorld(cam.w + 40, cam.h + 40);
   const view = { minX: tl.x, minY: tl.y, maxX: br.x, maxY: br.y };
   const placed = new Placed();
+  const log = new NameLog();
+  const stopNames: string[] = [];
+  const drawStops = (which: 'rapid' | 'bus'): void => {
+    ctx.textAlign = 'left';
+    for (const l of placeStopLabels(city, cam, z, which, (t, bus) => { ctx.font = stopFont(bus); return textWidth(ctx, t); }, placed, log)) {
+      ctx.font = stopFont(l.bus);
+      ctx.save();
+      ctx.translate(l.x, l.y);
+      halo(ctx, l.text, l.colour);
+      ctx.restore();
+      stopNames.push(l.text);
+    }
+    ctx.textAlign = 'center';
+  };
   ctx.save();
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -415,6 +501,7 @@ export function drawLabels(ctx: CanvasRenderingContext2D, city: City, cam: Camer
       const box = { x0: s.x + STATION_R_PX + 2, y0: s.y - 8, x1: s.x + STATION_R_PX + 6 + w, y1: s.y + 8 };
       if (!placed.free(box)) continue;
       placed.add(box);
+      log.add(n.station!.name, n);
       ctx.save();
       ctx.translate(s.x + STATION_R_PX + 4, s.y);
       halo(ctx, n.station!.name, COLORS.stationText);
@@ -422,6 +509,7 @@ export function drawLabels(ctx: CanvasRenderingContext2D, city: City, cam: Camer
     }
     ctx.textAlign = 'center';
   }
+  drawStops('rapid');
 
   if (showMain) {
     const cands = data.streets.query(view).filter((a) => (a.main ? showMain : showLocal));
@@ -446,6 +534,8 @@ export function drawLabels(ctx: CanvasRenderingContext2D, city: City, cam: Camer
       ctx.restore();
     }
   }
+
+  drawStops('bus');
 
   if (showNumbers) {
     if (!data.plots) {
@@ -480,4 +570,5 @@ export function drawLabels(ctx: CanvasRenderingContext2D, city: City, cam: Camer
     }
   }
   ctx.restore();
+  return stopNames;
 }
