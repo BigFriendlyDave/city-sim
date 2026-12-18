@@ -204,3 +204,23 @@ describe('snapPoint on a small city', () => {
     expect(bad).toBe(0);
   });
 });
+
+describe('buses in the planner', () => {
+  it('plans with buses quickly', () => {
+    const c = generateCity(1, { size: 15000 });
+    const g = buildJourneyGraph(c);
+    const trips: [Vec2, Vec2][] = [[{ x: 2000, y: 2000 }, { x: 13000, y: 12000 }], [{ x: 7500, y: 1500 }, { x: 7500, y: 13500 }], [{ x: 1500, y: 7500 }, { x: 13500, y: 7000 }]];
+    let rodeBus = false;
+    for (const [a, b] of trips) {
+      let best = Infinity;
+      for (let i = 0; i < 3; i++) {
+        const t = performance.now();
+        const j = planJourney(g, a, b);
+        best = Math.min(best, performance.now() - t);
+        if (j?.legs.some((l) => l.kind === 'ride' && l.routeId.startsWith('B'))) rodeBus = true;
+      }
+      expect(best).toBeLessThanOrEqual(100);
+    }
+    expect(rodeBus).toBe(true);
+  }, 120_000);
+});

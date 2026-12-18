@@ -5,11 +5,13 @@ import type { Pipeline } from './city';
 import { railRoutes } from './transit/rail';
 import { planUnderground } from './transit/underground';
 import { planTrams } from './transit/tram';
+import { planBuses } from './transit/bus';
 
 /** Average speeds (km/h), stops included. */
 export const RAIL_KMH = 45;
 export const UNDERGROUND_KMH = 30;
 export const TRAM_KMH = 18;
+export const BUS_KMH = 14;
 export const WALK_KMH = 5;
 /** Minutes between services, by line kind (rail) or mode (underground, tram). */
 export const HEADWAY = { mainline: 15, lowlevel: 30, underground: 4, tram: 8 } as const;
@@ -37,13 +39,15 @@ export function findInterchanges(stops: TransitStop[], g: WalkGraph): Interchang
   return out.sort((x, y) => (x.a < y.a ? -1 : x.a > y.a ? 1 : x.b < y.b ? -1 : x.b > y.b ? 1 : 0));
 }
 
-/** The transit network of a finished stage-1 city: rail, underground and tram routes and stops, and the walks between nearby stops. */
+/** The transit network of a finished stage-1 city: rail, underground, tram and bus routes and stops, and the walks between nearby stops. */
 export function buildTransit(seed: number, p: Pipeline): TransitNetwork {
   const rail = railRoutes(p.rail, p.transfers);
   const ug = planUnderground(seed, p, rail.stops);
   // trams come last: they read the stations but change neither
   const tram = planTrams(seed, p, [...rail.stops, ...ug.stops]);
-  const routes = [...rail.routes, ...ug.routes, ...tram.routes];
-  const stops = [...rail.stops, ...ug.stops, ...tram.stops];
+  // buses last: they read every other stop but change none
+  const bus = planBuses(seed, p, [...rail.stops, ...ug.stops, ...tram.stops]);
+  const routes = [...rail.routes, ...ug.routes, ...tram.routes, ...bus.routes];
+  const stops = [...rail.stops, ...ug.stops, ...tram.stops, ...bus.stops];
   return { routes, stops, interchanges: findInterchanges(stops, buildWalkGraph(p.g)) };
 }

@@ -4,6 +4,11 @@ import { datan2 } from '../../core/dmath';
 import { MinHeap } from '../../transit/walk';
 import type { RoadGraph } from '../roadgraph';
 import type { Pipeline } from '../city';
+import type { TransitRoute, TransitStop } from '../../model/types';
+import { buildWalkGraph } from '../../transit/walk';
+import { BUS_KMH, INTERCHANGE_M, minutesAt } from '../transit';
+import { crossStreetName, districtName, freeStationName, lineTrack, pickStops, stationsByEntrance } from './stops';
+import type { StopRule } from './stops';
 
 /** Bus routes at full size, and the fewest on any map. */
 export const BUS_FULL_MIN = 30, BUS_FULL_MAX = 60, BUS_FLOOR = 3;
@@ -373,4 +378,99 @@ export function busLines(seed: number, p: Pipeline): BusLine[] {
   const key = (l: BusLine): number => compass(l.radial ? l.nodes[0] : l.nodes[Math.floor(l.nodes.length / 2)]);
   const byCompass = (a: BusLine, b: BusLine): number => key(a) - key(b) || a.nodes[0] - b.nodes[0];
   return [...lines.filter((l) => l.radial).sort(byCompass), ...lines.filter((l) => !l.radial).sort(byCompass)];
+}
+
+/** One colour for every bus route: the plain bus lines, stop rings, a picked route and a journey's bus legs. */
+export const BUS_COLOUR = '#455a64';
+/** Stops every 300-400 m (real metres); bus stops within 60 m of each other are one stop. */
+export const BUS_STOPS: StopRule = { min: 300, max: 400, ideal: 350, lastMin: 200, share: 60, carry: true };
+/** Minutes between buses, most frequent first: routes ranked by demand take them by quarters. */
+export const BUS_HEADWAYS = [10, 12, 15, 20] as const;
+
+/**
+ * The bus routes (B<n>, "Bus <n>": radials 1.., cross-town 50..) and their stops (b1..), stops every 300-400 m, shared
+ * between bus routes. A stop takes a free station name (rail, subway or tram stop within INTERCHANGE_M walk), else
+ * "<street> / <cross street>", else "<street> (<district>)"; names are unique among bus stops.
+ */
+export function planBuses(seed: number, p: Pipeline, others: TransitStop[]): { routes: TransitRoute[]; stops: TransitStop[] } {
+  const g = p.g;
+  const lines = busLines(seed, p);
+  const wg = buildWalkGraph(g);
+  const stationAt = stationsByEntrance(others);
+  const streetName = new Map(p.streets.map((s) => [s.id, s.name]));
+
+  // public numbers, and headways by demand rank (ties by number)
+  let r = 0, x = 0;
+  const nums = lines.map((l) => (l.radial ? ++r : 50 + x++));
+  const rank = lines.map((_, i) => i).sort((a, b) => lines[b].demand - lines[a].demand || nums[a] - nums[b]);
+  const headway: number[] = [];
+  rank.forEach((li, i) => { headway[li] = BUS_HEADWAYS[Math.min(BUS_HEADWAYS.length - 1, Math.floor((BUS_HEADWAYS.length * i) / lines.length))]; });
+
+  const stops: TransitStop[] = [];
+  const stopAtNode = new Map<number, TransitStop>();
+  const taken = new Set<string>();
+  const routes: TransitRoute[] = [];
+  // bus stops on a grid of BUS_STOPS.share cells, for the crowding check
+  const share = BUS_STOPS.share;
+  const near = new Map<string, TransitStop[]>();
+  const cellKey = (q: Vec2, dx = 0, dy = 0): string => `${Math.floor(q.x / share) + dx},${Math.floor(q.y / share) + dy}`;
+  const crowded = (node: number): boolean => {
+    const q = g.nodes[node];
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      for (const s of near.get(cellKey(q, dx, dy)) ?? []) if (s.entrance !== node && dist(s.at, q) < share) return true;
+    }
+    return false;
+  };
+  const claim = (cands: string[]): string => {
+    const free = cands.find((c) => !taken.has(c));
+    let out = free ?? cands[0];
+    for (let i = 2; taken.has(out); i++) out = `${cands[0]} ${i}`;
+    taken.add(out);
+    return out;
+  };
+  const nameFor = (node: number, arriving: number): string => {
+    const station = freeStationName(wg, stationAt, node, INTERCHANGE_M, taken);
+    if (station) { taken.add(station); return station; }
+    const ownId = g.edges[arriving]?.streetId;
+    const own = ownId ? streetName.get(ownId) : undefined;
+    const cross = crossStreetName(g, node, ownId, streetName);
+    const dn = districtName(p, node);
+    if (own && cross) return claim([`${own} / ${cross}`, `${cross} / ${own}`, ...(dn ? [`${own} / ${cross} (${dn})`] : [])]);
+    const one = own ?? cross;
+    if (one) return claim(dn ? [`${one} (${dn})`, one] : [one]);
+    return claim([dn ?? 'Bus stop']);
+  };
+
+  lines.forEach((line0, li) => {
+    let line = line0;
+    const id = `B${nums[li]}`;
+    // an end within BUS_STOPS.share of another route's stop moves inward, node by node, so the two do not crowd
+    let a = 0, b = line.nodes.length - 1;
+    while (b - a > 1 && crowded(line.nodes[a])) a++;
+    while (b - a > 1 && crowded(line.nodes[b])) b--;
+    line = { ...line, nodes: line.nodes.slice(a, b + 1), edges: line.edges.slice(a, b) };
+    const { track, cum } = lineTrack(g, line);
+    const picks = pickStops(cum, line.nodes, BUS_STOPS, (v) => stopAtNode.has(v), crowded, (v) => g.degree(v));
+    const stopIds: string[] = [];
+    const minutes: number[] = [];
+    picks.forEach((j, n) => {
+      const v = line.nodes[j];
+      let s = stopAtNode.get(v);
+      if (!s) {
+        const q = g.nodes[v];
+        s = { id: `b${stops.length + 1}`, name: nameFor(v, line.edges[j > 0 ? j - 1 : 0]), at: { x: q.x, y: q.y }, entrance: v, routeIds: [] };
+        stops.push(s);
+        stopAtNode.set(v, s);
+        const k2 = cellKey(s.at);
+        const l = near.get(k2);
+        if (l) l.push(s); else near.set(k2, [s]);
+      }
+      if (!s.routeIds.includes(id)) s.routeIds.push(id);
+      stopIds.push(s.id);
+      if (n > 0) minutes.push(minutesAt(cum[j] - cum[picks[n - 1]], BUS_KMH));
+    });
+    routes.push({ id, mode: 'bus', name: `Bus ${nums[li]}`, colour: BUS_COLOUR, stopIds, loop: false, headway: headway[li], track, minutes });
+  });
+  for (const s of stops) s.routeIds.sort();
+  return { routes, stops };
 }

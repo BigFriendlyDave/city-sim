@@ -5,7 +5,8 @@ import { deriveSeed, makeRng } from '../../core/rng';
 import type { TransitRoute, TransitStop } from '../../model/types';
 import { MinHeap, buildWalkGraph, walkFrom } from '../../transit/walk';
 import type { WalkGraph } from '../../transit/walk';
-import { stationDistrict } from '../names';
+import { crossStreetName, districtName, freeStationName, lineTrack, pickStops, stationsByEntrance } from './stops';
+import type { StopRule } from './stops';
 import { HEADWAY, INTERCHANGE_M, TRAM_KMH, minutesAt } from '../transit';
 import type { Pipeline } from '../city';
 
@@ -227,6 +228,7 @@ export const TRAM_COLOURS = ['#c2185b', '#00897b', '#6d4c41', '#5e35b1', '#9e9d2
 export const STOP_MIN = 400, STOP_MAX = 600, STOP_SHARE = 60;
 /** No gap shorter than this (m): where nothing fits the window, and the last stop's gap (closer, the one before is dropped). */
 const STOP_LAST_MIN = 250;
+const TRAM_STOPS: StopRule = { min: STOP_MIN, max: STOP_MAX, ideal: (STOP_MIN + STOP_MAX) / 2, lastMin: STOP_LAST_MIN, share: STOP_SHARE };
 
 /**
  * The tram routes (T1..) and their stops (t1..): stops every STOP_MIN-STOP_MAX m along each line, shared between
@@ -236,8 +238,7 @@ export function planTrams(seed: number, p: Pipeline, stations: TransitStop[]): {
   const g = p.g;
   const wg = buildWalkGraph(g);
   const lines = tramLines(seed, p, stations.filter((s) => s.railNode !== undefined), wg);
-  const stationAt = new Map<number, TransitStop[]>();
-  for (const s of stations) { const l = stationAt.get(s.entrance); if (l) l.push(s); else stationAt.set(s.entrance, [s]); }
+  const stationAt = stationsByEntrance(stations);
   const streetName = new Map(p.streets.map((s) => [s.id, s.name]));
 
   const stops: TransitStop[] = [];
@@ -253,23 +254,19 @@ export function planTrams(seed: number, p: Pipeline, stations: TransitStop[]): {
   const nameFor = (node: number, arriving: number): string => {
     // a station within INTERCHANGE_M walk: the nearest (ties by id) whose name no tram stop has yet; a second stop by
     // the same station is named by its streets instead (it still interchanges)
-    const near: [number, TransitStop][] = [];
-    for (const [v, m] of walkFrom(wg, node, INTERCHANGE_M)) for (const s of stationAt.get(v) ?? []) near.push([m, s]);
-    near.sort((a, b) => a[0] - b[0] || (a[1].id < b[1].id ? -1 : a[1].id > b[1].id ? 1 : 0));
-    const free = near.find(([, s]) => !taken.has(s.name));
-    if (free) return free[1].name;
+    const station = freeStationName(wg, stationAt, node, INTERCHANGE_M, taken);
+    if (station) return station;
     const own = g.edges[arriving]?.streetId;
-    const cross = g.edgesAt(node).map((eid) => g.edges[eid]).filter((e) => e.streetId && e.streetId !== own && e.cls !== 'motorway')
-      .sort((a, b) => a.id - b.id).map((e) => streetName.get(e.streetId!)).find((x) => x);
+    const cross = crossStreetName(g, node, own, streetName);
     if (cross) return cross;
     const mine = own ? streetName.get(own) : undefined;
     if (mine) return mine;
-    return p.districts.find((d) => d.id === stationDistrict(g.nodes[node], p.centre, p.districts, p.districtAt))?.name ?? 'Tram stop';
+    return districtName(p, node) ?? 'Tram stop';
   };
   const unique = (name: string, node: number): string => {
     let out = name;
     if (taken.has(out)) {
-      const dn = p.districts.find((d) => d.id === stationDistrict(g.nodes[node], p.centre, p.districts, p.districtAt))?.name;
+      const dn = districtName(p, node);
       if (dn && dn !== name) out = `${name} (${dn})`;
       for (let i = 2; taken.has(out); i++) out = `${name} ${i}`;
     }
@@ -279,45 +276,8 @@ export function planTrams(seed: number, p: Pipeline, stations: TransitStop[]): {
 
   lines.forEach((line, li) => {
     const id = `T${li + 1}`;
-    // the track, and each line node's vertex index and distance along it
-    const track: Vec2[] = [];
-    const at: number[] = [], cum: number[] = [];
-    let run = 0;
-    line.nodes.forEach((v, i) => {
-      if (i === 0) { const q = g.nodes[v]; track.push({ x: q.x, y: q.y }); at.push(0); cum.push(0); return; }
-      const e = g.edges[line.edges[i - 1]];
-      const pts = e.a === v ? [...e.pts].reverse() : e.pts;
-      for (let j = 1; j < pts.length; j++) { run += dist(pts[j - 1], pts[j]); track.push({ x: pts[j].x, y: pts[j].y }); }
-      at.push(track.length - 1); cum.push(run);
-    });
-    const last = line.nodes.length - 1;
-    // stop positions (line node indices)
-    const picks = [0];
-    let cur = 0;
-    while (cum[last] - cum[cur] > STOP_MAX) {
-      const win: number[] = [];
-      for (let j = cur + 1; j < last && cum[j] - cum[cur] <= STOP_MAX; j++) if (cum[j] - cum[cur] >= STOP_MIN && !crowded(line.nodes[j])) win.push(j);
-      let next = -1;
-      if (win.length) {
-        const score = (j: number): number[] => [stopAtNode.has(line.nodes[j]) ? 0 : 1, g.degree(line.nodes[j]) >= 3 ? 0 : 1, Math.abs(cum[j] - cum[cur] - (STOP_MIN + STOP_MAX) / 2)];
-        next = win.sort((a, b) => { const x = score(a), y = score(b); return x[0] - y[0] || x[1] - y[1] || x[2] - y[2] || a - b; })[0];
-      } else {
-        // nothing in the window: the allowed node whose gap is nearest the window's middle, at least STOP_LAST_MIN on
-        // from this stop and short of the end (past a long road stretch with no junction, however far that is)
-        let bd = Infinity;
-        for (let j = cur + 1; j < last; j++) {
-          const gap = cum[j] - cum[cur];
-          if (gap < STOP_LAST_MIN || cum[last] - cum[j] < STOP_LAST_MIN || crowded(line.nodes[j])) continue;
-          const dd = Math.abs(gap - (STOP_MIN + STOP_MAX) / 2);
-          if (dd < bd) { bd = dd; next = j; }
-        }
-      }
-      if (next < 0) break;
-      picks.push(next);
-      cur = next;
-    }
-    if (cum[last] - cum[picks[picks.length - 1]] < STOP_LAST_MIN && picks.length > 1) picks.pop();
-    picks.push(last);
+    const { track, cum } = lineTrack(g, line);
+    const picks = pickStops(cum, line.nodes, TRAM_STOPS, (v) => stopAtNode.has(v), crowded, (v) => g.degree(v));
 
     const stopIds: string[] = [];
     const minutes: number[] = [];
