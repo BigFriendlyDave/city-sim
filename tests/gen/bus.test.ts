@@ -316,13 +316,58 @@ describe('bus routes and stops', () => {
         seen++;
         const near = walkFrom(g, u.cores[0].node, CAMPUS_STOP_M);
         const ends = buses(c).flatMap((r) => [r.stopIds[0], r.stopIds[r.stopIds.length - 1]]).map((id) => stop(c, id));
-        const hit = buses(c).filter((r) => [r.stopIds[0], r.stopIds[r.stopIds.length - 1]].some((id) => near.has(stop(c, id).entrance)));
-        console.log(`${what} ${u.id} ${u.cores[0].name}: ends of ${hit.map((r) => r.id).join(', ') || 'none'}`);
         expect(ends.some((s) => near.has(s.entrance)), `${what} ${u.id}`).toBe(true);
       }
     }
     expect(seen).toBeGreaterThan(0);
   });
+
+  it('every campus core has a bus stop within CAMPUS_STOP_M walk', () => {
+    // 6@15000 (a college core no route passed), 16@4000 (a main core on a spur) and 18@4000 (a main core no
+    // cross-town route reaches) need the campus routes' fallbacks; their routes must keep the bus-line rules
+    const extra: [string, City][] = [];
+    for (const [s, z] of [[6, 15000], [16, 4000], [18, 4000]]) {
+      const what = `${s}@${z}`, p = pipe(s, z), k = z / 15000, kk = Math.max(k, 0.5);
+      const ls = busLines(s, p), roads = busRoads(p.g);
+      const { min, max } = busCount(k);
+      expect(ls.length, what).toBeGreaterThanOrEqual(min);
+      expect(ls.length, what).toBeLessThanOrEqual(max);
+      const sets = ls.map((l) => new Set(l.edges));
+      ls.forEach((l, i) => {
+        expect(new Set(l.nodes).size, `${what} ${i}`).toBe(l.nodes.length);
+        expect(l.edges.every((e) => roads.has(e)), `${what} ${i}`).toBe(true);
+        if (l.radial) {
+          expect(toC(p, l.nodes[0]), `${what} ${i}`).toBeGreaterThanOrEqual(1500 * kk);
+          expect(toC(p, l.nodes[l.nodes.length - 1]), `${what} ${i}`).toBeLessThanOrEqual(800 * kk);
+        } else for (const v of l.nodes) expect(toC(p, v), `${what} ${i}`).toBeGreaterThan(600 * kk);
+        for (let j = i + 1; j < sets.length; j++) {
+          let sh = 0;
+          for (const e of sets[i]) if (sets[j].has(e)) sh++;
+          expect(sh / Math.min(sets[i].size, sets[j].size), `${what} ${i}/${j}`).toBeLessThan(0.8);
+        }
+      });
+      const c = generateCity(s, { size: z });
+      for (const r of buses(c)) {
+        const idx = stopIdx(c, r);
+        idx.slice(1).forEach((b2, j) => expect(trackLen(r.track, idx[j], b2), `${what} ${r.id}`).toBeGreaterThanOrEqual(200));
+      }
+      const bs = busStops(c);
+      for (let i = 0; i < bs.length; i++) for (let j = i + 1; j < bs.length; j++) expect(d(bs[i].at, bs[j].at), `${what} ${bs[i].id}-${bs[j].id}`).toBeGreaterThanOrEqual(60);
+      extra.push([what, c]);
+    }
+    let cores = 0;
+    for (const [what, c] of [...cities, ...extra]) {
+      const g = buildWalkGraph(c.roads);
+      const at = new Set(busStops(c).map((s) => s.entrance));
+      for (const u of c.universities) {
+        u.cores.forEach((k, i) => {
+          cores++;
+          expect([...walkFrom(g, k.node, CAMPUS_STOP_M).keys()].some((v) => at.has(v)), `${what} ${u.id} core ${i} ${k.name}`).toBe(true);
+        });
+      }
+    }
+    expect(cores).toBeGreaterThan(0);
+  }, 600_000);
 
   it('stops by a campus take its name', () => {
     let checked = 0;
@@ -340,7 +385,6 @@ describe('bus routes and stops', () => {
         checked++;
         if (s.name !== near[0].name) expect(bs.some((o) => o.id !== s.id && o.name === near[0].name), `${what} ${s.id} ${s.name}`).toBe(true);
       }
-      console.log(`${what}: bus stops named after a campus core: ${bs.filter((s) => cores.some((k) => k.name === s.name)).map((s) => s.name).join(', ') || 'none'}`);
     }
     expect(checked).toBeGreaterThan(0);
   });

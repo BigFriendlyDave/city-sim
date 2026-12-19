@@ -96,7 +96,7 @@ export interface UndergroundPlan { routes: TransitRoute[]; stops: TransitStop[] 
  * A place a station may serve, best first by prio: 0 terminus or low-level station, 1 rail, 2 hub or campus core,
  * 3 high street, 4 parade.
  */
-export interface Anchor { key: string; at: Vec2; prio: number; rail?: TransitStop; name?: string }
+export interface Anchor { key: string; at: Vec2; prio: number; rail?: TransitStop; name?: string; campus?: boolean }
 /** A sited station: where it stands, its entrance road node, and what it serves. */
 interface Site { at: Vec2; entrance: number; anchor?: Anchor }
 
@@ -141,8 +141,8 @@ interface Siting {
 }
 
 /** Each university core as an anchor ranking with the shopping hub (prio 2): never above a rail station. */
-export function campusAnchors(universities: University[]): { key: string; at: Vec2; prio: number; name: string }[] {
-  return universities.flatMap((u) => u.cores.map((c, i) => ({ key: `${u.id}:${i}`, at: c.at, prio: 2, name: c.name })));
+export function campusAnchors(universities: University[]): { key: string; at: Vec2; prio: number; name: string; campus: true }[] {
+  return universities.flatMap((u) => u.cores.map((c, i) => ({ key: `${u.id}:${i}`, at: c.at, prio: 2, name: c.name, campus: true as const })));
 }
 
 /** The places stations may serve: rail stops, then shopping areas, then campus cores (makeSiting sorts by prio). */
@@ -563,6 +563,8 @@ export function planUnderground(seed: number, p: Pipeline, railStops: TransitSto
   const nameFor = (s: Site): string => {
     const did = stationDistrict(s.at, p.centre, p.districts, p.districtAt);
     let name = p.districts.find((d) => d.id === did)?.name ?? 'Central';
+    // a station at a campus core takes the core's name (its university or college) while it is free
+    if (s.anchor?.campus && s.anchor.name && !taken.has(s.anchor.name)) name = s.anchor.name;
     if (taken.has(name)) {
       const sid = nodeStreet.get(s.entrance);
       const alt = s.anchor?.name ?? (sid ? p.streets.find((x) => x.id === sid)?.name : undefined);

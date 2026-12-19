@@ -281,6 +281,7 @@ describe('tram routes and stops', () => {
     expect(found).toBeGreaterThan(0);
   });
   it('stops by a campus take its name', () => {
+    let checked = 0;
     for (const [what, c] of cities) {
       const g = buildWalkGraph(c.roads);
       const ts = tramStops(c);
@@ -292,9 +293,10 @@ describe('tram routes and stops', () => {
         const near = cores.filter((k) => walk.has(k.node) && walk.get(k.node)! <= CAMPUS_STOP_M)
           .sort((a, b) => walk.get(a.node)! - walk.get(b.node)! || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
         if (!near.length) continue;
+        checked++;
         if (s.name !== near[0].name) expect(ts.some((o) => o.id !== s.id && o.name === near[0].name), `${what} ${s.id} ${s.name}`).toBe(true);
       }
-      console.log(`${what}: tram stops named after a campus core: ${ts.filter((s) => cores.some((k) => k.name === s.name)).map((s) => s.name).join(', ') || 'none'}`);
     }
+    expect(checked).toBeGreaterThan(0);
   });
 });

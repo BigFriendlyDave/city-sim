@@ -235,7 +235,8 @@ describe('underground on every small map', () => {
 describe('campus anchors', () => {
   const pipes: [number, Pipeline][] = [];
   beforeAll(() => {
-    for (const s of [1, 2, 8]) pipes.push([s, runPipeline(s, { size: 15000, until: 'units' }) as Pipeline]);
+    // seed 5: a station at a college core whose district name was free (it took the district name before)
+    for (const s of [1, 2, 5, 8]) pipes.push([s, runPipeline(s, { size: 15000, until: 'units' }) as Pipeline]);
   }, 1_200_000);
 
   it('campus anchors', () => {
@@ -269,6 +270,20 @@ describe('campus anchors', () => {
       const named = plan.stops.filter((s) => names.has(s.name)).map((s) => s.name);
       console.log(`${seed}@15000: ${named.length} subway station(s) named after a campus core${named.length ? ` (${named.join(', ')})` : ''}`);
     }
+  });
+
+  it('a station at a campus core is named after it', () => {
+    let atCore = 0;
+    for (const [seed, p] of pipes) {
+      const plan = planUnderground(seed, p, railRoutes(p.rail, p.transfers).stops);
+      for (const s of plan.stops) {
+        const core = p.universities.flatMap((u) => u.cores).find((k) => k.at.x === s.at.x && k.at.y === s.at.y);
+        if (!core) continue;
+        atCore++;
+        if (s.name !== core.name) expect(plan.stops.some((o) => o.id !== s.id && o.name === core.name), `${seed} ${s.id} ${s.name}`).toBe(true);
+      }
+    }
+    expect(atCore).toBeGreaterThan(0);
   });
 
   it('a campus never displaces a rail station', () => {

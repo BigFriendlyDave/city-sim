@@ -5,7 +5,7 @@ import { MinHeap } from '../../transit/walk';
 import type { RoadGraph } from '../roadgraph';
 import type { Pipeline } from '../city';
 import type { TransitRoute, TransitStop } from '../../model/types';
-import { buildWalkGraph } from '../../transit/walk';
+import { buildWalkGraph, walkFrom } from '../../transit/walk';
 import { BUS_KMH, INTERCHANGE_M, minutesAt } from '../transit';
 import { CAMPUS_STOP_M, campusesByEntrance, crossStreetName, districtName, freeCampusName, freeStationName, lineTrack, pickStops, stationsByEntrance } from './stops';
 import type { StopRule } from './stops';
@@ -380,47 +380,85 @@ export function busLines(seed: number, p: Pipeline): BusLine[] {
     if (radial) radials++; else crosses++;
   }
 
-  // a route to each university's main core that no route ends at yet: from the seed with the most unserved demand
-  // (else the most demand) CROSS_MIN..CROSS_MAX (m x kk) away; cross-town, clear of the centre, unless the core lies
-  // within CROSS_CLEAR of the centre, where it is a radial ending at the core
-  const ends = new Set(lines.flatMap((l) => [l.nodes[0], l.nodes[l.nodes.length - 1]]));
+  // campus cores. A university's main core should be a route's end; any other (college) core should have a route
+  // passing within CAMPUS_STOP_M walk, so a stop can stand by it. A core without one gets a route, the first that
+  // works of: (1) from the seed with the most unserved demand (else the most demand) CROSS_MIN..CROSS_MAX (m x kk)
+  // away to the core, cross-town clear of the centre, or a radial if the core lies within CROSS_CLEAR of the centre;
+  // (2) a radial from the core, if it lies RADIAL_FROM out; (3) a radial from such a seed through the core to the
+  // centre (or through a node within its reach). A main core that gets none of these as an end is still served by a
+  // route passing it, if one does.
+  const walk = p.universities.length ? buildWalkGraph(g) : null;
   const campusLines = new Set<BusLine>();
-  for (const u of [...p.universities].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))) {
-    const core = u.cores[0];
-    const t = adj[core.node]?.length ? core.node : grid.nearest(core.at, size);
-    if (t < 0 || ends.has(t)) continue;
-    const radial = toC(t) <= CROSS_CLEAR * kk;
+  const endsAt = (l: BusLine, t: number): boolean => l.nodes[0] === t || l.nodes[l.nodes.length - 1] === t;
+  const passes = (l: BusLine, reach: Map<number, number>): boolean => l.nodes.some((v) => reach.has(v));
+  const isDup = (es: Set<number>): boolean => edgeSets.some((o) => {
+    let sh = 0;
+    for (const e of es) if (o.has(e)) sh++;
+    return sh / Math.min(o.size, es.size) >= DUP;
+  });
+  const addLine = (cand: { nodes: number[]; edges: number[] } | null, radial: boolean): boolean => {
+    if (!cand || cand.nodes.length < 2 || new Set(cand.nodes).size !== cand.nodes.length) return false;
+    const es = new Set(cand.edges);
+    if (isDup(es)) return false;
+    const { gain, hit } = reach(cand.nodes);
+    for (const d of hit) {
+      const k2 = cellOf(d);
+      cellSum.set(k2, cellSum.get(k2)! - unserved[d]);
+      dcellUnserved.set(dcell(d), dcellUnserved.get(dcell(d))! - unserved[d]);
+      unserved[d] = 0;
+    }
+    for (const e of cand.edges) usage[e]++;
+    const line: BusLine = { nodes: cand.nodes, edges: cand.edges, radial, demand: gain };
+    lines.push(line);
+    campusLines.add(line);
+    edgeSets.push(es);
+    return true;
+  };
+  /** Seed nodes (one per seed cell) best first, that `ok` accepts. */
+  const campusSeeds = (ok: (v: number) => boolean): number[] => {
     const seeds: { v: number; un: number; all: number }[] = [];
     for (const k2 of [...cellNodes.keys()].sort((a, b) => a - b)) {
       let v = -1;
       for (const x of cellNodes.get(k2)!) if (v < 0 || unserved[x] > unserved[v] || (unserved[x] === unserved[v] && demand[x] > demand[v])) v = x;
-      const d = dist(pts[v], pts[t]);
-      if (d < CROSS_MIN * kk || d > CROSS_MAX * kk) continue;
-      if (radial ? toC(v) < RADIAL_FROM * kk : toC(v) <= CROSS_CLEAR * kk) continue;
+      if (!ok(v)) continue;
       const w = 1 + cellDist.get(k2)! / (OUTER_W * kk);
       seeds.push({ v, un: cellSum.get(k2)! * w, all: cellNodes.get(k2)!.reduce((s2, x) => s2 + demand[x], 0) * w });
     }
-    seeds.sort((a, b) => b.un - a.un || b.all - a.all || a.v - b.v);
-    for (const { v } of seeds.slice(0, CAMPUS_TRIES)) {
-      const cand = path(v, t, !radial);
-      if (!cand || cand.nodes.length < 2) continue;
-      const es = new Set(cand.edges);
-      if (edgeSets.some((o) => { let sh = 0; for (const e of es) if (o.has(e)) sh++; return sh / Math.min(o.size, es.size) >= DUP; })) continue;
-      const { gain, hit } = reach(cand.nodes);
-      for (const d of hit) {
-        const k2 = cellOf(d);
-        cellSum.set(k2, cellSum.get(k2)! - unserved[d]);
-        dcellUnserved.set(dcell(d), dcellUnserved.get(dcell(d))! - unserved[d]);
-        unserved[d] = 0;
-      }
-      for (const e of cand.edges) usage[e]++;
-      const line: BusLine = { nodes: cand.nodes, edges: cand.edges, radial, demand: gain };
-      lines.push(line);
-      campusLines.add(line);
-      edgeSets.push(es);
-      ends.add(cand.nodes[0]); ends.add(t);
-      break;
+    return seeds.sort((a, b) => b.un - a.un || b.all - a.all || a.v - b.v).slice(0, CAMPUS_TRIES).map((x) => x.v);
+  };
+  const cores: { t: number; main: boolean; reach: Map<number, number> }[] = [];
+  for (const u of [...p.universities].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))) {
+    u.cores.forEach((core, i) => {
+      const t = adj[core.node]?.length ? core.node : grid.nearest(core.at, size);
+      if (t >= 0) cores.push({ t, main: i === 0, reach: walkFrom(walk!, core.node, CAMPUS_STOP_M) });
+    });
+  }
+  for (const { t, main, reach: near } of cores) {
+    if (main ? lines.some((l) => endsAt(l, t)) : lines.some((l) => passes(l, near))) continue;
+    const radialEnd = toC(t) <= CROSS_CLEAR * kk;
+    const far = (v: number): boolean => { const d = dist(pts[v], pts[t]); return d >= CROSS_MIN * kk && d <= CROSS_MAX * kk; };
+    let done = campusSeeds((v) => far(v) && (radialEnd ? toC(v) >= RADIAL_FROM * kk : toC(v) > CROSS_CLEAR * kk))
+      .some((v) => addLine(path(v, t, !radialEnd), radialEnd));
+    if (!done && toC(t) >= RADIAL_FROM * kk) done = addLine(path(t, centreNode, false), true);
+    if (!done && !(main && lines.some((l) => passes(l, near)))) {
+      // through the core's node, else another bus node within its reach (nearest by walk first): a core on a spur
+      // would have the route double back
+      const via = [t, ...[...near].filter(([w]) => w !== t && adj[w].length).sort((x, y) => x[1] - y[1] || x[0] - y[0]).map(([w]) => w)].slice(0, CAMPUS_TRIES);
+      const seeds = campusSeeds((v) => toC(v) >= RADIAL_FROM * kk && !near.has(v));
+      via.some((w) => seeds.some((v) => {
+        const a = path(v, w, false);
+        const b = a && path(w, centreNode, false);
+        return !!b && addLine({ nodes: [...a.nodes, ...b.nodes.slice(1)], edges: [...a.edges, ...b.edges] }, true);
+      }));
     }
+  }
+  // each core keeps a route serving it (for a main core one ending there, else one passing it): if none was added
+  // for it, the one serving most demand is kept
+  for (const { t, main, reach: near } of cores) {
+    let serving = main ? lines.filter((l) => endsAt(l, t)) : [];
+    if (!serving.length) serving = lines.filter((l) => passes(l, near));
+    if (!serving.length || serving.some((l) => campusLines.has(l))) continue;
+    campusLines.add(serving.reduce((a, b) => (b.demand > a.demand ? b : a)));
   }
   // past the most routes allowed, the other routes serving least go (latest first among equals)
   while (lines.length > max) {
@@ -447,7 +485,7 @@ export const BUS_HEADWAYS = [10, 12, 15, 20] as const;
  * The bus routes (B<n>, "Bus <n>": radials 1.., cross-town 50..) and their stops (b1..), stops every 300-400 m, shared
  * between bus routes. A stop takes a free station name (rail, subway or tram stop within INTERCHANGE_M walk), else a
  * free campus core name (within CAMPUS_STOP_M walk), else "<street> / <cross street>", else "<street> (<district>)";
- * names are unique among bus stops.
+ * names are unique among bus stops. A campus core with no stop within CAMPUS_STOP_M walk gets one on a route passing.
  */
 export function planBuses(seed: number, p: Pipeline, others: TransitStop[]): { routes: TransitRoute[]; stops: TransitStop[] } {
   const g = p.g;
@@ -501,6 +539,17 @@ export function planBuses(seed: number, p: Pipeline, others: TransitStop[]): { r
     return claim([dn ?? 'Bus stop']);
   };
 
+  const addStop = (v: number, arriving: number): TransitStop => {
+    const q = g.nodes[v];
+    const s: TransitStop = { id: `b${stops.length + 1}`, name: nameFor(v, arriving), at: { x: q.x, y: q.y }, entrance: v, routeIds: [] };
+    stops.push(s);
+    stopAtNode.set(v, s);
+    const k2 = cellKey(s.at);
+    const l = near.get(k2);
+    if (l) l.push(s); else near.set(k2, [s]);
+    return s;
+  };
+  const placed: { id: string; li: number; line: BusLine; track: Vec2[]; cum: number[]; picks: number[] }[] = [];
   lines.forEach((line0, li) => {
     let line = line0;
     const id = `B${nums[li]}`;
@@ -514,26 +563,48 @@ export function planBuses(seed: number, p: Pipeline, others: TransitStop[]): { r
     const all = pickStops(cum, line.nodes, BUS_STOPS, (v) => stopAtNode.has(v), crowded, (v) => g.degree(v));
     const picks = all.filter((j, n) => (n > 0 && n < all.length - 1) || stopAtNode.has(line.nodes[j]) || !crowded(line.nodes[j]));
     if (picks.length < 2) return;
-    const stopIds: string[] = [];
-    const minutes: number[] = [];
-    picks.forEach((j, n) => {
+    for (const j of picks) {
       const v = line.nodes[j];
-      let s = stopAtNode.get(v);
-      if (!s) {
-        const q = g.nodes[v];
-        s = { id: `b${stops.length + 1}`, name: nameFor(v, line.edges[j > 0 ? j - 1 : 0]), at: { x: q.x, y: q.y }, entrance: v, routeIds: [] };
-        stops.push(s);
-        stopAtNode.set(v, s);
-        const k2 = cellKey(s.at);
-        const l = near.get(k2);
-        if (l) l.push(s); else near.set(k2, [s]);
-      }
+      const s = stopAtNode.get(v) ?? addStop(v, line.edges[j > 0 ? j - 1 : 0]);
       if (!s.routeIds.includes(id)) s.routeIds.push(id);
-      stopIds.push(s.id);
-      if (n > 0) minutes.push(minutesAt(cum[j] - cum[picks[n - 1]], BUS_KMH));
-    });
-    routes.push({ id, mode: 'bus', name: `Bus ${nums[li]}`, colour: BUS_COLOUR, stopIds, loop: false, headway: headway[li], track, minutes });
+    }
+    placed.push({ id, li, line, track, cum, picks });
   });
+
+  // every campus core gets a bus stop within CAMPUS_STOP_M walk: where none arose, one is added at the nearest node
+  // (by walk; then route, then node order) of a route passing within reach, if it can stand there: clear of other
+  // stops by BUS_STOPS.share and at least BUS_STOPS.lastMin along the route from the stops either side
+  for (const u of [...p.universities].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))) {
+    for (const core of u.cores) {
+      const reach = walkFrom(wg, core.node, CAMPUS_STOP_M);
+      if ([...reach.keys()].some((v) => stopAtNode.has(v))) continue;
+      let best: { m: number; r: number; j: number; n: number } | null = null;
+      placed.forEach((pr, r) => {
+        for (let n = 1; n < pr.picks.length; n++) {
+          const lo = pr.picks[n - 1], hi = pr.picks[n];
+          for (let j = lo + 1; j < hi; j++) {
+            const v = pr.line.nodes[j];
+            const m = reach.get(v);
+            if (m === undefined || crowded(v)) continue;
+            if (pr.cum[j] - pr.cum[lo] < BUS_STOPS.lastMin || pr.cum[hi] - pr.cum[j] < BUS_STOPS.lastMin) continue;
+            if (!best || m < best.m) best = { m, r, j, n };
+          }
+        }
+      });
+      if (!best) continue;
+      const { r, j, n } = best as { m: number; r: number; j: number; n: number };
+      const pr = placed[r];
+      const s = addStop(pr.line.nodes[j], pr.line.edges[j - 1]);
+      s.routeIds.push(pr.id);
+      pr.picks.splice(n, 0, j);
+    }
+  }
+
+  for (const { id, li, line, track, cum, picks } of placed) {
+    const stopIds = picks.map((j) => stopAtNode.get(line.nodes[j])!.id);
+    const minutes = picks.slice(1).map((j, n) => minutesAt(cum[j] - cum[picks[n]], BUS_KMH));
+    routes.push({ id, mode: 'bus', name: `Bus ${nums[li]}`, colour: BUS_COLOUR, stopIds, loop: false, headway: headway[li], track, minutes });
+  }
   for (const s of stops) s.routeIds.sort();
   return { routes, stops };
 }
