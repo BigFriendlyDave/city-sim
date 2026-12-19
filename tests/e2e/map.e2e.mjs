@@ -23,6 +23,8 @@ const freePort = () => new Promise((res, rej) => {
 });
 
 function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
+/** Wait two animation frames: the map redraws (and logs its stop names) on the frame after the camera moves. */
+const frames = (page) => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 
 execSync('npx vite build', { cwd: root, stdio: 'inherit' });
 const port = await freePort();
@@ -90,7 +92,9 @@ try {
   // the screenshot goes to the system's temp folder; UPDATE_SCREENSHOTS=1 writes the committed one in docs/screenshots
   const shotDir = process.env.UPDATE_SCREENSHOTS === '1' ? path.join(root, 'docs/screenshots') : mkdtempSync(path.join(tmpdir(), 'city-e2e-'));
   mkdirSync(shotDir, { recursive: true });
-  await page.waitForTimeout(1500); // let tiles at street zoom render
+  await frames(page);
+  await page.waitForFunction(() => !window.__tiles.hasPending(), null, { timeout: 10000 }); // tiles at street zoom rendered
+  await frames(page);
   await page.screenshot({ path: path.join(shotDir, 'seed7.png') });
   console.log('screenshot', path.join(shotDir, 'seed7.png'));
 
@@ -103,7 +107,7 @@ try {
     for (const v of river.centreline) if (Math.abs(v.x - city.size / 2) < Math.abs(best.x - city.size / 2)) best = v;
     return cam.toScreen(best.x, best.y);
   });
-  await page.waitForTimeout(300);
+  await frames(page);
   await page.mouse.click(pt.x, pt.y);
   await page.waitForFunction(() => document.getElementById('panel').hidden, null, { timeout: 5000 });
   console.log('panel cleared on water click');
@@ -131,10 +135,11 @@ try {
   assert(errors.length === 0, 'page errors after the journey: ' + errors.join('; '));
 
   // a tram stop: found by name, its panel, then a journey from it to the sample address
-  const tramName = await page.evaluate(() => {
+  const [tramName, tramEnd] = await page.evaluate(() => {
     const t = window.__city.transit;
     const r = t.routes.find((x) => x.mode === 'tram');
-    return t.stops.find((x) => x.id === r.stopIds[0]).name;
+    const nm = (id) => t.stops.find((x) => x.id === id).name;
+    return [nm(r.stopIds[0]), nm(r.stopIds[r.stopIds.length - 1])];
   });
   await page.click('#journeybtn'); // close the Journey box
   await page.fill('#search', tramName);
@@ -149,12 +154,14 @@ try {
   await page.waitForSelector('#journey .results:not([hidden]) .row', { timeout: 5000 });
   await page.locator('#journey .results .row', { hasText: `${tramName} tram stop` }).first().dispatchEvent('mousedown');
   assert((await page.inputValue('#from')) === `${tramName} tram stop`, 'From shows the chosen tram stop');
-  await page.fill('#to', addr);
+  // to the far end of the same tram route, so the journey rides a tram
+  await page.fill('#to', tramEnd);
   await page.waitForSelector('#journey .results:not([hidden]) .row', { timeout: 5000 });
-  await page.press('#to', 'Enter');
+  await page.locator('#journey .results .row', { hasText: `${tramEnd} tram stop` }).first().dispatchEvent('mousedown');
   await page.waitForFunction((n) => { const p = document.getElementById('panel').textContent; return p.includes('Total') && !p.includes('every 8 min'); }, tramName, { timeout: 30000 });
   const tramLegs = await page.$$eval('#panel ol.legs li', (li) => li.map((x) => x.textContent));
   assert(tramLegs.length >= 1 && tramLegs[tramLegs.length - 1].startsWith('Total '), 'tram journey legs end with the total');
+  assert(tramLegs.some((l) => l.startsWith('Tram ')), 'the tram journey rides a tram: ' + tramLegs.join(' | '));
   console.log('tram journey:', tramLegs.join(' | '));
   assert(errors.length === 0, 'page errors after the tram journey: ' + errors.join('; '));
 
@@ -182,7 +189,7 @@ try {
   await row.click();
   assert((await page.evaluate(() => window.__debug.pickedRoute())) === rowId, 'picked again');
   await page.evaluate(() => window.__cam.fit()); // then click the empty water from before
-  await page.waitForTimeout(300);
+  await frames(page);
   await page.mouse.click(pt.x, pt.y);
   await page.waitForFunction(() => document.getElementById('panel').hidden, null, { timeout: 5000 });
   assert((await page.evaluate(() => window.__debug.pickedRoute())) === null, 'closing the panel drops the picked route');
@@ -201,7 +208,7 @@ try {
 
   // stop names: none at whole-city zoom, tram/subway names at zoom 5, bus names at zoom 6
   await page.evaluate(() => window.__cam.fit());
-  await page.waitForTimeout(400);
+  await frames(page);
   assert((await page.evaluate(() => window.__debug.stopLabels())).length === 0, 'no stop names at whole-city zoom');
   const railNames = await page.evaluate(() => {
     const t = window.__city.transit;
@@ -220,7 +227,7 @@ try {
     return t.stops.find((x) => x.id === r.stopIds[Math.min(2, r.stopIds.length - 1)]).at;
   });
   await page.evaluate(([p, size]) => window.__cam.flyTo(p, size / (256 * 2 ** 5)), [tramAt, await page.evaluate(() => window.__cam.size)]);
-  await page.waitForTimeout(800);
+  await frames(page);
   assert((await page.evaluate(() => window.__cam.zoomLevel())) === 5, 'zoom 5 for the tram stop');
   const z5 = await page.evaluate(() => window.__debug.stopLabels());
   console.log('zoom 5 stop names:', z5.join(', '));
@@ -237,7 +244,7 @@ try {
   let z6 = [];
   for (const at of busAts) {
     await page.evaluate(([p, size]) => window.__cam.flyTo(p, size / (256 * 2 ** 6)), [at, camSize]);
-    await page.waitForTimeout(600);
+    await frames(page);
     assert((await page.evaluate(() => window.__cam.zoomLevel())) === 6, 'zoom 6 for the bus stop');
     z6 = await page.evaluate(() => window.__debug.stopLabels());
     if (z6.some((n) => busOnly.includes(n))) break;

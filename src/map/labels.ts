@@ -1,11 +1,10 @@
 import type { Camera } from './camera';
-import { bbox, dist, pointAtChainage, polylineLength } from '../core/geom';
+import { bbox, dist, pointAtChainage } from '../core/geom';
 import type { Vec2 } from '../core/geom';
 import { SpatialGrid } from '../core/spatial';
-import { BUS_STOP_R, BUS_STOP_RING, COLORS, STATION_MIN_Z, STATION_NAME_MIN_Z, STATION_R_PX, UNDERGROUND_MIN_Z } from './style';
-import { stopMode } from './search';
+import { COLORS, STATION_MIN_Z, STATION_NAME_MIN_Z, STATION_R_PX, UNDERGROUND_MIN_Z } from './style';
 import { stationEntrance } from './picking';
-import type { City, District, Plot, RailNode, Street, TransitNetwork, TransitStop, WaterBody } from '../model/types';
+import type { City, District, Plot, RailNode, Street, WaterBody } from '../model/types';
 
 /** Label visibility by zoom level (Camera.zoomLevel). */
 export const DISTRICT_MAX_Z = 4;
@@ -304,96 +303,13 @@ function drawStationMarker(ctx: CanvasRenderingContext2D, cam: Camera, n: RailNo
   }
 }
 
-export interface Box { x0: number; y0: number; x1: number; y1: number }
-const overlaps = (a: Box, b: Box): boolean => a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
-
-/** Screen boxes already taken by labels. */
-export class Placed {
-  private readonly boxes: Box[] = [];
-  free(b: Box): boolean {
-    for (const o of this.boxes) if (overlaps(b, o)) return false;
-    return true;
-  }
-  add(b: Box): void { this.boxes.push(b); }
-}
-
-/** Zoom levels from which subway/tram stops and bus stops are named; stops repeating a name within STOP_REPEAT_M are not. */
-export const STOP_NAME_MIN_Z = STATION_NAME_MIN_Z;
-export const BUS_NAME_MIN_Z = 6;
-export const STOP_REPEAT_M = 150;
-
-/** Whether a label box touches the screen; boxes wholly off screen are never shown, so they must not hide names. */
-const onScreen = (b: Box, cam: Camera): boolean => b.x1 > 0 && b.x0 < cam.w && b.y1 > 0 && b.y0 < cam.h;
-
-/** Names shown so far this frame, with their world positions. */
-export class NameLog {
-  private readonly byName = new Map<string, Vec2[]>();
-  add(name: string, at: Vec2): void {
-    const l = this.byName.get(name);
-    if (l) l.push(at); else this.byName.set(name, [at]);
-  }
-  /** A station name also counts as shown under its base name, without a trailing " Station" or " Central". */
-  addStation(name: string, at: Vec2): void {
-    this.add(name, at);
-    const base = name.replace(/\s(Station|Central)$/, '');
-    if (base !== name) this.add(base, at);
-  }
-  /** Whether `name` was added within m metres of `at`. */
-  near(name: string, at: Vec2, m: number): boolean {
-    const l = this.byName.get(name);
-    if (!l) return false;
-    for (const p of l) if (dist(p, at) <= m) return true;
-    return false;
-  }
-}
-
-export interface StopLabel { stopId: string; text: string; x: number; y: number; box: Box; colour: string; bus: boolean }
-
-interface StopEntry { stop: TransitStop; bus: boolean }
-const stopGrids = new WeakMap<TransitNetwork, SpatialGrid<StopEntry>>();
-
-/** Non-rail stops in a grid, each with its kind (the mode of its first route). */
-function stopGridFor(t: TransitNetwork, size: number): SpatialGrid<StopEntry> {
-  let g = stopGrids.get(t);
-  if (g) return g;
-  g = new SpatialGrid<StopEntry>(size, 250);
-  for (const stop of t.stops) {
-    if (stop.railNode !== undefined) continue;
-    g.insert({ stop, bus: stopMode(t, stop) === 'bus' }, { minX: stop.at.x, minY: stop.at.y, maxX: stop.at.x, maxY: stop.at.y });
-  }
-  stopGrids.set(t, g);
-  return g;
-}
-
-/**
- * Stop names that fit, in placement order. which 'rapid' = underground and tram stops (z >= STOP_NAME_MIN_Z),
- * 'bus' = bus stops (z >= BUS_NAME_MIN_Z). Stops in view (plus 40 px) are tried busiest first, then by id; each
- * placed box is added to `placed`, each name to `log`. x, y: the text's left-middle anchor in screen px.
- * measure(text, bus) gives the width in px at that kind's font.
- */
-export function placeStopLabels(city: City, cam: Camera, z: number, which: 'rapid' | 'bus',
-  measure: (text: string, bus: boolean) => number, placed: Placed, log: NameLog): StopLabel[] {
-  const bus = which === 'bus';
-  const t = city.transit;
-  if (!t || z < (bus ? BUS_NAME_MIN_Z : STOP_NAME_MIN_Z)) return [];
-  const tl = cam.toWorld(-40, -40), br = cam.toWorld(cam.w + 40, cam.h + 40);
-  const cands = stopGridFor(t, city.size).query({ minX: tl.x, minY: tl.y, maxX: br.x, maxY: br.y })
-    .filter((e) => e.bus === bus && e.stop.at.x >= tl.x && e.stop.at.x <= br.x && e.stop.at.y >= tl.y && e.stop.at.y <= br.y);
-  cands.sort((a, b) => b.stop.routeIds.length - a.stop.routeIds.length || (a.stop.id < b.stop.id ? -1 : a.stop.id > b.stop.id ? 1 : 0));
-  const colour = bus ? t.routes.find((r) => r.mode === 'bus')?.colour ?? COLORS.stationText : COLORS.stationText;
-  const dx = bus ? BUS_STOP_R + BUS_STOP_RING + 3 : STATION_R_PX + 4;
-  const out: StopLabel[] = [];
-  for (const { stop } of cands) {
-    const s = cam.toScreen(stop.at.x, stop.at.y);
-    const x = s.x + dx, y = s.y;
-    const box = { x0: x - 2, y0: y - 8, x1: x + measure(stop.name, bus) + 2, y1: y + 8 };
-    if (!onScreen(box, cam) || !placed.free(box) || log.near(stop.name, stop.at, STOP_REPEAT_M)) continue;
-    placed.add(box);
-    log.add(stop.name, stop.at);
-    out.push({ stopId: stop.id, text: stop.name, x, y, box, colour, bus });
-  }
-  return out;
-}
+import { onScreen, Placed } from './placed';
+import type { Box } from './placed';
+import { NameLog, placeStopLabels } from './stoplabels';
+export type { Box } from './placed';
+export { Placed } from './placed';
+export { BUS_NAME_MIN_Z, NameLog, placeStopLabels, STOP_NAME_MIN_Z, STOP_REPEAT_M } from './stoplabels';
+export type { StopLabel } from './stoplabels';
 
 const stopFont = (bus: boolean): string => (bus ? `10px ${FONT}` : `600 11px ${FONT}`);
 
@@ -452,8 +368,8 @@ export function drawLabels(ctx: CanvasRenderingContext2D, city: City, cam: Camer
   const stopNames: string[] = [];
   const drawStops = (which: 'rapid' | 'bus'): void => {
     ctx.textAlign = 'left';
-    for (const l of placeStopLabels(city, cam, z, which, (t, bus) => { ctx.font = stopFont(bus); return textWidth(ctx, t); }, placed, log)) {
-      ctx.font = stopFont(l.bus);
+    ctx.font = stopFont(which === 'bus');
+    for (const l of placeStopLabels(city, cam, z, which, (t) => textWidth(ctx, t), placed, log)) {
       ctx.save();
       ctx.translate(l.x, l.y);
       halo(ctx, l.text, l.colour);

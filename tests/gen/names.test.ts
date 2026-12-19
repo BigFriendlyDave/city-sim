@@ -175,7 +175,7 @@ describe('names, size 6000', () => {
     const a = build(1, 6000), b = build(1, 6000);
     expect(b.streets.map((s) => s.id)).toEqual(a.streets.map((s) => s.id));
     expect(b.districts.map((d) => d.name)).toEqual(a.districts.map((d) => d.name));
-  });
+  }, 60_000); // two size-6000 builds: about 3 s alone, longer under a full parallel run
 });
 
 describe('names, full size seed 1', () => {

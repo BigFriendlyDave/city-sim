@@ -1,3 +1,5 @@
+import { stationBase } from '../../src/gen/transit/stops';
+import { buildJourneyGraph, snapPoint } from '../../src/transit/planner';
 import { describe, it, expect, beforeAll } from 'vitest';
 import { generateCity, runPipeline } from '../../src/gen/city';
 import type { Pipeline } from '../../src/gen/city';
@@ -301,7 +303,7 @@ describe('bus routes and stops', () => {
       const near = [...walkFrom(g, b.entrance, INTERCHANGE_M).keys()].flatMap((v) => atNode.get(v) ?? []);
       if (!near.length) continue;
       expect(c.transit!.interchanges.some((i) => i.a === b.id && near.some((o) => o.id === i.b)), b.id).toBe(true);
-      if (near.some((o) => o.name === b.name)) named++;
+      if (near.some((o) => stationBase(o.name) === b.name)) named++;
     }
     expect(named).toBeGreaterThan(0);
   });
@@ -318,20 +320,20 @@ describe('bus routes and stops', () => {
       const dist = new Float64Array(n).fill(Infinity), h = new MinHeap();
       for (const s of busStops(c)) if (dist[s.entrance] > 0) { dist[s.entrance] = 0; h.push(0, s.entrance); }
       while (h.size) { const k = h.peekKey(); const u = h.pop(); if (k > dist[u]) continue; for (const [v, w] of adj[u]) if (k + w < dist[v] && k + w <= COVER_M) { dist[v] = k + w; h.push(k + w, v); } }
-      const C = 100, W = Math.ceil(c.size / C) + 1, cells = new Map<number, number[]>();
-      for (let v = 0; v < n; v++) if (adj[v].length) { const k = Math.floor(g.nodes[v].y / C) * W + Math.floor(g.nodes[v].x / C); (cells.get(k) ?? cells.set(k, []).get(k)!).push(v); }
+      // each home walks to the road node the journey planner snaps it to, then along the roads to a stop
+      const jg = buildJourneyGraph(c);
       let tot = 0, cov = 0;
       for (const pl of c.plots) {
         if (!pl.dwellings) continue;
         let x = 0, y = 0; for (const q of pl.footprint) { x += q.x; y += q.y; } x /= pl.footprint.length; y /= pl.footprint.length;
-        let best = Infinity; const cx = Math.floor(x / C), cy = Math.floor(y / C);
-        for (let r = 1; r <= 4 && best === Infinity; r++) for (let yy = cy - r; yy <= cy + r; yy++) for (let xx = cx - r; xx <= cx + r; xx++) for (const v of cells.get(yy * W + xx) ?? []) best = Math.min(best, Math.hypot(g.nodes[v].x - x, g.nodes[v].y - y) + dist[v]);
+        const snap = snapPoint(jg, { x, y });
+        const best = snap ? snap.metres + dist[snap.node] : Infinity;
         tot += pl.dwellings; if (best <= COVER_M) cov += pl.dwellings;
       }
       console.log(`coverage ${what}: ${(100 * cov / tot).toFixed(1)}% of dwellings within ${COVER_M} m of a bus stop`);
       expect(cov / tot, what).toBeGreaterThanOrEqual(0.7);
     }
-  });
+  }, 120_000);
 
   it('earlier transit unchanged', () => {
     const [, c] = cities[2];

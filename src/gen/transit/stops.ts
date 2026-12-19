@@ -78,12 +78,17 @@ export function stationsByEntrance(stations: TransitStop[]): Map<number, Transit
   return m;
 }
 
-/** The nearest station within maxWalk of the node (ties by id) whose name is not taken yet; null if none. */
+/** A station's name as a tram or bus stop beside it takes it: without a trailing " Station" ("North Finfield Station" -> "North Finfield"). */
+export function stationBase(name: string): string {
+  return name.replace(/ Station$/, '');
+}
+
+/** The base name (stationBase) of the nearest station within maxWalk of the node (ties by id) whose base name is not taken yet; null if none. */
 export function freeStationName(wg: WalkGraph, stationAt: Map<number, TransitStop[]>, node: number, maxWalk: number, taken: Set<string>): string | null {
-  const near: [number, TransitStop][] = [];
-  for (const [v, m] of walkFrom(wg, node, maxWalk)) for (const s of stationAt.get(v) ?? []) near.push([m, s]);
-  near.sort((a, b) => a[0] - b[0] || (a[1].id < b[1].id ? -1 : a[1].id > b[1].id ? 1 : 0));
-  return near.find(([, s]) => !taken.has(s.name))?.[1].name ?? null;
+  const near: [number, string, string][] = [];
+  for (const [v, m] of walkFrom(wg, node, maxWalk)) for (const s of stationAt.get(v) ?? []) near.push([m, s.id, stationBase(s.name)]);
+  near.sort((a, b) => a[0] - b[0] || (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
+  return near.find(([, , n]) => !taken.has(n))?.[2] ?? null;
 }
 
 /** The name of the lowest-id street (not a motorway) at the node other than `own`, if any. */
