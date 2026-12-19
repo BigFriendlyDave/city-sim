@@ -210,6 +210,36 @@ describe('stop labels', () => {
     });
   });
 
+  it('a station name also counts as shown under its base name', () => {
+    const log = new NameLog();
+    const stn = { x: 1000, y: 1000 };
+    log.addStation('Finfield Station', stn);
+    log.addStation('Marlow Central', stn);
+    expect(log.near('Finfield Station', stn, 150)).toBe(true);
+    expect(log.near('Finfield', { x: 1073, y: 1000 }, 150)).toBe(true);
+    expect(log.near('Marlow', { x: 1073, y: 1000 }, 150)).toBe(true);
+    expect(log.near('Finfield', { x: 1300, y: 1000 }, 150)).toBe(false);
+    const stops: TransitStop[] = [{ id: 'u1', name: 'Finfield', at: { x: 3073, y: 3000 }, routeIds: ['r1'] } as unknown as TransitStop];
+    const fake = { size: 6000, transit: { stops, routes: [{ id: 'r1', mode: 'tram', colour: '#000', stopIds: ['u1'] }] } } as unknown as City;
+    const cam = mkCam(fake); cam.flyTo({ x: 3000, y: 3000 }, 6000 / (256 * 2 ** 6));
+    const l2 = new NameLog(); l2.addStation('Finfield Station', { x: 3000, y: 3000 });
+    expect(placeStopLabels(fake, cam, 6, 'rapid', meas, new Placed(), l2)).toEqual([]);
+    expect(placeStopLabels(fake, cam, 6, 'rapid', meas, new Placed(), new NameLog()).length).toBe(1);
+  });
+
+  it('a label wholly off screen never hides a same-named stop on screen', () => {
+    const mk = (id: string): TransitStop => ({ id, name: 'Goldfinch Road', at: { x: 0, y: 0 }, routeIds: ['r1'] }) as unknown as TransitStop;
+    const stops = [mk('a'), mk('b')];
+    const fake = { size: 6000, transit: { stops, routes: [{ id: 'r1', mode: 'tram', colour: '#000', stopIds: ['a', 'b'] }] } } as unknown as City;
+    const cam = mkCam(fake); cam.flyTo({ x: 3000, y: 3000 }, 6000 / (256 * 2 ** 6));
+    const off = cam.toWorld(cam.w + 20, 400), on = cam.toWorld(cam.w - 60, 400);
+    stops[0].at = { x: off.x, y: off.y }; // 'a' sorts first, so it would hide 'b'
+    stops[1].at = { x: on.x, y: on.y };
+    expect(Math.hypot(off.x - on.x, off.y - on.y)).toBeLessThan(150);
+    const out = placeStopLabels(fake, cam, 6, 'rapid', meas, new Placed(), new NameLog());
+    expect(out.map((l) => l.stopId)).toEqual(['b']);
+  });
+
   it('labels never overlap and are in view', () => {
     const cam = at(city, busiest('bus').at, 6);
     const placed = new Placed();

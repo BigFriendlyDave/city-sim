@@ -322,12 +322,21 @@ export const STOP_NAME_MIN_Z = STATION_NAME_MIN_Z;
 export const BUS_NAME_MIN_Z = 6;
 export const STOP_REPEAT_M = 150;
 
+/** Whether a label box touches the screen; boxes wholly off screen are never shown, so they must not hide names. */
+const onScreen = (b: Box, cam: Camera): boolean => b.x1 > 0 && b.x0 < cam.w && b.y1 > 0 && b.y0 < cam.h;
+
 /** Names shown so far this frame, with their world positions. */
 export class NameLog {
   private readonly byName = new Map<string, Vec2[]>();
   add(name: string, at: Vec2): void {
     const l = this.byName.get(name);
     if (l) l.push(at); else this.byName.set(name, [at]);
+  }
+  /** A station name also counts as shown under its base name, without a trailing " Station" or " Central". */
+  addStation(name: string, at: Vec2): void {
+    this.add(name, at);
+    const base = name.replace(/\s(Station|Central)$/, '');
+    if (base !== name) this.add(base, at);
   }
   /** Whether `name` was added within m metres of `at`. */
   near(name: string, at: Vec2, m: number): boolean {
@@ -378,7 +387,7 @@ export function placeStopLabels(city: City, cam: Camera, z: number, which: 'rapi
     const s = cam.toScreen(stop.at.x, stop.at.y);
     const x = s.x + dx, y = s.y;
     const box = { x0: x - 2, y0: y - 8, x1: x + measure(stop.name, bus) + 2, y1: y + 8 };
-    if (!placed.free(box) || log.near(stop.name, stop.at, STOP_REPEAT_M)) continue;
+    if (!onScreen(box, cam) || !placed.free(box) || log.near(stop.name, stop.at, STOP_REPEAT_M)) continue;
     placed.add(box);
     log.add(stop.name, stop.at);
     out.push({ stopId: stop.id, text: stop.name, x, y, box, colour, bus });
@@ -499,9 +508,9 @@ export function drawLabels(ctx: CanvasRenderingContext2D, city: City, cam: Camer
       const s = cam.toScreen(n.x, n.y);
       const w = textWidth(ctx, n.station!.name);
       const box = { x0: s.x + STATION_R_PX + 2, y0: s.y - 8, x1: s.x + STATION_R_PX + 6 + w, y1: s.y + 8 };
-      if (!placed.free(box)) continue;
+      if (!onScreen(box, cam) || !placed.free(box)) continue;
       placed.add(box);
-      log.add(n.station!.name, n);
+      log.addStation(n.station!.name, n);
       ctx.save();
       ctx.translate(s.x + STATION_R_PX + 4, s.y);
       halo(ctx, n.station!.name, COLORS.stationText);

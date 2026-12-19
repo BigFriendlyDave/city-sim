@@ -213,6 +213,7 @@ try {
     const mode = (s) => t.routes.find((r) => r.id === s.routeIds[0])?.mode;
     return t.stops.filter((s) => s.railNode === undefined && mode(s) === 'bus').map((s) => s.name);
   });
+  const busOnly = busNames.filter((n) => !railNames.includes(n));
   const tramAt = await page.evaluate(() => {
     const t = window.__city.transit;
     const r = t.routes.find((x) => x.mode === 'tram');
@@ -239,10 +240,10 @@ try {
     await page.waitForTimeout(600);
     assert((await page.evaluate(() => window.__cam.zoomLevel())) === 6, 'zoom 6 for the bus stop');
     z6 = await page.evaluate(() => window.__debug.stopLabels());
-    if (z6.some((n) => busNames.includes(n))) break;
+    if (z6.some((n) => busOnly.includes(n))) break;
   }
   console.log('zoom 6 stop names:', z6.join(', '));
-  assert(z6.some((n) => busNames.includes(n)), 'a bus stop name at zoom 6');
+  assert(z6.some((n) => busOnly.includes(n)), 'a bus-only stop name at zoom 6');
   assert(errors.length === 0, 'page errors after the stop names: ' + errors.join('; '));
 
   // new city
