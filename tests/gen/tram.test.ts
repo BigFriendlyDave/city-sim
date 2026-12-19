@@ -160,7 +160,9 @@ describe('tram routes and stops', () => {
       return fnv1a32(JSON.stringify({ routes, stops }));
     };
     const got = { '1@4000': snap(cities.find(([w]) => w === '1@4000')![1]), '8@15000': snap(cities.find(([w]) => w === '8@15000')![1]) };
-    expect(got).toEqual({ '1@4000': 1400898477, '8@15000': 797354589 }); // re-recorded when stops beside a station dropped " Station" (names only)
+    // re-recorded when stops beside a station dropped " Station" (names only), and again when universities became
+    // street-naming landmarks (stop names only: the routes and stop positions hash the same with names blanked)
+    expect(got).toEqual({ '1@4000': 613900508, '8@15000': 1703144877 });
   });
 
   it('tram routes are numbered and timed', () => {

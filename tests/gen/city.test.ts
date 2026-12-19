@@ -58,7 +58,8 @@ describe('generateCity', () => {
   });
 
   it('stages up to units are unchanged', () => {
-    for (const [seed, size, h] of [[1, 4000, 307040553], [1, 6000, 1338154869], [4, 6000, 3141132772]]) {
+    // re-recorded when universities became street-naming landmarks (street names and ids change, so plots follow)
+    for (const [seed, size, h] of [[1, 4000, 2729509281], [1, 6000, 1035049236], [4, 6000, 4207842568]]) {
       expect(hashCity({ ...generateCity(seed, { size }), version: 3, transit: null }), `${seed}@${size}`).toBe(h);
     }
   }, 600_000);
