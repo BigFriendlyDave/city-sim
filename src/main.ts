@@ -315,7 +315,7 @@ function start(input: string, refit: boolean) {
   fillEl.style.width = '0';
   window.__cityReady = false;
   drawnOnce = false;
-  cache = null; city = null; pick = null; pickStation = null; pickStop = null; index = null; journey = null; planSeq++; selected = null; selectedStation = null; pickedRoute = null;
+  cache = null; city = null; pick = null; pickStation = null; pickStop = null; index = null; journey = null; planSeq++; selected = null; selectedStation = null; pickedRoute = null; stopNames = [];
   dirty = true;
   client.generate(seedFromInput(text), size, (stage, frac) => {
     stageEl.textContent = `Generating city: ${stage}`;

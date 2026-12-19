@@ -140,6 +140,19 @@ export function journeyRows(j: Journey | null, city: City): string[] {
 const WALK_COLOUR = '#4a4a4a';
 
 /** A picked route over the tiles, in screen space: its track in its colour, 5 px, with its stops as rings. */
+/** Each drawn route's stop points, found once (routes are immutable once generated). */
+const routeStops = new WeakMap<TransitRoute, Vec2[]>();
+
+function stopPoints(r: TransitRoute, city: City): Vec2[] {
+  let pts = routeStops.get(r);
+  if (!pts) {
+    const at = new Map((city.transit?.stops ?? []).map((s) => [s.id, s.at]));
+    pts = r.stopIds.map((id) => at.get(id)).filter((p): p is Vec2 => !!p);
+    routeStops.set(r, pts);
+  }
+  return pts;
+}
+
 export function drawRoute(ctx: CanvasRenderingContext2D, cam: Camera, r: TransitRoute, city: City): void {
   if (r.track.length < 2) return;
   ctx.save();
@@ -151,12 +164,9 @@ export function drawRoute(ctx: CanvasRenderingContext2D, cam: Camera, r: Transit
   ctx.beginPath();
   r.track.forEach((p, i) => { const q = cam.toScreen(p.x, p.y); if (i) ctx.lineTo(q.x, q.y); else ctx.moveTo(q.x, q.y); });
   ctx.stroke();
-  const at = new Map((city.transit?.stops ?? []).map((s) => [s.id, s.at]));
   ctx.fillStyle = '#ffffff';
   ctx.lineWidth = 2;
-  for (const id of r.stopIds) {
-    const p = at.get(id);
-    if (!p) continue;
+  for (const p of stopPoints(r, city)) {
     const q = cam.toScreen(p.x, p.y);
     ctx.beginPath();
     ctx.arc(q.x, q.y, 4, 0, Math.PI * 2);

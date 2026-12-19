@@ -33,6 +33,9 @@ function boxOf(pts: Vec2[]): BBox {
 
 interface Boxed<T> { item: T; box: BBox }
 
+/** Cell size (metres) of the bus segment and bus stop grids. */
+const BUS_CELL = 250;
+
 const UG_TRACK_W = 3;
 const UG_DASH = [6, 4];
 const UG_STOP_R = 4;
@@ -61,8 +64,8 @@ export class TileCache {
   private trams: { colour: string; track: Boxed<Vec2[]>; off: Vec2[] }[] = [];
   private tramStops: Vec2[] = [];
   /** Bus roads, each segment once, and bus stops; drawn in busColour from BUS_MIN_Z. */
-  private busSegs: [Vec2, Vec2][] = [];
-  private busStops: Vec2[] = [];
+  private busSegs: SpatialGrid<[Vec2, Vec2]> | null = null;
+  private busStops: SpatialGrid<Vec2> | null = null;
   private busColour = '';
 
   constructor(private readonly city: City, readonly tileSize = 256, private readonly maxTiles = 512) {
@@ -81,9 +84,15 @@ export class TileCache {
     this.trams = tramOffsets(trams.map((r) => r.track)).map((off, i) => ({ colour: trams[i].colour, track: { item: trams[i].track, box: boxOf(trams[i].track) }, off }));
     this.tramStops = t.stops.filter((s) => s.railNode === undefined && stopMode(t, s) === 'tram').map((s) => s.at);
     const buses = t.routes.filter((r) => r.mode === 'bus' && r.track.length >= 2);
-    this.busSegs = busSegments(buses);
+    const segs = busSegments(buses);
+    this.busSegs = null;
+    if (segs.length) {
+      this.busSegs = new SpatialGrid<[Vec2, Vec2]>(this.city.size, BUS_CELL);
+      for (const sg of segs) this.busSegs.insert(sg, boxOf(sg));
+    }
     this.busColour = buses[0]?.colour ?? '';
-    this.busStops = t.stops.filter((s) => s.railNode === undefined && stopMode(t, s) === 'bus').map((s) => s.at);
+    this.busStops = new SpatialGrid<Vec2>(this.city.size, BUS_CELL);
+    for (const s of t.stops) if (s.railNode === undefined && stopMode(t, s) === 'bus') this.busStops.insert(s.at, { minX: s.at.x, minY: s.at.y, maxX: s.at.x, maxY: s.at.y });
     this.tiles.clear();
   }
 
@@ -438,15 +447,16 @@ export class TileCache {
     }
 
     // bus roads: above the plots, below the trams; one plain line however many routes share a road, then the stops
-    if (z >= BUS_MIN_Z && this.busSegs.length) {
+    if (z >= BUS_MIN_Z && this.busSegs) {
       const m = (BUS_LINE_W / 2) * mpp;
+      const segBox = { minX: x0 - m, minY: y0 - m, maxX: x0 + span + m, maxY: y0 + span + m };
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
       ctx.setLineDash([]);
       ctx.strokeStyle = this.busColour;
       ctx.lineWidth = BUS_LINE_W;
       ctx.beginPath();
-      for (const [a, b] of this.busSegs) {
+      for (const [a, b] of this.busSegs.query(segBox)) {
         if (Math.max(a.x, b.x) < x0 - m || Math.max(a.y, b.y) < y0 - m || Math.min(a.x, b.x) > x0 + span + m || Math.min(a.y, b.y) > y0 + span + m) continue;
         ctx.moveTo((a.x - x0) * k, (a.y - y0) * k);
         ctx.lineTo((b.x - x0) * k, (b.y - y0) * k);
@@ -455,7 +465,7 @@ export class TileCache {
       const r = (BUS_STOP_R + BUS_STOP_RING) * mpp;
       ctx.fillStyle = '#ffffff';
       ctx.lineWidth = BUS_STOP_RING;
-      for (const p of this.busStops) {
+      for (const p of this.busStops!.query({ minX: x0 - r, minY: y0 - r, maxX: x0 + span + r, maxY: y0 + span + r })) {
         if (p.x < x0 - r || p.y < y0 - r || p.x > x0 + span + r || p.y > y0 + span + r) continue;
         ctx.beginPath();
         ctx.arc((p.x - x0) * k, (p.y - y0) * k, BUS_STOP_R, 0, Math.PI * 2);
