@@ -3,7 +3,7 @@ import type { Vec2 } from '../../core/geom';
 import { datan2, dcos, dsin } from '../../core/dmath';
 import { deriveSeed, makeRng } from '../../core/rng';
 import { SpatialGrid } from '../../core/spatial';
-import type { TransitRoute, TransitStop } from '../../model/types';
+import type { TransitRoute, TransitStop, University } from '../../model/types';
 import type { Pipeline } from '../city';
 import { segDist2 } from '../plotgeom';
 import { stationDistrict } from '../names';
@@ -92,8 +92,11 @@ export function catmullRom(a: Vec2, b: Vec2, c: Vec2, d: Vec2, step: number): Ve
 
 export interface UndergroundPlan { routes: TransitRoute[]; stops: TransitStop[] }
 
-/** A place a station may serve, best first by prio: 0 terminus or low-level station, 1 rail, 2 hub, 3 high street, 4 parade. */
-interface Anchor { key: string; at: Vec2; prio: number; rail?: TransitStop; name?: string }
+/**
+ * A place a station may serve, best first by prio: 0 terminus or low-level station, 1 rail, 2 hub or campus core,
+ * 3 high street, 4 parade.
+ */
+export interface Anchor { key: string; at: Vec2; prio: number; rail?: TransitStop; name?: string }
 /** A sited station: where it stands, its entrance road node, and what it serves. */
 interface Site { at: Vec2; entrance: number; anchor?: Anchor }
 
@@ -135,6 +138,31 @@ interface Siting {
   isTerminus(s: Site): boolean;
   /** Metres run alongside a low-level tunnel at the end of pts (from `carry` at its start); -1 past LL_RUN. */
   llRun(pts: Vec2[], carry: number): number;
+}
+
+/** Each university core as an anchor ranking with the shopping hub (prio 2): never above a rail station. */
+export function campusAnchors(universities: University[]): { key: string; at: Vec2; prio: number; name: string }[] {
+  return universities.flatMap((u) => u.cores.map((c, i) => ({ key: `${u.id}:${i}`, at: c.at, prio: 2, name: c.name })));
+}
+
+/** The places stations may serve: rail stops, then shopping areas, then campus cores (makeSiting sorts by prio). */
+export function undergroundAnchors(p: Pipeline, railStops: TransitStop[]): Anchor[] {
+  const anchors: Anchor[] = [];
+  for (const s of railStops) {
+    const st = p.rail.nodes[s.railNode!].station!;
+    anchors.push({ key: s.id, at: s.at, prio: st.terminus || st.underground ? 0 : 1, rail: s });
+  }
+  const prioOf = { hub: 2, high_street: 3, parade: 4 } as const;
+  for (const sh of p.shopping) {
+    let best: Vec2[] | null = null, bl = -1;
+    for (const id of sh.streetIds) {
+      const st = p.streets.find((x) => x.id === id);
+      if (st && st.line.length > 1) { const l = polylineLength(st.line); if (l > bl) { bl = l; best = st.line; } }
+    }
+    if (best) anchors.push({ key: sh.id, at: pointAtChainage(best, bl / 2).pt, prio: prioOf[sh.kind], name: sh.name });
+  }
+  anchors.push(...campusAnchors(p.universities));
+  return anchors;
 }
 
 function makeSiting(p: Pipeline, railStops: TransitStop[]): Siting {
@@ -191,20 +219,7 @@ function makeSiting(p: Pipeline, railStops: TransitStop[]): Siting {
     }
     return null;
   };
-  const anchors: Anchor[] = [];
-  for (const s of railStops) {
-    const st = p.rail.nodes[s.railNode!].station!;
-    anchors.push({ key: s.id, at: s.at, prio: st.terminus || st.underground ? 0 : 1, rail: s });
-  }
-  const prioOf = { hub: 2, high_street: 3, parade: 4 } as const;
-  for (const sh of p.shopping) {
-    let best: Vec2[] | null = null, bl = -1;
-    for (const id of sh.streetIds) {
-      const st = p.streets.find((x) => x.id === id);
-      if (st && st.line.length > 1) { const l = polylineLength(st.line); if (l > bl) { bl = l; best = st.line; } }
-    }
-    if (best) anchors.push({ key: sh.id, at: pointAtChainage(best, bl / 2).pt, prio: prioOf[sh.kind], name: sh.name });
-  }
+  const anchors = undergroundAnchors(p, railStops);
   const isTerminus = (x: Site): boolean => !!x.anchor?.rail && p.rail.nodes[x.anchor.rail.railNode!].station!.terminus;
   const llRun = (pts: Vec2[], carry: number): number => {
     let run = carry;

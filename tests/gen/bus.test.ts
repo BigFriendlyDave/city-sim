@@ -5,7 +5,7 @@ import { generateCity, runPipeline } from '../../src/gen/city';
 import type { Pipeline } from '../../src/gen/city';
 import { busCount, busLines, busRoads } from '../../src/gen/transit/bus';
 import type { BusLine } from '../../src/gen/transit/bus';
-import { BUS_COLOUR, BUS_HEADWAYS, COVER_M } from '../../src/gen/transit/bus';
+import { BUS_COLOUR, BUS_HEADWAYS, CAMPUS_STOP_M, COVER_M } from '../../src/gen/transit/bus';
 import { BUS_KMH, INTERCHANGE_M, buildTransit, minutesAt } from '../../src/gen/transit';
 import { railRoutes } from '../../src/gen/transit/rail';
 import { planUnderground } from '../../src/gen/transit/underground';
@@ -306,6 +306,43 @@ describe('bus routes and stops', () => {
       if (near.some((o) => stationBase(o.name) === b.name)) named++;
     }
     expect(named).toBeGreaterThan(0);
+  });
+
+  it('a route ends at each university', () => {
+    let seen = 0;
+    for (const [what, c] of cities) {
+      const g = buildWalkGraph(c.roads);
+      for (const u of c.universities) {
+        seen++;
+        const near = walkFrom(g, u.cores[0].node, CAMPUS_STOP_M);
+        const ends = buses(c).flatMap((r) => [r.stopIds[0], r.stopIds[r.stopIds.length - 1]]).map((id) => stop(c, id));
+        const hit = buses(c).filter((r) => [r.stopIds[0], r.stopIds[r.stopIds.length - 1]].some((id) => near.has(stop(c, id).entrance)));
+        console.log(`${what} ${u.id} ${u.cores[0].name}: ends of ${hit.map((r) => r.id).join(', ') || 'none'}`);
+        expect(ends.some((s) => near.has(s.entrance)), `${what} ${u.id}`).toBe(true);
+      }
+    }
+    expect(seen).toBeGreaterThan(0);
+  });
+
+  it('stops by a campus take its name', () => {
+    let checked = 0;
+    for (const [what, c] of cities) {
+      const g = buildWalkGraph(c.roads);
+      const bs = busStops(c);
+      const stationAt = new Set(c.transit!.stops.filter((s) => !s.id.startsWith('b')).map((s) => s.entrance));
+      const cores = c.universities.flatMap((u) => u.cores);
+      for (const s of bs) {
+        const walk = walkFrom(g, s.entrance, Math.max(CAMPUS_STOP_M, INTERCHANGE_M));
+        if ([...walk].some(([v, m]) => m <= INTERCHANGE_M && stationAt.has(v))) continue;
+        const near = cores.filter((k) => walk.has(k.node) && walk.get(k.node)! <= CAMPUS_STOP_M)
+          .sort((a, b) => walk.get(a.node)! - walk.get(b.node)! || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+        if (!near.length) continue;
+        checked++;
+        if (s.name !== near[0].name) expect(bs.some((o) => o.id !== s.id && o.name === near[0].name), `${what} ${s.id} ${s.name}`).toBe(true);
+      }
+      console.log(`${what}: bus stops named after a campus core: ${bs.filter((s) => cores.some((k) => k.name === s.name)).map((s) => s.name).join(', ') || 'none'}`);
+    }
+    expect(checked).toBeGreaterThan(0);
   });
 
   it('coverage at full size', () => {

@@ -7,8 +7,10 @@ import type { Pipeline } from '../city';
 import type { TransitRoute, TransitStop } from '../../model/types';
 import { buildWalkGraph } from '../../transit/walk';
 import { BUS_KMH, INTERCHANGE_M, minutesAt } from '../transit';
-import { crossStreetName, districtName, freeStationName, lineTrack, pickStops, stationsByEntrance } from './stops';
+import { CAMPUS_STOP_M, campusesByEntrance, crossStreetName, districtName, freeCampusName, freeStationName, lineTrack, pickStops, stationsByEntrance } from './stops';
 import type { StopRule } from './stops';
+
+export { CAMPUS_STOP_M };
 
 /** Bus routes at full size, and the fewest on any map. */
 export const BUS_FULL_MIN = 30, BUS_FULL_MAX = 60, BUS_FLOOR = 3;
@@ -36,6 +38,8 @@ const DUP = 0.8;
 const MIN_GAIN = 0.001;
 /** Seed cells are scored by unserved demand x (1 + distance from the centre / OUTER_W m x kk): outer suburbs get routes too. */
 const OUTER_W = 3000;
+/** Seeds tried, best first, for the route to a university's main core. */
+const CAMPUS_TRIES = 12;
 /** Radials take about this share of the routes; numbers stop at 49. */
 const RADIAL_SHARE = 2 / 3, RADIAL_MAX = 49;
 
@@ -191,7 +195,9 @@ const DEG = 180 / Math.PI;
 /**
  * The bus routes' paths, chosen greedily by demand: each new route serves the most not-yet-served dwellings and
  * business units it can. Radials run from an outer seed to the centre; cross-town routes from a seed to a district
- * centre, keeping clear of the centre. Returned radials first, then cross-town, each clockwise from north.
+ * centre, keeping clear of the centre. Then a route ends at each university's main core (unless one already does),
+ * past the most routes allowed only by dropping the routes serving least. Returned radials first, then cross-town,
+ * each clockwise from north.
  */
 export function busLines(seed: number, p: Pipeline): BusLine[] {
   void seed; // the choice is fully determined by the city; the seed is kept for the interface and any later jitter
@@ -374,6 +380,56 @@ export function busLines(seed: number, p: Pipeline): BusLine[] {
     if (radial) radials++; else crosses++;
   }
 
+  // a route to each university's main core that no route ends at yet: from the seed with the most unserved demand
+  // (else the most demand) CROSS_MIN..CROSS_MAX (m x kk) away; cross-town, clear of the centre, unless the core lies
+  // within CROSS_CLEAR of the centre, where it is a radial ending at the core
+  const ends = new Set(lines.flatMap((l) => [l.nodes[0], l.nodes[l.nodes.length - 1]]));
+  const campusLines = new Set<BusLine>();
+  for (const u of [...p.universities].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))) {
+    const core = u.cores[0];
+    const t = adj[core.node]?.length ? core.node : grid.nearest(core.at, size);
+    if (t < 0 || ends.has(t)) continue;
+    const radial = toC(t) <= CROSS_CLEAR * kk;
+    const seeds: { v: number; un: number; all: number }[] = [];
+    for (const k2 of [...cellNodes.keys()].sort((a, b) => a - b)) {
+      let v = -1;
+      for (const x of cellNodes.get(k2)!) if (v < 0 || unserved[x] > unserved[v] || (unserved[x] === unserved[v] && demand[x] > demand[v])) v = x;
+      const d = dist(pts[v], pts[t]);
+      if (d < CROSS_MIN * kk || d > CROSS_MAX * kk) continue;
+      if (radial ? toC(v) < RADIAL_FROM * kk : toC(v) <= CROSS_CLEAR * kk) continue;
+      const w = 1 + cellDist.get(k2)! / (OUTER_W * kk);
+      seeds.push({ v, un: cellSum.get(k2)! * w, all: cellNodes.get(k2)!.reduce((s2, x) => s2 + demand[x], 0) * w });
+    }
+    seeds.sort((a, b) => b.un - a.un || b.all - a.all || a.v - b.v);
+    for (const { v } of seeds.slice(0, CAMPUS_TRIES)) {
+      const cand = path(v, t, !radial);
+      if (!cand || cand.nodes.length < 2) continue;
+      const es = new Set(cand.edges);
+      if (edgeSets.some((o) => { let sh = 0; for (const e of es) if (o.has(e)) sh++; return sh / Math.min(o.size, es.size) >= DUP; })) continue;
+      const { gain, hit } = reach(cand.nodes);
+      for (const d of hit) {
+        const k2 = cellOf(d);
+        cellSum.set(k2, cellSum.get(k2)! - unserved[d]);
+        dcellUnserved.set(dcell(d), dcellUnserved.get(dcell(d))! - unserved[d]);
+        unserved[d] = 0;
+      }
+      for (const e of cand.edges) usage[e]++;
+      const line: BusLine = { nodes: cand.nodes, edges: cand.edges, radial, demand: gain };
+      lines.push(line);
+      campusLines.add(line);
+      edgeSets.push(es);
+      ends.add(cand.nodes[0]); ends.add(t);
+      break;
+    }
+  }
+  // past the most routes allowed, the other routes serving least go (latest first among equals)
+  while (lines.length > max) {
+    let drop = -1;
+    lines.forEach((l, i) => { if (!campusLines.has(l) && (drop < 0 || l.demand <= lines[drop].demand)) drop = i; });
+    if (drop < 0) break;
+    lines.splice(drop, 1);
+  }
+
   const compass = (v: number): number => { const b = datan2(pts[v].x - c.x, -(pts[v].y - c.y)) * DEG; return b < 0 ? b + 360 : b; };
   const key = (l: BusLine): number => compass(l.radial ? l.nodes[0] : l.nodes[Math.floor(l.nodes.length / 2)]);
   const byCompass = (a: BusLine, b: BusLine): number => key(a) - key(b) || a.nodes[0] - b.nodes[0];
@@ -389,14 +445,16 @@ export const BUS_HEADWAYS = [10, 12, 15, 20] as const;
 
 /**
  * The bus routes (B<n>, "Bus <n>": radials 1.., cross-town 50..) and their stops (b1..), stops every 300-400 m, shared
- * between bus routes. A stop takes a free station name (rail, subway or tram stop within INTERCHANGE_M walk), else
- * "<street> / <cross street>", else "<street> (<district>)"; names are unique among bus stops.
+ * between bus routes. A stop takes a free station name (rail, subway or tram stop within INTERCHANGE_M walk), else a
+ * free campus core name (within CAMPUS_STOP_M walk), else "<street> / <cross street>", else "<street> (<district>)";
+ * names are unique among bus stops.
  */
 export function planBuses(seed: number, p: Pipeline, others: TransitStop[]): { routes: TransitRoute[]; stops: TransitStop[] } {
   const g = p.g;
   const lines = busLines(seed, p);
   const wg = buildWalkGraph(g);
   const stationAt = stationsByEntrance(others);
+  const campusAt = campusesByEntrance(p.universities);
   const streetName = new Map(p.streets.map((s) => [s.id, s.name]));
 
   // public numbers, and headways by demand rank (ties by number)
@@ -431,6 +489,8 @@ export function planBuses(seed: number, p: Pipeline, others: TransitStop[]): { r
   const nameFor = (node: number, arriving: number): string => {
     const station = freeStationName(wg, stationAt, node, INTERCHANGE_M, taken);
     if (station) { taken.add(station); return station; }
+    const campus = freeCampusName(wg, campusAt, node, CAMPUS_STOP_M, taken);
+    if (campus) { taken.add(campus); return campus; }
     const ownId = g.edges[arriving]?.streetId;
     const own = ownId ? streetName.get(ownId) : undefined;
     const cross = crossStreetName(g, node, ownId, streetName);
