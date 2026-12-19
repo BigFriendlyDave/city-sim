@@ -98,6 +98,28 @@ try {
   await page.screenshot({ path: path.join(shotDir, 'seed7.png') });
   console.log('screenshot', path.join(shotDir, 'seed7.png'));
 
+  // the city name beside the seed; a university and a department from search
+  const cityName = await page.evaluate(() => window.__city.name);
+  assert(cityName.length > 0 && (await page.textContent('#bar #cityname')) === cityName, 'the city name beside the seed');
+  console.log('city name:', cityName);
+  const uni = await page.evaluate(() => {
+    const c = window.__city, u = c.universities[0];
+    const p = c.plots.find((q) => q.campus?.universityId === u.id && q.campus.use === 'department');
+    return { name: u.name, subject: p.campus.departments[0], building: p.address.name };
+  });
+  await page.fill('#search', 'University of');
+  await page.waitForSelector('#results:not([hidden]) .row', { timeout: 5000 });
+  const uniRows = await page.$$eval('#results .row', (r) => r.map((x) => x.textContent));
+  assert(uniRows.includes(uni.name), 'searching University of lists the university: ' + uniRows.join(' | '));
+  const deptLabel = `${uni.subject}, ${uni.building}, ${uni.name}`;
+  await page.fill('#search', uni.subject);
+  await page.waitForSelector('#results:not([hidden]) .row', { timeout: 5000 });
+  await page.locator('#results .row', { hasText: deptLabel }).first().dispatchEvent('mousedown');
+  await page.waitForFunction((b) => { const t = document.getElementById('panel').textContent; return t.includes(b) && t.includes('University'); }, uni.building, { timeout: 10000 });
+  const deptPanel = await page.textContent('#panel');
+  assert(deptPanel.includes(uni.building) && deptPanel.includes(uni.name) && deptPanel.includes(uni.subject) && deptPanel.includes('Department'), 'department panel: ' + deptPanel);
+  console.log('department panel:', deptPanel);
+
   // click empty water at the river centre
   const pt = await page.evaluate(() => {
     const city = window.__city, cam = window.__cam;

@@ -1,6 +1,7 @@
 import { formatAddress } from '../gen/addressing';
 import { subUnits } from '../gen/units';
 import type { City, Plot } from '../model/types';
+import { plotRows } from './plotinfo';
 import type { SearchResult } from './search';
 import { journeyRows, type StopInfo } from './transit';
 import type { Journey } from '../transit/planner';
@@ -81,14 +82,13 @@ export function attachSearch(input: HTMLInputElement, search: (q: string) => Sea
   return wrap;
 }
 
-const cap = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1).replace(/_/g, ' ');
-
 export function createUI(root: HTMLElement, hooks: UIHooks): UI {
   const bar = el('div', 'bar');
   const seed = el('input', 'seed');
   seed.type = 'text';
   seed.placeholder = 'Seed';
   seed.setAttribute('aria-label', 'Seed');
+  const cityName = el('span', 'cityname');
   const btn = el('button', 'newcity');
   btn.textContent = 'New city';
   const search = el('input', 'search');
@@ -131,7 +131,7 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
     if (!jbox.hidden) (jbox.querySelector('#from') as HTMLInputElement).focus();
   });
 
-  bar.append(seed, btn, searchWrap, journeyBtn);
+  bar.append(seed, cityName, btn, searchWrap, journeyBtn);
   root.append(bar, jbox, stats, panel);
 
   const submitSeed = (): void => hooks.newCity(seed.value);
@@ -142,6 +142,7 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
     setSeed(text) { seed.value = text; },
     setStats(city) {
       stats.title = '';
+      cityName.textContent = city ? city.name : '';
       if (!city) { stats.textContent = 'Generating…'; return; }
       const s = city.stats;
       stats.textContent = `${Math.round(s.residents).toLocaleString('en-GB')} residents · ${s.dwellings.toLocaleString('en-GB')} dwellings · ${s.plots.toLocaleString('en-GB')} plots · generated in ${(s.genMs / 1000).toFixed(1)} s`;
@@ -230,15 +231,8 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
           panel.append(d);
         } else panel.append(list);
       }
-      const d = city.districts[plot.districtId] ?? city.districts.find((x) => x.id === plot.districtId);
-      const rows: [string, string][] = [
-        ['Building', cap(plot.type)],
-        ['District', d ? `${d.name} (${d.lean})` : 'Unknown'],
-        ['Dwellings', String(plot.dwellings)],
-        ['Business units', String(plot.businessUnits)],
-      ];
       const dl = el('dl');
-      for (const [k, v] of rows) {
+      for (const [k, v] of plotRows(plot, city)) {
         const dt = el('dt'); dt.textContent = k;
         const dd = el('dd'); dd.textContent = v;
         dl.append(dt, dd);
