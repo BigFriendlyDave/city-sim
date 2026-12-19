@@ -47,8 +47,13 @@ then be routed past a campus"), and the tram and bus designs ("universities as a
   - a **library**, a **students' union** and a **sports centre**;
   - **halls of residence:** named blocks with homes in them ("Murano Street Halls"). Some sit at the campus edge,
     one or two a short walk out in nearby housing districts.
-- **Names:** each university is named in the city's naming style. The old one is "University of <X>"; the merged one
-  carries its founding history ("Royal College", a founder's surname). Building names use the existing name pools.
+- **City name (user):** each city gets a name of its own, generated from its seed in the style of the district names
+  (never a real Glasgow name). It is stored on the `City` and shown on the map page beside the seed.
+- **University names (user):** the first, oldest university is named after the city: "University of <city>". Others
+  take a regional name, as Strathclyde is named after its region. **My call:** the regional name is built from the
+  main river ("University of Strath<river stem>"; never a real Glasgow name), falling back to a seeded region
+  word from the name pools when there is no river. The merged university's colleges keep their founding history
+  ("Royal College", a founder's surname). Building names use the existing name pools.
   The merged university's buildings keep their colleges' names ("Royal College Building", "Anderson Building").
 - **Addresses:** every university building gets an address on its street by name, like a school or church today
   ("Chemistry Building, University Avenue").
@@ -136,6 +141,7 @@ then be routed past a campus"), and the tram and bus designs ("universities as a
 - **Subway:** a campus core is an anchor ranking with the shopping hub (above high streets and parades, below rail
   stations). It never displaces a rail station. Where the subway can't reach a core, the campus is served by bus only.
 - **Stop naming order:** a station's name first, then a campus name, then cross streets, as now.
+- **City name on the page:** shown beside the seed in the existing header; nothing else in the UI changes for it.
 - **Version:** a clean break at version 10; cities regenerate from their seed, and nothing saved needs migrating.
 
 ## Left to the builder
