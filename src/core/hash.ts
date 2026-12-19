@@ -36,8 +36,8 @@ export function hashNumbers(a: ArrayLike<number>, h: number = FNV_OFFSET): numbe
 }
 
 /**
- * Canonical digest of a city: roads, rail, water bodies (id, kind, name, centreline, width), water graph,
- * districts, streets, plots (id, footprint, type, address, units), open spaces, shopping, transfers, transit (when built), in id
+ * Canonical digest of a city: its name and universities, roads, rail, water bodies (id, kind, name, centreline, width),
+ * water graph, districts, streets, plots (id, footprint, type, address, units, campus), open spaces, shopping, transfers, transit (when built), in id
  * order. stats.genMs is excluded. Coordinates are quantised to 1e-3 by hashNumbers.
  */
 export function hashCity(c: City): number {
@@ -45,6 +45,12 @@ export function hashCity(c: City): number {
   const str = (s: string | undefined): void => { h = fnv1a32(s === undefined ? '\u0000' : `${s}\u0001`, h); };
   const nums = (a: number[]): void => { h = hashNumbers(a, h); };
   nums([c.version, c.seed, c.size, c.centre.x, c.centre.y]);
+  str(c.name);
+  nums([c.universities.length]);
+  for (const u of c.universities) {
+    str(u.id); str(u.name); str(u.kind); nums([u.cores.length]);
+    for (const k of u.cores) { str(k.name); nums([k.at.x, k.at.y, k.node]); }
+  }
   nums([c.roads.nodes.length]);
   for (const n of c.roads.nodes) nums([n.id, n.x, n.y]);
   nums([c.roads.edges.length]);
@@ -93,6 +99,9 @@ export function hashCity(c: City): number {
     nums([a.number ?? -1, a.numberTo ?? -1]);
     nums([a.subUnits ? a.subUnits.length : -1]);
     if (a.subUnits) for (const u of a.subUnits) str(u);
+    const cp = p.campus;
+    str(cp?.universityId);
+    if (cp) { str(cp.use); nums([cp.beds, cp.departments.length]); for (const d of cp.departments) str(d); }
   }
   for (const o of c.openSpaces) { str(o.id); str(o.kind); str(o.name); for (const p of o.polygon) nums([p.x, p.y]); }
   for (const s of c.shopping) { str(s.id); str(s.kind); str(s.name); nums([s.districtId]); for (const id of s.streetIds) str(id); }

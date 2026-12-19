@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { runPipeline } from '../../src/gen/city';
 import type { Pipeline } from '../../src/gen/city';
-import { assignUnits, subUnits } from '../../src/gen/units';
+import { assignUnits, residentsOf, subUnits } from '../../src/gen/units';
 import type { Plot } from '../../src/model/types';
 
 const run = (seed: number, size: number): Required<Pipeline> => runPipeline(seed, { size, until: 'units' }) as Required<Pipeline>;
@@ -71,12 +71,11 @@ describe('calibration at full size', () => {
     if (!cache.has(seed)) { const q = run(seed, 15000); cache.set(seed, { plots: q.plots, districts: q.districts }); }
     return cache.get(seed)!;
   };
-  const residentsOf = (plots: Plot[]): number => plots.reduce((a, x) => a + x.dwellings, 0) * 2.1;
   for (const seed of [1, 2, 3, 4, 5, 6]) {
     it(`seed ${seed}: residents in band for seeds 1-6 (650k-800k), plots >= 150,000, levers in range`, () => {
       const q = city(seed);
       const residents = residentsOf(q.plots);
-      console.log(`seed ${seed}: plots ${q.plots.length}, dwellings ${Math.round(residents / 2.1)}, residents ${Math.round(residents)}`);
+      console.log(`seed ${seed}: plots ${q.plots.length}, dwellings ${q.plots.reduce((a, x) => a + x.dwellings, 0)}, residents ${Math.round(residents)}`);
       expect(residents).toBeGreaterThanOrEqual(650_000);
       expect(residents).toBeLessThanOrEqual(800_000);
       expect(q.plots.length).toBeGreaterThanOrEqual(150_000);

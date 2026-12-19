@@ -18,7 +18,7 @@ import type { Landmark } from './names';
 import { chooseCampusSites } from './campus';
 import { buildPlots } from './plots';
 import { assignAddresses } from './addressing';
-import { assignUnits, subUnits, PEOPLE_PER_DWELLING, TARGET_RESIDENTS } from './units';
+import { assignUnits, residentsOf, subUnits, TARGET_RESIDENTS } from './units';
 import { buildTransfers } from './transfers';
 import { buildTransit } from './transit';
 
@@ -142,7 +142,7 @@ export function runPipeline(seed: number, opts: RunOptions = {}): Partial<Pipeli
       const res = buildPlots(seed, {
         size, terrain: p.t!, roads: p.g!, streets: p.streets!, districts: p.districts!, districtAt: p.districtAt!,
         isWater: p.w!.isWater, corridor: p.rail!.corridor, rail: p.rail!, centre: p.centre!, gridAngle: p.gridAngle!,
-        water: p.w!.bodies,
+        water: p.w!.bodies, universities: p.universities!,
       });
       p.plots = res.plots; p.openSpaces = res.openSpaces; p.shopping = res.shopping;
     },
@@ -181,7 +181,7 @@ function assembleCity(p: Pipeline, t0: number): City {
     roads: { nodes: p.g.nodes, edges: p.g.edges }, rail: { nodes: p.rail.nodes, edges: p.rail.edges, lines: p.rail.lines },
     districts: p.districts, streets: p.streets, plots: p.plots, openSpaces: p.openSpaces, shopping: p.shopping, transfers: p.transfers, universities: p.universities,
     transit: null,
-    stats: { dwellings, residents: dwellings * PEOPLE_PER_DWELLING, businessUnits, plots: p.plots.length, genMs: now() - t0 },
+    stats: { dwellings, residents: residentsOf(p.plots), businessUnits, plots: p.plots.length, genMs: now() - t0 },
   };
 }
 

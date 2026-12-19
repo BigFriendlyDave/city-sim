@@ -2,7 +2,9 @@ import { expect } from 'vitest';
 import { runPipeline } from '../../src/gen/city';
 import type { Pipeline } from '../../src/gen/city';
 import { RoadGraph } from '../../src/gen/roadgraph';
-import { dist, pointAtChainage, polylineLength, segIntersect } from '../../src/core/geom';
+import { convexOverlap, dist, pointAtChainage, pointInPolygon, polylineLength, segIntersect } from '../../src/core/geom';
+import { SpatialGrid } from '../../src/core/spatial';
+import type { OpenSpace, Plot } from '../../src/model/types';
 import { hashNumbers } from '../../src/core/hash';
 import type { Vec2 } from '../../src/core/geom';
 
@@ -44,7 +46,7 @@ export function buildToNames(seed: number, size: number) {
       if (stage === 'local') preEdges = q.g!.edges.map((e) => ({ cls: e.cls, bridge: e.bridge, pts: e.pts.map((v) => ({ x: v.x, y: v.y })) }));
     },
   }) as Required<Pipeline>;
-  return { ...pipelineFields(p), preEdges, underpasses: p.underpasses, streets: p.streets, landmarks: p.landmarks };
+  return { ...pipelineFields(p), preEdges, underpasses: p.underpasses, streets: p.streets, landmarks: p.landmarks, universities: p.universities };
 }
 
 /** Pipeline up to plots (temporary plot ids). */
@@ -182,4 +184,92 @@ export function checkPlanar(g: RoadGraph): void {
     }
   }
   expect(close).toEqual([]);
+}
+
+// ---------------------------------------------------------------- plot invariants (shared by plots and campus tests)
+
+/** Points covering a quad on a lattice of at most `step` metres, boundary included. */
+export function quadSamples(q: Vec2[], step: number): Vec2[] {
+  const nu = Math.max(1, Math.ceil(dist(q[0], q[1]) / step)), nv = Math.max(1, Math.ceil(dist(q[1], q[2]) / step));
+  const out: Vec2[] = [];
+  for (let a = 0; a <= nu; a++) {
+    for (let b = 0; b <= nv; b++) {
+      const fa = a / nu, fb = b / nv;
+      const x0 = q[0].x + (q[1].x - q[0].x) * fa, y0 = q[0].y + (q[1].y - q[0].y) * fa;
+      const x1 = q[3].x + (q[2].x - q[3].x) * fa, y1 = q[3].y + (q[2].y - q[3].y) * fa;
+      out.push({ x: x0 + (x1 - x0) * fb, y: y0 + (y1 - y0) * fb });
+    }
+  }
+  return out;
+}
+
+const plotBox = (p: Plot) => {
+  const xs = p.footprint.map((v) => v.x), ys = p.footprint.map((v) => v.y);
+  return { minX: Math.min(...xs), maxX: Math.max(...xs), minY: Math.min(...ys), maxY: Math.max(...ys) };
+};
+
+/** Pairs of plots whose footprints overlap. */
+export function plotOverlaps(plots: Plot[], size: number): string[] {
+  const grid = new SpatialGrid<number>(size, 30);
+  const bad: string[] = [];
+  plots.forEach((p, i) => {
+    const box = plotBox(p);
+    for (const j of grid.query(box)) if (convexOverlap(p.footprint, plots[j].footprint)) bad.push(`${p.id}~${plots[j].id}`);
+    grid.insert(i, box);
+  });
+  return bad;
+}
+
+/** Plots meeting water, the rail corridor, a road corridor or an open space (`only` picks which plots to check). */
+export function plotFootprintViolations(
+  B: { g: RoadGraph; w: { isWater(x: number, y: number): boolean }; rail: { corridor(x: number, y: number): boolean }; openSpaces: OpenSpace[] },
+  only: Plot[],
+): string[] {
+  const { g } = B;
+  const bad: string[] = [];
+  const spaces = B.openSpaces.map((o) => {
+    const xs = o.polygon.map((v) => v.x), ys = o.polygon.map((v) => v.y);
+    return { o, minX: Math.min(...xs), maxX: Math.max(...xs), minY: Math.min(...ys), maxY: Math.max(...ys) };
+  });
+  for (const p of only) {
+    const pts = quadSamples(p.footprint, 1.5);
+    if (pts.some((q) => B.w.isWater(q.x, q.y))) bad.push(`${p.id} water`);
+    if (pts.some((q) => B.rail.corridor(q.x, q.y))) bad.push(`${p.id} rail`);
+    const b0 = plotBox(p);
+    const box = { minX: b0.minX - 13, maxX: b0.maxX + 13, minY: b0.minY - 13, maxY: b0.maxY + 13 };
+    let road = false;
+    for (const id of new Set(g.edgeIndex.query(box))) {
+      if (g.isRemoved(id)) continue;
+      const e = g.edges[id];
+      for (let i = 1; i < e.pts.length && !road; i++) {
+        for (const q of pts) if (segDistance(q, e.pts[i - 1], e.pts[i]) < e.width / 2 - 1e-6) { road = true; break; }
+      }
+      if (road) break;
+    }
+    if (road) bad.push(`${p.id} road`);
+    for (const sp of spaces) {
+      if (box.maxX < sp.minX || box.minX > sp.maxX || box.maxY < sp.minY || box.minY > sp.maxY) continue;
+      if (pts.some((q) => pointInPolygon(q, sp.o.polygon)) || sp.o.polygon.some((v) => pointInPolygon(v, p.footprint))) bad.push(`${p.id} open ${sp.o.id}`);
+    }
+  }
+  return bad;
+}
+
+/** Plots on one street side sharing frontage chainage (stations stand free and are left out). */
+export function plotChainageOverlaps(plots: Plot[]): string[] {
+  const bad: string[] = [];
+  const bySide = new Map<string, Plot[]>();
+  for (const p of plots) {
+    if (p.type === 'station') continue;
+    const k = `${p.streetId}|${p.side}`;
+    const l = bySide.get(k);
+    if (l) l.push(p); else bySide.set(k, [p]);
+  }
+  for (const [k, list] of bySide) {
+    const l = list.sort((a, b) => a.s0 - b.s0 || a.s1 - b.s1);
+    for (let i = 1; i < l.length; i++) {
+      if (l[i].s0 < l[i - 1].s1 - 1e-6) bad.push(`${k} ${l[i - 1].id}[${l[i - 1].s0.toFixed(1)},${l[i - 1].s1.toFixed(1)}] ${l[i].id}[${l[i].s0.toFixed(1)},${l[i].s1.toFixed(1)}]`);
+    }
+  }
+  return bad;
 }

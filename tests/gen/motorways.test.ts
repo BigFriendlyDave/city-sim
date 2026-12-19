@@ -460,6 +460,7 @@ function downstream(seed: number, size: number) {
   const res = buildPlots(seed, {
     size, terrain: b.t, roads: b.g, streets: b.streets, districts: b.districts, districtAt: b.districtAt,
     isWater: b.w.isWater, corridor: b.rail.corridor, rail: b.rail, centre: b.centre, gridAngle: b.gridAngle,
+    universities: b.universities,
   });
   return { ...b, ...res };
 }

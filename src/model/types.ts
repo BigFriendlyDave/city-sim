@@ -1,6 +1,6 @@
 import type { Vec2 } from '../core/geom';
 
-export const GENERATOR_VERSION = 9;
+export const GENERATOR_VERSION = 10;
 
 // ---- River courses (laid out by gen/courses.ts) ----
 export type Edge = 0 | 1 | 2 | 3; // 0 top (y=0), 1 right, 2 bottom, 3 left
@@ -74,9 +74,9 @@ export interface RailLine { id: string; kind: 'mainline' | 'lowlevel'; nodeIds: 
 export type DistrictType = 'centre' | 'tenement' | 'terrace' | 'villa' | 'scheme' | 'estate' | 'industrial' | 'docks' | 'business_park';
 export interface District { id: number; name: string; lean: 'business' | 'housing'; type: DistrictType; polygon: Vec2[]; cells: number[] /* raster cell ids */; area: number }
 export interface Street { id: string; name: string; word: string; edgeIds: number[]; line: Vec2[] /* oriented outward from centre */; length: number; cls: RoadClass; districtId: number; scale: number /* metres per number per side */; skip13: boolean }
-export type BuildingType = 'tenement' | 'terrace' | 'semi' | 'detached' | 'villa' | 'flats' | 'tower' | 'shop' | 'shop_with_flats' | 'office' | 'industrial' | 'warehouse' | 'school' | 'church' | 'station' | 'shopping_centre' | 'car_park' | 'gap_site';
+export type BuildingType = 'tenement' | 'terrace' | 'semi' | 'detached' | 'villa' | 'flats' | 'tower' | 'shop' | 'shop_with_flats' | 'office' | 'industrial' | 'warehouse' | 'school' | 'church' | 'station' | 'shopping_centre' | 'car_park' | 'gap_site' | 'university' | 'halls';
 export interface Address { street: string; number?: number; numberTo?: number; name?: string; subUnits?: string[] }
-export interface Plot { id: string; streetId: string; side: 1 | -1; s0: number; s1: number /* frontage chainage */; footprint: Vec2[] /* 4 corners */; districtId: number; type: BuildingType; address: Address; dwellings: number; businessUnits: number; seed: number }
+export interface Plot { id: string; streetId: string; side: 1 | -1; s0: number; s1: number /* frontage chainage */; footprint: Vec2[] /* 4 corners */; districtId: number; type: BuildingType; address: Address; dwellings: number; businessUnits: number; seed: number; campus?: Campus }
 export interface OpenSpace { id: string; kind: 'park' | 'cemetery' | 'playing_field'; polygon: Vec2[]; name?: string }
 export interface ShoppingArea { id: string; kind: 'hub' | 'high_street' | 'parade'; districtId: number; streetIds: string[]; name: string }
 export interface Transfer { id: string; kind: 'station_entrance' | 'landing' | 'footbridge'; roadNode: number; railNode?: number; waterNode?: number }
@@ -92,6 +92,10 @@ export interface TransitRoute { id: string; mode: TransitMode; name: string; col
 /** A walk between two stops' entrances along the road graph (a < b). */
 export interface Interchange { a: string; b: string; metres: number; minutes: number }
 export interface TransitNetwork { routes: TransitRoute[]; stops: TransitStop[]; interchanges: Interchange[] }
+/** What a campus building is for. */
+export type CampusUse = 'main' | 'department' | 'library' | 'union' | 'sports' | 'halls';
+/** A university building: its university, use, the subjects taught there (main and department only, else []) and its beds (halls only, else 0). */
+export interface Campus { universityId: string; use: CampusUse; departments: string[]; beds: number }
 /** A university: 'U1' the old one (named after the city), 'U2' the merged one (a regional name). cores[0] is the main core. */
 export interface University { id: string; name: string; kind: 'old' | 'merged'; cores: { name: string; at: Vec2; node: number /* road node id */ }[] }
 export interface City { version: number; seed: number; name: string; size: number; centre: Vec2; terrain: Terrain; water: WaterBody[]; waterGraph: { nodes: WaterNode[]; edges: WaterEdge[] }; roads: Graph; rail: { nodes: RailNode[]; edges: RailEdge[]; lines: RailLine[] }; districts: District[]; streets: Street[]; plots: Plot[]; openSpaces: OpenSpace[]; shopping: ShoppingArea[]; transfers: Transfer[]; universities: University[]; transit: TransitNetwork | null /* null until the transit stage has run */; stats: { dwellings: number; residents: number; businessUnits: number; plots: number; genMs: number } }

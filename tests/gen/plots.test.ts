@@ -1,14 +1,14 @@
 import { describe, it, expect } from 'vitest';
-import { buildToNames } from './helpers';
+import { buildToNames, plotChainageOverlaps, plotFootprintViolations, plotOverlaps } from './helpers';
 import { buildPlots } from '../../src/gen/plots';
 import type { PlotResult } from '../../src/gen/plots';
 import { SpatialGrid } from '../../src/core/spatial';
-import { convexOverlap, dist, pointAtChainage, pointInPolygon, polygonArea, polylineLength, projectToPolyline } from '../../src/core/geom';
+import { dist, pointAtChainage, pointInPolygon, polygonArea, polylineLength, projectToPolyline } from '../../src/core/geom';
 import type { Vec2 } from '../../src/core/geom';
 import type { BuildingType, Plot, RoadClass } from '../../src/model/types';
 
 const CLS_RANK: Record<RoadClass, number> = { motorway: 0, main: 1, local: 2, lane: 3, footpath: 4 };
-const NON_RES: ReadonlySet<BuildingType> = new Set<BuildingType>(['office', 'shop', 'industrial', 'warehouse', 'car_park', 'school', 'church', 'station', 'shopping_centre', 'gap_site']);
+const NON_RES: ReadonlySet<BuildingType> = new Set<BuildingType>(['office', 'shop', 'industrial', 'warehouse', 'car_park', 'school', 'church', 'station', 'shopping_centre', 'gap_site', 'university']);
 
 function build(seed: number, size: number) {
   const b = buildToNames(seed, size);
@@ -16,6 +16,7 @@ function build(seed: number, size: number) {
   const res = buildPlots(seed, {
     size, terrain: b.t, roads: b.g, streets: b.streets, districts: b.districts, districtAt: b.districtAt,
     isWater: b.w.isWater, corridor: b.rail.corridor, rail: b.rail, centre: b.centre, gridAngle: b.gridAngle, water: b.w.bodies,
+    universities: b.universities,
   });
   return { ...b, ...res, ms: performance.now() - t0 };
 }
@@ -23,21 +24,6 @@ type B = ReturnType<typeof build>;
 
 const mid = (a: Vec2, b: Vec2): Vec2 => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
 const centreOf = (p: Plot): Vec2 => mid(p.footprint[0], p.footprint[2]);
-
-/** Points covering a quad on a lattice of at most `step` metres, boundary included. */
-function samples(q: Vec2[], step: number): Vec2[] {
-  const nu = Math.max(1, Math.ceil(dist(q[0], q[1]) / step)), nv = Math.max(1, Math.ceil(dist(q[1], q[2]) / step));
-  const out: Vec2[] = [];
-  for (let a = 0; a <= nu; a++) {
-    for (let b = 0; b <= nv; b++) {
-      const fa = a / nu, fb = b / nv;
-      const x0 = q[0].x + (q[1].x - q[0].x) * fa, y0 = q[0].y + (q[1].y - q[0].y) * fa;
-      const x1 = q[3].x + (q[2].x - q[3].x) * fa, y1 = q[3].y + (q[2].y - q[3].y) * fa;
-      out.push({ x: x0 + (x1 - x0) * fb, y: y0 + (y1 - y0) * fb });
-    }
-  }
-  return out;
-}
 
 function segDist(p: Vec2, a: Vec2, b: Vec2): number {
   const dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy;
@@ -52,15 +38,7 @@ function checkStructure(B: B, stride = 1) {
   const streetBy = new Map(streets.map((s) => [s.id, s]));
 
   it('no two footprints overlap (spatial grid)', () => {
-    const grid = new SpatialGrid<number>(B.size, 30);
-    const bad: string[] = [];
-    plots.forEach((p, i) => {
-      const xs = p.footprint.map((v) => v.x), ys = p.footprint.map((v) => v.y);
-      const box = { minX: Math.min(...xs), maxX: Math.max(...xs), minY: Math.min(...ys), maxY: Math.max(...ys) };
-      for (const j of grid.query(box)) if (convexOverlap(p.footprint, plots[j].footprint)) bad.push(`${p.id}~${plots[j].id}`);
-      grid.insert(i, box);
-    });
-    expect(bad.slice(0, 5)).toEqual([]);
+    expect(plotOverlaps(plots, B.size).slice(0, 5)).toEqual([]);
   });
 
   it('plot records are well formed', () => {
@@ -96,7 +74,6 @@ function checkStructure(B: B, stride = 1) {
 
   it('s0/s1 locate the plot along its street, and plots on one street side do not share chainage', () => {
     const bad: string[] = [];
-    const bySide = new Map<string, Plot[]>();
     let near = 0, n = 0;
     for (const p of plots) {
       const st = streetBy.get(p.streetId)!;
@@ -112,50 +89,15 @@ function checkStructure(B: B, stride = 1) {
         if (s < p.s0 - 8 || s > p.s1 + 8) near++;
         if (p.type === 'shopping_centre') expect(p.s1 - p.s0).toBeGreaterThan(100);
       }
-      const k = `${p.streetId}|${p.side}`;
-      const l = bySide.get(k);
-      if (l) l.push(p); else bySide.set(k, [p]);
     }
     expect(bad.slice(0, 5)).toEqual([]);
     expect(near / n).toBeLessThan(0.001); // nearest-point projection agrees except on streets looping beside themselves
     // Stations stand free (their interval is only an address anchor); every other plot's interval is its own.
-    for (const [k, list] of bySide) {
-      const l = list.filter((p) => p.type !== 'station').sort((a, b) => a.s0 - b.s0 || a.s1 - b.s1);
-      for (let i = 1; i < l.length; i++) {
-        if (l[i].s0 < l[i - 1].s1 - 1e-6) bad.push(`${k} ${l[i - 1].id}[${l[i - 1].s0.toFixed(1)},${l[i - 1].s1.toFixed(1)}] ${l[i].id}[${l[i].s0.toFixed(1)},${l[i].s1.toFixed(1)}]`);
-      }
-    }
-    expect(bad.slice(0, 5)).toEqual([]);
+    expect(plotChainageOverlaps(plots).slice(0, 5)).toEqual([]);
   });
 
   it('footprints avoid water, rail corridor, road corridors and open spaces', () => {
-    const bad: string[] = [];
-    const spaces = B.openSpaces.map((o) => {
-      const xs = o.polygon.map((v) => v.x), ys = o.polygon.map((v) => v.y);
-      return { o, minX: Math.min(...xs), maxX: Math.max(...xs), minY: Math.min(...ys), maxY: Math.max(...ys) };
-    });
-    for (const p of plots.filter((_, i) => i % stride === 0)) {
-      const pts = samples(p.footprint, 1.5);
-      if (pts.some((q) => B.w.isWater(q.x, q.y))) bad.push(`${p.id} water`);
-      if (pts.some((q) => B.rail.corridor(q.x, q.y))) bad.push(`${p.id} rail`);
-      const xs = p.footprint.map((v) => v.x), ys = p.footprint.map((v) => v.y);
-      const box = { minX: Math.min(...xs) - 13, maxX: Math.max(...xs) + 13, minY: Math.min(...ys) - 13, maxY: Math.max(...ys) + 13 };
-      let road = false;
-      for (const id of new Set(g.edgeIndex.query(box))) {
-        if (g.isRemoved(id)) continue;
-        const e = g.edges[id];
-        for (let i = 1; i < e.pts.length && !road; i++) {
-          for (const q of pts) if (segDist(q, e.pts[i - 1], e.pts[i]) < e.width / 2 - 1e-6) { road = true; break; }
-        }
-        if (road) break;
-      }
-      if (road) bad.push(`${p.id} road`);
-      for (const sp of spaces) {
-        if (box.maxX < sp.minX || box.minX > sp.maxX || box.maxY < sp.minY || box.minY > sp.maxY) continue;
-        if (pts.some((q) => pointInPolygon(q, sp.o.polygon)) || sp.o.polygon.some((v) => pointInPolygon(v, p.footprint))) bad.push(`${p.id} open ${sp.o.id}`);
-      }
-    }
-    expect(bad.slice(0, 5)).toEqual([]);
+    expect(plotFootprintViolations(B, plots.filter((_, i) => i % stride === 0)).slice(0, 5)).toEqual([]);
   }, 30000);
 
   it('frontage midpoint lies within width/2 + 12 m of its street (stations stand free)', () => {

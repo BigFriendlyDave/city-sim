@@ -2,7 +2,7 @@ import type { Vec2 } from '../core/geom';
 import type { RoadGraph } from './roadgraph';
 import type { Line } from './plotgeom';
 import type {
-  BuildingType, District, DistrictType, OpenSpace, Plot, RailNode, RoadClass, ShoppingArea, Street, Terrain, WaterBody,
+  BuildingType, District, DistrictType, OpenSpace, Plot, RailNode, RoadClass, ShoppingArea, Street, Terrain, University, WaterBody,
 } from '../model/types';
 
 // Tables, constants and shared types for plot placement.
@@ -23,6 +23,8 @@ export interface PlotCtx {
   centre: Vec2;
   /** Rotation of the centre street grid (placeCentre's gridAngle). */
   gridAngle: number;
+  /** Universities and their cores (names stage); placeCampuses builds their campuses. */
+  universities: University[];
 }
 
 export interface PlotResult { plots: Plot[]; openSpaces: OpenSpace[]; shopping: ShoppingArea[] }
@@ -96,6 +98,9 @@ export const SPEC: Record<BuildingType, Spec> = {
   shopping_centre: { w: [60, 60], d: [60, 60], sb: [0, 0], gap: [0, 0] },
   car_park: { w: [20, 40], d: [28, 40], sb: [3, 5], gap: [0, 6] },
   gap_site: { w: [8, 20], d: [14, 24], sb: [2, 4], gap: [0, 0] },
+  // Campus buildings (plotcampus): departments, union and sports centre; the main building and library pass their own dims.
+  university: { w: [30, 55], d: [30, 50], sb: [6, 12], gap: [0, 0] },
+  halls: { w: [30, 50], d: [20, 30], sb: [5, 10], gap: [0, 0] },
 };
 /** Scheme and estate interiors are sparse: allow deeper plots there. */
 export const DEEP: Partial<Record<DistrictType, number>> = { scheme: 1.5, estate: 1.5 };

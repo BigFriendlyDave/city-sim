@@ -42,6 +42,16 @@ describe('generateCity', () => {
     mutate('water name', () => { wb.name = `${name ?? ''}x`; }, () => { wb.name = name; });
     mutate('water kind', () => { wb.kind = 'canal'; }, () => { wb.kind = 'river'; });
     mutate('water id', () => { wb.id += 'x'; }, () => { wb.id = wb.id.slice(0, -1); });
+    const cityName = c.name;
+    mutate('city name', () => { c.name = `${cityName}x`; }, () => { c.name = cityName; });
+    const u = c.universities[0];
+    mutate('university name', () => { u.name += 'x'; }, () => { u.name = u.name.slice(0, -1); });
+    mutate('university core', () => { u.cores[0].at.x += 0.01; }, () => { u.cores[0].at.x -= 0.01; });
+    const cp = c.plots.find((q) => q.campus?.use === 'department')!;
+    mutate('campus use', () => { cp.campus!.use = 'library'; }, () => { cp.campus!.use = 'department'; });
+    mutate('campus departments', () => { cp.campus!.departments.push('x'); }, () => { cp.campus!.departments.pop(); });
+    const hp = c.plots.find((q) => q.campus?.use === 'halls')!;
+    mutate('campus beds', () => { hp.campus!.beds += 1; }, () => { hp.campus!.beds -= 1; });
   });
 
   it('reports stages in order and ends with done, 1', () => {
@@ -58,8 +68,10 @@ describe('generateCity', () => {
   });
 
   it('stages up to units are unchanged', () => {
-    // re-recorded when universities became street-naming landmarks (street names and ids change, so plots follow)
-    for (const [seed, size, h] of [[1, 4000, 2729509281], [1, 6000, 1035049236], [4, 6000, 4207842568]]) {
+    // re-recorded when universities became street-naming landmarks (street names and ids change, so plots follow), and
+    // again when universities joined the plots (campus buildings and halls; the digest now covers the city name,
+    // universities and each plot's campus record)
+    for (const [seed, size, h] of [[1, 4000, 569854387], [1, 6000, 136343289], [4, 6000, 4049959848]]) {
       expect(hashCity({ ...generateCity(seed, { size }), version: 3, transit: null }), `${seed}@${size}`).toBe(h);
     }
   }, 600_000);
@@ -78,8 +90,8 @@ describe('generateCity', () => {
     expect(c.transit).not.toBeNull();
   }, 120_000);
 
-  it('generator version is 9', () => {
-    expect(GENERATOR_VERSION).toBe(9);
+  it('generator version is 10', () => {
+    expect(GENERATOR_VERSION).toBe(10);
   });
 
   it('full size seed 1 finishes within 12 s (logs stage timings) with at least 150,000 plots', () => {
