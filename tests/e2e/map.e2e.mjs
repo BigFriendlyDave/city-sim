@@ -199,6 +199,53 @@ try {
   console.log('bus journey:', busLegs.join(' | '));
   assert(errors.length === 0, 'page errors after the bus journey: ' + errors.join('; '));
 
+  // stop names: none at whole-city zoom, tram/subway names at zoom 5, bus names at zoom 6
+  await page.evaluate(() => window.__cam.fit());
+  await page.waitForTimeout(400);
+  assert((await page.evaluate(() => window.__debug.stopLabels())).length === 0, 'no stop names at whole-city zoom');
+  const railNames = await page.evaluate(() => {
+    const t = window.__city.transit;
+    const mode = (s) => t.routes.find((r) => r.id === s.routeIds[0])?.mode;
+    return t.stops.filter((s) => s.railNode === undefined && mode(s) !== 'bus').map((s) => s.name);
+  });
+  const busNames = await page.evaluate(() => {
+    const t = window.__city.transit;
+    const mode = (s) => t.routes.find((r) => r.id === s.routeIds[0])?.mode;
+    return t.stops.filter((s) => s.railNode === undefined && mode(s) === 'bus').map((s) => s.name);
+  });
+  const busOnly = busNames.filter((n) => !railNames.includes(n));
+  const tramAt = await page.evaluate(() => {
+    const t = window.__city.transit;
+    const r = t.routes.find((x) => x.mode === 'tram');
+    return t.stops.find((x) => x.id === r.stopIds[Math.min(2, r.stopIds.length - 1)]).at;
+  });
+  await page.evaluate(([p, size]) => window.__cam.flyTo(p, size / (256 * 2 ** 5)), [tramAt, await page.evaluate(() => window.__cam.size)]);
+  await page.waitForTimeout(800);
+  assert((await page.evaluate(() => window.__cam.zoomLevel())) === 5, 'zoom 5 for the tram stop');
+  const z5 = await page.evaluate(() => window.__debug.stopLabels());
+  console.log('zoom 5 stop names:', z5.join(', '));
+  assert(z5.some((n) => railNames.includes(n)), 'a tram or subway stop name at zoom 5');
+  assert(!z5.some((n) => busNames.includes(n) && !railNames.includes(n)), 'no bus stop name at zoom 5');
+  // busiest bus stops near the centre first; a stop whose name street labels cover shows none, so try a few
+  const busAts = await page.evaluate(() => {
+    const t = window.__city.transit, c = window.__city.centre;
+    const bus = t.stops.filter((s) => s.railNode === undefined && t.routes.find((r) => r.id === s.routeIds[0])?.mode === 'bus');
+    bus.sort((a, b) => b.routeIds.length - a.routeIds.length || Math.hypot(a.at.x - c.x, a.at.y - c.y) - Math.hypot(b.at.x - c.x, b.at.y - c.y));
+    return bus.slice(0, 10).map((s) => s.at);
+  });
+  const camSize = await page.evaluate(() => window.__cam.size);
+  let z6 = [];
+  for (const at of busAts) {
+    await page.evaluate(([p, size]) => window.__cam.flyTo(p, size / (256 * 2 ** 6)), [at, camSize]);
+    await page.waitForTimeout(600);
+    assert((await page.evaluate(() => window.__cam.zoomLevel())) === 6, 'zoom 6 for the bus stop');
+    z6 = await page.evaluate(() => window.__debug.stopLabels());
+    if (z6.some((n) => busOnly.includes(n))) break;
+  }
+  console.log('zoom 6 stop names:', z6.join(', '));
+  assert(z6.some((n) => busOnly.includes(n)), 'a bus-only stop name at zoom 6');
+  assert(errors.length === 0, 'page errors after the stop names: ' + errors.join('; '));
+
   // new city
   const before = await page.textContent('#stats');
   await page.fill('#seed', '8');

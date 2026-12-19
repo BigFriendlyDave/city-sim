@@ -3,7 +3,11 @@ import { generateTerrain } from '../../src/gen/terrain';
 import { generateWater } from '../../src/gen/water';
 import { nameRivers } from '../../src/gen/names';
 import { Camera } from '../../src/map/camera';
-import { placeWaterLabels, Placed, RIVER_MIN_Z, TRIBUTARY_MIN_Z } from '../../src/map/labels';
+import { drawLabels, NameLog, placeStopLabels, placeWaterLabels, Placed, RIVER_MIN_Z, TRIBUTARY_MIN_Z } from '../../src/map/labels';
+import { generateCity } from '../../src/gen/city';
+import { stopMode } from '../../src/map/search';
+import type { Box, StopLabel } from '../../src/map/labels';
+import type { City, TransitStop } from '../../src/model/types';
 import type { WaterBody } from '../../src/model/types';
 import type { WaterLabel } from '../../src/map/labels';
 
@@ -141,4 +145,185 @@ describe('water labels at whole-city zoom', () => {
       expect(bad).toEqual([]);
     }, 30000);
   }
+});
+
+describe('stop labels', () => {
+  const city = generateCity(1, { size: 6000 });
+  const t = city.transit!;
+  const sm = (t2: TransitStop): string => stopMode(t, t2);
+  const byId = new Map(t.stops.map((x) => [x.id, x]));
+  const meas = (txt: string, bus: boolean): number => txt.length * (bus ? 5.5 : 6.5);
+  const mkCam = (c: City): Camera => { const cam = new Camera(c.size); cam.resize(1280, 800); return cam; };
+  const at = (c: City, p: { x: number; y: number }, z: number): Camera => {
+    const cam = mkCam(c);
+    cam.flyTo(p, c.size / (256 * 2 ** z));
+    return cam;
+  };
+  const overlap = (a: Box, b: Box): boolean => a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
+  const busiest = (kind: 'bus' | 'tram'): TransitStop => t.stops.filter((x) => sm(x) === kind).sort((a, b) => b.routeIds.length - a.routeIds.length || (a.id < b.id ? -1 : 1))[0];
+  const busColour = t.routes.find((r) => r.mode === 'bus')!.colour;
+  const near = (a: TransitStop, b: TransitStop): boolean => Math.hypot(a.at.x - b.at.x, a.at.y - b.at.y) <= 150;
+
+  it('subway and tram names from zoom 5', () => {
+    const tram = busiest('tram');
+    const run = (z: number): StopLabel[] => placeStopLabels(city, at(city, tram.at, z), z, 'rapid', meas, new Placed(), new NameLog());
+    expect(run(4)).toEqual([]);
+    const out = run(5);
+    expect(out.length).toBeGreaterThan(0);
+    for (const l of out) { const m = sm(byId.get(l.stopId)!); expect(m === 'tram' || m === 'underground').toBe(true); expect(byId.get(l.stopId)!.railNode).toBeUndefined(); }
+    if (!out.some((l) => l.stopId === tram.id)) {
+      const cam = at(city, tram.at, 5);
+      const p = cam.toScreen(tram.at.x, tram.at.y);
+      const box = { x0: p.x + 6.5 - 2, y0: p.y - 8, x1: p.x + 6.5 + meas(tram.name, false) + 2, y1: p.y + 8 };
+      expect(out.some((l) => (l.text === tram.name && near(byId.get(l.stopId)!, tram)) || overlap(l.box, box))).toBe(true);
+    }
+  });
+
+  it('bus names from zoom 6', () => {
+    const bus = busiest('bus');
+    const run = (z: number): StopLabel[] => placeStopLabels(city, at(city, bus.at, z), z, 'bus', meas, new Placed(), new NameLog());
+    expect(run(5)).toEqual([]);
+    const out = run(6);
+    expect(out.length).toBeGreaterThan(0);
+    for (const l of out) { expect(sm(byId.get(l.stopId)!)).toBe('bus'); expect(l.colour).toBe(busColour); expect(l.bus).toBe(true); }
+  });
+
+  it('bus names only take free space', () => {
+    const bus = busiest('bus');
+    const placed = new Placed();
+    placed.add({ x0: -1000, y0: -1000, x1: 3000, y1: 3000 });
+    expect(placeStopLabels(city, at(city, bus.at, 6), 6, 'bus', meas, placed, new NameLog())).toEqual([]);
+  });
+
+  it('no repeats within 150 m', () => {
+    const bus = busiest('bus');
+    const cam = at(city, bus.at, 6);
+    const log = new NameLog();
+    for (const n of city.rail.nodes) if (n.station) log.add(n.station.name, n);
+    const placed = new Placed();
+    const out = [...placeStopLabels(city, cam, 6, 'rapid', meas, placed, log), ...placeStopLabels(city, cam, 6, 'bus', meas, placed, log)];
+    expect(out.length).toBeGreaterThan(0);
+    out.forEach((l, i) => {
+      const s = byId.get(l.stopId)!;
+      for (const n of city.rail.nodes) if (n.station?.name === l.text) expect(Math.hypot(n.x - s.at.x, n.y - s.at.y)).toBeGreaterThan(150);
+      for (const o of out.slice(0, i)) if (o.text === l.text) expect(near(byId.get(o.stopId)!, s)).toBe(false);
+    });
+  });
+
+  it('a station name also counts as shown under its base name', () => {
+    const log = new NameLog();
+    const stn = { x: 1000, y: 1000 };
+    log.addStation('Finfield Station', stn);
+    log.addStation('Marlow Central', stn);
+    expect(log.near('Finfield Station', stn, 150)).toBe(true);
+    expect(log.near('Finfield', { x: 1073, y: 1000 }, 150)).toBe(true);
+    expect(log.near('Marlow', { x: 1073, y: 1000 }, 150)).toBe(true);
+    expect(log.near('Finfield', { x: 1300, y: 1000 }, 150)).toBe(false);
+    const stops: TransitStop[] = [{ id: 'u1', name: 'Finfield', at: { x: 3073, y: 3000 }, routeIds: ['r1'] } as unknown as TransitStop];
+    const fake = { size: 6000, transit: { stops, routes: [{ id: 'r1', mode: 'tram', colour: '#000', stopIds: ['u1'] }] } } as unknown as City;
+    const cam = mkCam(fake); cam.flyTo({ x: 3000, y: 3000 }, 6000 / (256 * 2 ** 6));
+    const l2 = new NameLog(); l2.addStation('Finfield Station', { x: 3000, y: 3000 });
+    expect(placeStopLabels(fake, cam, 6, 'rapid', meas, new Placed(), l2)).toEqual([]);
+    expect(placeStopLabels(fake, cam, 6, 'rapid', meas, new Placed(), new NameLog()).length).toBe(1);
+  });
+
+  it('a label wholly off screen never hides a same-named stop on screen', () => {
+    const mk = (id: string): TransitStop => ({ id, name: 'Goldfinch Road', at: { x: 0, y: 0 }, routeIds: ['r1'] }) as unknown as TransitStop;
+    const stops = [mk('a'), mk('b')];
+    const fake = { size: 6000, transit: { stops, routes: [{ id: 'r1', mode: 'tram', colour: '#000', stopIds: ['a', 'b'] }] } } as unknown as City;
+    const cam = mkCam(fake); cam.flyTo({ x: 3000, y: 3000 }, 6000 / (256 * 2 ** 6));
+    const off = cam.toWorld(cam.w + 20, 400), on = cam.toWorld(cam.w - 60, 400);
+    stops[0].at = { x: off.x, y: off.y }; // 'a' sorts first, so it would hide 'b'
+    stops[1].at = { x: on.x, y: on.y };
+    expect(Math.hypot(off.x - on.x, off.y - on.y)).toBeLessThan(150);
+    const out = placeStopLabels(fake, cam, 6, 'rapid', meas, new Placed(), new NameLog());
+    expect(out.map((l) => l.stopId)).toEqual(['b']);
+  });
+
+  it('labels never overlap and are in view', () => {
+    const cam = at(city, busiest('bus').at, 6);
+    const placed = new Placed();
+    const log = new NameLog();
+    const out = [...placeStopLabels(city, cam, 6, 'rapid', meas, placed, log), ...placeStopLabels(city, cam, 6, 'bus', meas, placed, log)];
+    expect(out.length).toBeGreaterThan(0);
+    out.forEach((l, i) => {
+      for (const o of out.slice(0, i)) expect(overlap(l.box, o.box)).toBe(false);
+      const s = byId.get(l.stopId)!, p = cam.toScreen(s.at.x, s.at.y);
+      expect(p.x).toBeGreaterThanOrEqual(-40); expect(p.x).toBeLessThanOrEqual(cam.w + 40);
+      expect(p.y).toBeGreaterThanOrEqual(-40); expect(p.y).toBeLessThanOrEqual(cam.h + 40);
+    });
+  });
+
+  it('busiest stop first', () => {
+    for (const which of ['rapid', 'bus'] as const) {
+      const bus = which === 'bus';
+      const cam = at(city, busiest(bus ? 'bus' : 'tram').at, 6);
+      const out = placeStopLabels(city, cam, 6, which, meas, new Placed(), new NameLog());
+      const placedIds = new Set(out.map((l) => l.stopId));
+      const rank = (a: TransitStop, b: TransitStop): number => b.routeIds.length - a.routeIds.length || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+      const dx = bus ? 2.5 + 1.5 + 3 : 4.5 + 4;
+      for (const c of t.stops) {
+        if (placedIds.has(c.id) || c.railNode !== undefined) continue;
+        const m = sm(c);
+        if ((m === 'bus') !== bus) continue;
+        const p = cam.toScreen(c.at.x, c.at.y);
+        if (p.x < -40 || p.x > cam.w + 40 || p.y < -40 || p.y > cam.h + 40) continue;
+        const box = { x0: p.x + dx - 2, y0: p.y - 8, x1: p.x + dx + meas(c.name, bus) + 2, y1: p.y + 8 };
+        const earlier = out.filter((l) => rank(byId.get(l.stopId)!, c) < 0);
+        if (!out.some((l) => byId.get(l.stopId)!.routeIds.length < c.routeIds.length && overlap(l.box, box))) continue;
+        const blocked = earlier.some((l) => overlap(l.box, box) || (l.text === c.name && near(byId.get(l.stopId)!, c)));
+        expect(blocked).toBe(true);
+      }
+      out.slice(1).forEach((l, i) => expect(rank(byId.get(out[i].stopId)!, byId.get(l.stopId)!)).toBeLessThan(0));
+      expect(out.length).toBeGreaterThan(0);
+    }
+  });
+
+  /** A stub canvas context that records the text drawn, with the font in force. */
+  function recorder(): { ctx: CanvasRenderingContext2D; drawn: { text: string; font: string }[] } {
+    const drawn: { text: string; font: string }[] = [];
+    const st: Record<string, unknown> = {};
+    const ctx = new Proxy(st, {
+      get: (o, k: string) => {
+        if (k === 'measureText') return (txt: string) => ({ width: txt.length * 6 });
+        if (k === 'fillText') return (txt: string) => { drawn.push({ text: txt, font: String(o.font) }); };
+        return k in o ? o[k] : () => undefined;
+      },
+      set: (o, k: string, v) => { o[k] = v; return true; },
+    }) as unknown as CanvasRenderingContext2D;
+    return { ctx, drawn };
+  }
+  const streetNames = (drawn: { text: string; font: string }[]): string[] =>
+    drawn.filter((d) => /(^|\s)(12|10\.5)px/.test(d.font)).map((d) => d.text).sort();
+
+  it('bus stops never displace a street name', () => {
+    const cam = at(city, busiest('bus').at, 6);
+    const a = recorder();
+    drawLabels(a.ctx, city, cam);
+    const bare: City = { ...city, transit: { ...t, routes: t.routes.filter((r) => r.mode !== 'bus'), stops: t.stops.filter((s) => sm(s) !== 'bus') } };
+    const b = recorder();
+    drawLabels(b.ctx, bare, cam);
+    expect(streetNames(a.drawn).length).toBeGreaterThan(0);
+    expect(streetNames(a.drawn)).toEqual(streetNames(b.drawn));
+  });
+
+  it('drawLabels returns the stop names drawn', () => {
+    const r = recorder();
+    const names = drawLabels(r.ctx, city, at(city, busiest('bus').at, 6));
+    expect(names.length).toBeGreaterThan(0);
+    const texts = new Set(r.drawn.map((d) => d.text));
+    for (const n of names) expect(texts.has(n)).toBe(true);
+  });
+
+  it('placement is fast at full size', () => {
+    const big = generateCity(1, { size: 15000 });
+    const cam = at(big, big.centre, 6);
+    let best = Infinity;
+    for (let round = 0; round < 3; round++) {
+      const t0 = performance.now();
+      for (let i = 0; i < 20; i++) placeStopLabels(big, cam, 6, 'bus', meas, new Placed(), new NameLog());
+      best = Math.min(best, (performance.now() - t0) / 20);
+    }
+    expect(best).toBeLessThanOrEqual(5);
+  }, 120_000);
 });
