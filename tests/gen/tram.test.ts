@@ -1,3 +1,4 @@
+import { stationBase } from '../../src/gen/transit/stops';
 import { describe, it, expect, beforeAll } from 'vitest';
 import { generateCity, runPipeline } from '../../src/gen/city';
 import type { Pipeline } from '../../src/gen/city';
@@ -159,7 +160,7 @@ describe('tram routes and stops', () => {
       return fnv1a32(JSON.stringify({ routes, stops }));
     };
     const got = { '1@4000': snap(cities.find(([w]) => w === '1@4000')![1]), '8@15000': snap(cities.find(([w]) => w === '8@15000')![1]) };
-    expect(got).toEqual({ '1@4000': 1400898477, '8@15000': 1546250021 }); // recorded before the stop code moved to stops.ts
+    expect(got).toEqual({ '1@4000': 1400898477, '8@15000': 797354589 }); // re-recorded when stops beside a station dropped " Station" (names only)
   });
 
   it('tram routes are numbered and timed', () => {
@@ -264,10 +265,12 @@ describe('tram routes and stops', () => {
       }
       if (!best) continue;
       found++;
-      // the station's name, unless another tram stop by the same station already has it
-      if (t.name !== best.name) {
-        expect(tramStops(c).some((o) => o.name === best!.name), t.id).toBe(true);
-        expect(t.name.startsWith(best.name), t.id).toBe(false);
+      // the station's base name (no " Station"), unless another tram stop by the same station already has it
+      const base = stationBase(best.name);
+      expect(t.name.endsWith(' Station'), t.id).toBe(false);
+      if (t.name !== base) {
+        expect(tramStops(c).some((o) => o.name === base), t.id).toBe(true);
+        expect(t.name.startsWith(base), t.id).toBe(false);
       }
       const [a, b] = t.id < best.id ? [t.id, best.id] : [best.id, t.id];
       expect(c.transit!.interchanges.some((i) => i.a === a && i.b === b), `${t.id}-${best.id}`).toBe(true);
