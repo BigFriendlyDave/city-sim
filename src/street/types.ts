@@ -15,3 +15,41 @@ export interface Viewpoint {
 export interface Step { to: Viewpoint; heading: number; streetName: string | null }
 /** `left` / `right` are the number ranges of the plots on that side (e.g. "1–15"), or null. */
 export interface PlaceLabel { street: string | null; left: string | null; right: string | null }
+
+export type Roof = 'flat' | 'pitched' | 'hipped';
+/** One building in a scene. `height` is the wall height to the eaves (storeys × storey height); the roof is drawn on top. */
+export interface SceneBuilding {
+  plotId: string;
+  footprint: Vec2[];
+  /** Ground at the lowest footprint corner. */
+  base: number;
+  /** Highest corner − base: the plinth the wall stands on so it neither floats nor sinks. */
+  plinth: number;
+  height: number;
+  storeys: number;
+  roof: Roof;
+  /** #rrggbb */
+  wall: string;
+  roofColour: string;
+  windows: { perStorey: number };
+  /** Doors on the front (footprint edge 0→1), labelled with the house or close number from the plot's address ('' if it has none). */
+  doors: { at: Vec2; label: string }[];
+  /** Business name on a shop front. */
+  sign: string | null;
+}
+/** `z` is per point: ground, or the deck height on a bridge. */
+export interface SceneRoad { pts: Vec2[]; z: number[]; width: number; pavement: number; bridge: boolean; name: string | null }
+export interface SceneLine { kind: 'rail' | 'tram'; pts: Vec2[]; z: number[] }
+export interface SceneMarker { kind: 'station' | 'tram_stop' | 'bus_stop' | 'street_sign'; at: Vec2; z: number; text: string }
+export interface SceneWater { polygon: Vec2[]; level: number }
+export interface Scene {
+  centre: Vec2;
+  radius: number;
+  /** Ground heights on a square grid, row-major (y rows): z[j * n + i] is at (x0 + i * step, y0 + j * step). */
+  ground: { x0: number; y0: number; step: number; n: number; z: Float32Array };
+  buildings: SceneBuilding[];
+  roads: SceneRoad[];
+  lines: SceneLine[];
+  water: SceneWater[];
+  markers: SceneMarker[];
+}
