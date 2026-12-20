@@ -20,10 +20,15 @@ export interface Population {
   surname: Uint16Array;     // index into SURNAMES_P
   occupation: Uint8Array;   // index into OCCUPATIONS
   work: Int32Array;         // index into city.businesses, -1 if none (Task 4)
-  study: Int32Array;        // school business index or university index, -1 (Task 4)
+  study: Int32Array;        // index into city.businesses: the school, or the main building of the university; -1 if none
   /** Per (plot, dwelling): first person index; length is the number of dwellings + 1. Dwelling k of plot p is slot homeKey[p] + k. */
   homeStart: Uint32Array;
   /** Per plot: first slot in homeStart; length is the number of plots + 1. */
   homeKey: Uint32Array;
   relStart: Uint32Array; relTo: Uint32Array; relKind: Uint8Array; // family links, CSR (Task 4)
 }
+
+/** A family link a -> b: b is a's parent, a's child, or a's sibling. Stored in relKind by index into REL_KINDS. */
+export type RelKind = 'parent' | 'child' | 'sibling';
+export const REL_KINDS: readonly RelKind[] = ['parent', 'child', 'sibling'];
+export const REL_PARENT = 0, REL_CHILD = 1, REL_SIBLING = 2;

@@ -126,3 +126,13 @@ export function buildBusinesses(seed: number, plots: Plot[], streets: Street[], 
   out.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   return out;
 }
+
+/** The size range a business's own `size` was drawn from (its kind, and for schools, councils and campus buildings, which one). */
+export function sizeRange(b: Business, plot: Plot): Range {
+  switch (b.kind) {
+    case 'school': return b.trade === 'secondary school' ? SIZE.academy : SIZE.school;
+    case 'council': return b.name === 'City Chambers' ? SIZE.chambers : SIZE.council;
+    case 'university': return CAMPUS_SIZE[plot.campus?.use ?? 'main'];
+    default: return SIZE[b.kind];
+  }
+}
