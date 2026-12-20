@@ -11,7 +11,7 @@ import type { BuildingType, City } from '../../src/model/types';
 import { planHome } from '../../src/homes/plan';
 import { planFurniture, swingIn } from '../../src/homes/furniture';
 import { BED_KINDS } from '../../src/homes/furniture';
-import { BABY_ITEMS, FILLER_TAGS, SCHOOL_ITEMS, WORK_ITEMS } from '../../src/homes/thingsdata';
+import { BABY_ITEMS, FILLER_TAGS, ROOM_THINGS, SCHOOL_ITEMS, WORK_ITEMS } from '../../src/homes/thingsdata';
 import type { HomePlan, Rect } from '../../src/homes/types';
 
 interface World { city: City; pop: Population }
@@ -169,13 +169,14 @@ describe('planHome furniture', () => {
 });
 
 describe('planHome belongings', () => {
-  it('each room has 4-12 things (halls, utility rooms and box rooms 2-12); each resident owns at least one', () => {
+  it('each room has 4-12 things (halls, utility rooms, box rooms and spare rooms 2-12); each resident owns at least one', () => {
     const bad: string[] = [];
     for (const { plan, w, pi, d } of picks) {
       const tag = `${w.city.plots[pi].id}.${d}`;
       for (const room of plan.rooms) {
         const n = plan.things.filter((t) => t.room === room.id).length;
-        const lo = room.kind === 'hall' || room.kind === 'utility' || room.kind === 'box_room' ? 2 : 4;
+        const spare = !room.sleeps.length && (room.kind === 'bedroom' || room.kind === 'study_bedroom');
+        const lo = spare || room.kind === 'hall' || room.kind === 'utility' || room.kind === 'box_room' ? 2 : 4;
         if (n < lo || n > 12) bad.push(`${tag}: ${room.id} ${room.kind} has ${n} things`);
       }
       for (const t of plan.things) if (!plan.rooms.some((r) => r.id === t.room)) bad.push(`${tag}: thing in unknown room`);
@@ -290,6 +291,31 @@ describe('planHome spare rooms and household-aware filler', () => {
 });
 
 describe('planHome as a whole', () => {
+  it('entrance clutter lies only in the hall with the front door; filler does not repeat within a home (study bedrooms aside) and nothing repeats within a room', () => {
+    const entrance = new Set(ROOM_THINGS.hall);
+    let wrongHall = 0, homeRepeats = 0, roomRepeats = 0;
+    for (const { plan } of picks) {
+      const front = plan.doors.find((d) => d.between[1] === 'outside') ?? plan.doors.find((d) => d.between[1] === 'stair');
+      const filler = plan.things.filter((t) => t.owner === undefined);
+      // halls flats: five study bedrooms need more than one list holds, so each student may have their own desk lamp
+      const kindOf = new Map(plan.rooms.map((r) => [r.id, r.kind]));
+      const shared = filler.filter((t) => kindOf.get(t.room) !== 'study_bedroom');
+      for (const t of filler) if (entrance.has(t.what) && t.room !== front?.between[0]) wrongHall++;
+      homeRepeats += shared.length - new Set(shared.map((t) => t.what)).size;
+      for (const r of plan.rooms) {
+        const mine = plan.things.filter((t) => t.room === r.id);
+        roomRepeats += mine.length - new Set(mine.map((t) => t.what)).size;
+      }
+    }
+    expect(wrongHall).toBe(0);
+    expect(homeRepeats).toBe(0);
+    expect(roomRepeats).toBe(0);
+  });
+
+  it('nothing personal is worded as stuck on the fridge (it lies in a bedroom)', () => {
+    for (const { plan } of picks) for (const t of plan.things) if (t.owner !== undefined) expect(t.what).not.toMatch(/fridge/);
+  });
+
   it('is deterministic, whatever order homes are asked for (Review Focus 5)', () => {
     const a = picks[3], b = picks[40];
     const fresh = (p: Pick): HomePlan => planHome(p.w.city, p.w.pop, p.pi, p.d);

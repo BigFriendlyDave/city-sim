@@ -67,7 +67,7 @@ export const SCHOOL_ITEMS: readonly string[] = [
   'a school tie', 'a pencil case full of felt tips', 'a project folder',
 ];
 export const WORK_ITEMS: readonly string[] = [
-  'a work lanyard', 'a packed lunch box', 'a set of work keys', 'a pair of steel-toe boots', 'a work rota on the fridge', 'a hi-vis jacket', 'a work phone on charge',
+  'a work lanyard', 'a packed lunch box', 'a set of work keys', 'a pair of steel-toe boots', 'a work rota folded in a jacket pocket', 'a hi-vis jacket', 'a work phone on charge',
   'a pay slip in an envelope', 'a travel pass',
 ];
 export const STUDY_ITEMS: readonly string[] = [
@@ -91,7 +91,14 @@ export const WORK_MENTIONS: readonly string[] = [
 ];
 /** Items that name a relative living elsewhere; `{p}` is their name. */
 export const RELATIVE_MENTIONS: readonly string[] = [
-  'a framed photo of {p}', 'a birthday card from {p}', 'a postcard from {p}', 'a letter from {p}', 'a drawing made by {p}', 'a phone number for {p} on the fridge',
+  'a framed photo of {p}', 'a birthday card from {p}', 'a postcard from {p}', 'a letter from {p}', 'a drawing made by {p}', 'a phone number for {p} on a scrap of paper',
+];
+
+/** Filler for a hall without the front door: an upstairs landing, or a small lobby inside the flat. */
+export const LANDING_THINGS: readonly string[] = [
+  'a laundry basket at the top of the stairs', 'a framed print on the wall', 'a linen cupboard', 'a small table with a lamp', 'a stack of clean towels',
+  'a smoke alarm with a blinking light', 'a radiator with socks drying on it', 'a pile of books waiting to go back', 'a rug that slides about',
+  'a spare light bulb on the windowsill', 'a basket of odd shoes', 'a family photo on the wall',
 ];
 
 /** Filler for a bedroom nobody sleeps in (it has a spare bed). */
@@ -99,6 +106,8 @@ export const SPARE_THINGS: readonly string[] = [
   'a spare duvet folded on the end of the bed', 'a pile of cardboard boxes', 'an ironing board', 'a sewing machine under a cover', 'an exercise bike',
   'a suitcase on top of the wardrobe', 'a clothes airer', 'a basket of ironing', 'a box of christmas decorations', 'a pile of old magazines',
   'a spare lamp', 'a stack of board games', 'a rolled-up yoga mat', 'a vacuum cleaner', 'a box of paperwork', 'a set of clean towels',
+  'a bare mattress protector', 'a box of old school reports', 'a guitar with a broken string', 'a pile of coats for the charity shop',
+  'a wardrobe of out-of-season clothes', 'a framed certificate propped against the wall', 'a broken chair waiting to be fixed', 'a box of old cables',
 ];
 
 /** Filler that only suits some households: shown only when the household has a child (under 16), an infant (under 3) or an older person (65 or over). */

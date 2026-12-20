@@ -345,6 +345,10 @@ try {
   await openPlan();
   await page.click('#floorplan .fpclose');
   assert(await page.locator('#floorplan').isHidden(), 'the close button closes the plan');
+  await page.locator('#panel .residents a.floorlink').first().click();
+  await openPlan();
+  await page.locator('#floorplan').click({ position: { x: 5, y: 5 } });
+  assert(await page.locator('#floorplan').isHidden(), 'a click on the backdrop closes the plan');
   // "Loading…" shows at once, and a plan closed before its answer arrives stays closed
   const loadingText = await page.evaluate(() => {
     document.querySelector('#panel .residents a.floorlink').click();

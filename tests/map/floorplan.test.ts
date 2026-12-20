@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { floorSvg } from '../../src/map/floorplan';
+import { floorSvg, ROOM_LABELS, roomLabels } from '../../src/map/floorplan';
 import type { HomeView } from '../../src/homes/types';
 
 const view = (over: Partial<HomeView> = {}): HomeView => ({
@@ -50,5 +50,17 @@ describe('floorSvg', () => {
     const s = floorSvg(view(), 0, {});
     expect(s).toContain('A &lt;B&gt; &amp; C');
     expect(s).not.toContain('<B>');
+  });
+  it('numbers rooms of a kind that occurs more than once (Bedroom 1, Bedroom 2), in plan order', () => {
+    const v = view({ rooms: [
+      { id: 'r0', kind: 'kitchen_living', floor: 0, rect: { x: 0, y: 0, w: 6, h: 4 }, sleeps: [] },
+      { id: 'r1', kind: 'bedroom', floor: 0, rect: { x: 0, y: 4, w: 3, h: 4 }, sleeps: [0] },
+      { id: 'r2', kind: 'bedroom', floor: 0, rect: { x: 3, y: 4, w: 3, h: 4 }, sleeps: [] },
+    ] });
+    expect(roomLabels(v)).toEqual({ r0: ROOM_LABELS.kitchen_living, r1: 'Bedroom 1', r2: 'Bedroom 2' });
+    const svg = floorSvg(v, 0, {});
+    expect(svg).toContain('>Bedroom 1</text>');
+    expect(svg).toContain('>Bedroom 2</text>');
+    expect(roomLabels(view())).toEqual({ r0: ROOM_LABELS.kitchen_living, r1: 'Bedroom' });
   });
 });

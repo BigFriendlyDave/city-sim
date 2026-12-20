@@ -6,7 +6,7 @@ import { LIST_COLLAPSE_OVER, mergeResults, occupationLabel, staffLabel, workplac
 import type { SearchResult } from './search';
 import type { PersonCard } from '../people/query';
 import type { HomeView } from '../homes/types';
-import { floorSvg, furnitureLabel, ROOM_LABELS } from './floorplan';
+import { floorSvg, furnitureLabel, roomLabels } from './floorplan';
 import { journeyRows, type StopInfo } from './transit';
 import { makeStatsLine, TRANSIT_FAILED_NOTE } from './stats';
 import type { Journey } from '../transit/planner';
@@ -181,6 +181,8 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
   bar.append(seed, cityName, btn, searchWrap, journeyBtn);
   root.append(bar, jbox, stats, panel, overlay);
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !overlay.hidden) closeHome(); });
+  // a click on the backdrop (outside the plan's box) closes it too
+  overlay.addEventListener('click', (e) => { if (e.target === overlay) closeHome(); });
 
   const submitSeed = (): void => hooks.newCity(seed.value);
   btn.addEventListener('click', submitSeed);
@@ -227,7 +229,8 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
       body.append(plan, side);
       box.append(tabs, body);
       const back = (): void => openHome(plotId, dwelling);
-      const roomName = (id: string): string => { const r = view.rooms.find((q) => q.id === id); return r ? ROOM_LABELS[r.kind] : id; };
+      const labels = roomLabels(view);
+      const roomName = (id: string): string => labels[id] ?? id;
       const draw = (): void => {
         plan.innerHTML = floorSvg(view, floor, { selectedRoom: room });
         tabs.textContent = '';

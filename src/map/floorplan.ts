@@ -8,6 +8,20 @@ export const ROOM_LABELS: Readonly<Record<RoomKind, string>> = {
   bathroom: 'Bathroom', hall: 'Hall', dining: 'Dining room', utility: 'Utility', box_room: 'Box room',
 };
 
+/** Each room's label; a kind that occurs more than once in the home is numbered in plan order ("Bedroom 1", "Bedroom 2"). */
+export function roomLabels(view: Pick<HomeView, 'rooms'>): Record<string, string> {
+  const total = new Map<RoomKind, number>(), seen = new Map<RoomKind, number>();
+  for (const r of view.rooms) total.set(r.kind, (total.get(r.kind) ?? 0) + 1);
+  const out: Record<string, string> = {};
+  for (const r of view.rooms) {
+    const base = ROOM_LABELS[r.kind] ?? r.kind;
+    const k = (seen.get(r.kind) ?? 0) + 1;
+    seen.set(r.kind, k);
+    out[r.id] = (total.get(r.kind) ?? 0) > 1 ? `${base} ${k}` : base;
+  }
+  return out;
+}
+
 const esc = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const n = (v: number): string => String(Math.round(v * 100) / 100);
 
@@ -22,6 +36,7 @@ export function floorSvg(view: HomeView, floor: number, opts: { selectedRoom?: s
   const box = (r: Rect): string => `x="${n(X(r.x))}" y="${n(Y(r.y))}" width="${n(r.w * s)}" height="${n(r.h * s)}"`;
   const rooms = view.rooms.filter((r) => r.floor === floor);
   const ids = new Set(rooms.map((r) => r.id));
+  const labels = roomLabels(view);
   const out: string[] = [`<svg xmlns="http://www.w3.org/2000/svg" width="${n(o.w * s)}" height="${n(o.h * s)}" viewBox="0 0 ${n(o.w * s)} ${n(o.h * s)}" font-family="sans-serif">`];
   for (const r of rooms) {
     const sel = opts.selectedRoom === r.id;
@@ -43,7 +58,7 @@ export function floorSvg(view: HomeView, floor: number, opts: { selectedRoom?: s
   }
   for (const r of rooms) {
     const fs = Math.max(9, Math.min(12, r.rect.h * s / 4));
-    out.push(`<text x="${n(X(r.rect.x + r.rect.w / 2))}" y="${n(Y(r.rect.y) + fs + 3)}" font-size="${n(fs)}" text-anchor="middle" fill="#333" pointer-events="none">${esc(ROOM_LABELS[r.kind] ?? r.kind)}</text>`);
+    out.push(`<text x="${n(X(r.rect.x + r.rect.w / 2))}" y="${n(Y(r.rect.y) + fs + 3)}" font-size="${n(fs)}" text-anchor="middle" fill="#333" pointer-events="none">${esc(labels[r.id])}</text>`);
   }
   out.push('</svg>');
   return out.join('');
