@@ -76,14 +76,16 @@ export const STEM_POOL: readonly string[] = (() => {
 
 const notReal = (w: string): boolean => !w.toLowerCase().split(/\s+/).some((x) => REAL_GLASGOW.includes(x));
 
-/** Common Scottish surnames (building and college names), real Glasgow names removed. */
+/** Common Scottish surnames (building and college names), real Glasgow names removed; Anderson and Boyd are left out
+ * (founders' names of real Glasgow institutions). */
 export const SURNAMES: readonly string[] = [
-  'Allan', 'Anderson', 'Baird', 'Barclay', 'Black', 'Blair', 'Boyd', 'Brodie', 'Bruce', 'Cameron', 'Campbell',
+  'Allan', 'Baird', 'Barclay', 'Black', 'Blair', 'Brodie', 'Bruce', 'Cameron', 'Campbell',
   'Chalmers', 'Cowan', 'Crawford', 'Cumming', 'Dewar', 'Donaldson', 'Douglas', 'Drummond', 'Duncan', 'Dunlop',
   'Erskine', 'Ferguson', 'Forbes', 'Fraser', 'Gilmour', 'Graham', 'Grant', 'Gray', 'Henderson', 'Hunter', 'Innes',
   'Kerr', 'Lamont', 'Lindsay', 'Mackay', 'Mackenzie', 'MacLean', 'MacLeod', 'Maxwell', 'Melville', 'Menzies',
   'Morrison', 'Muir', 'Munro', 'Murray', 'Napier', 'Ogilvie', 'Paterson', 'Rankin', 'Reid', 'Ritchie', 'Robertson',
-  'Ross', 'Scott', 'Sinclair', 'Stewart', 'Sutherland', 'Thomson', 'Wallace', 'Watson', 'Young',
+  'Ross', 'Scott', 'Sinclair', 'Stewart', 'Sutherland', 'Thomson', 'Wallace', 'Watson', 'Young', 'Laidlaw',
+  'Rutherford',
 ].filter(notReal);
 
 /** University subjects, plain English (department and building names), real Glasgow names removed. */

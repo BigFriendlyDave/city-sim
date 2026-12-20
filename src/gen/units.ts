@@ -158,4 +158,3 @@ export function subUnits(p: Plot): string[] {
   }
   return [];
 }
-

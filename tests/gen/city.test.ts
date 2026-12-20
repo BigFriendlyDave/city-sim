@@ -52,7 +52,7 @@ describe('generateCity', () => {
     mutate('campus departments', () => { cp.campus!.departments.push('x'); }, () => { cp.campus!.departments.pop(); });
     const hp = c.plots.find((q) => q.campus?.use === 'halls')!;
     mutate('campus beds', () => { hp.campus!.beds += 1; }, () => { hp.campus!.beds -= 1; });
-  });
+  }, 60_000); // builds a city: slow under a full parallel run
 
   it('reports stages in order and ends with done, 1', () => {
     const seen: [string, number][] = [];
@@ -65,13 +65,14 @@ describe('generateCity', () => {
     expect(c.stats.dwellings).toBeGreaterThan(0);
     expect(c.stats.businessUnits).toBeGreaterThan(0);
     expect(c.transfers.length).toBeGreaterThan(0);
-  });
+  }, 60_000); // builds a city: slow under a full parallel run
 
   it('stages up to units are unchanged', () => {
     // re-recorded when universities became street-naming landmarks (street names and ids change, so plots follow), and
     // again when universities joined the plots (campus buildings and halls; the digest now covers the city name,
-    // universities and each plot's campus record)
-    for (const [seed, size, h] of [[1, 4000, 569854387], [1, 6000, 136343289], [4, 6000, 4049959848]]) {
+    // universities and each plot's campus record), and again when Anderson and Boyd left the building surnames and
+    // edge halls kept to housing and centre districts (campus names and hall positions)
+    for (const [seed, size, h] of [[1, 4000, 631932974], [1, 6000, 190339021], [4, 6000, 1859165742]]) {
       expect(hashCity({ ...generateCity(seed, { size }), version: 3, transit: null }), `${seed}@${size}`).toBe(h);
     }
   }, 600_000);

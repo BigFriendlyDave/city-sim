@@ -234,11 +234,32 @@ describe('universities', () => {
   it('search finds a university', () => {
     expect(city.universities.length).toBeGreaterThan(0);
     for (const u of city.universities) {
-      const hit = idx.search(u.name, 20).find((r) => r.label === u.name && r.plotId === undefined && r.stopId === undefined);
+      const hit = idx.search(u.name, 20).find((r) => r.label === u.name);
       expect(hit, u.name).toBeTruthy();
-      expect(hit!.at).toEqual(u.cores[0].at);
     }
     expect(idx.search('university of', 20).some((r) => r.label === city.universities[0].name)).toBe(true);
+  });
+
+  it('a university result opens its main building (the one nearest the main core)', () => {
+    for (const u of city.universities) {
+      const mains = city.plots.filter((p) => p.campus?.use === 'main' && p.campus.universityId === u.id);
+      expect(mains.length, u.name).toBeGreaterThan(0);
+      const centre = (p: Plot) => ({ x: p.footprint.reduce((a, v) => a + v.x, 0) / p.footprint.length, y: p.footprint.reduce((a, v) => a + v.y, 0) / p.footprint.length });
+      const main = [...mains].sort((a, b) => dist(centre(a), u.cores[0].at) - dist(centre(b), u.cores[0].at))[0];
+      const hit = idx.search(u.name, 20).find((r) => r.label === u.name)!;
+      expect(hit.plotId, u.name).toBe(main.id);
+      expect(dist(hit.at, centre(main))).toBeLessThan(1e-6);
+    }
+  });
+
+  it('a university is found without its leading "University of"', () => {
+    for (const u of city.universities) {
+      const m = /^University of (.+)$/.exec(u.name);
+      if (!m) continue;
+      const bare = m[1].toLowerCase();
+      expect(idx.search(bare, 20).some((r) => r.label === u.name), bare).toBe(true);
+    }
+    expect(city.universities.some((u) => u.name.startsWith('University of '))).toBe(true);
   });
 
   it('search finds a department in each of its buildings', () => {

@@ -106,12 +106,22 @@ export class SearchIndex {
       const mid = s.line[Math.floor(s.line.length / 2)];
       out.push({ key: k, label: s.name, at: { x: mid.x, y: mid.y }, streetId: s.id });
     }
-    // a university at its main core; each subject at every building that houses it
+    // a university at its main building (the one nearest its main core), else at that core; keyed on its name and on
+    // its name without a leading "University of"; each subject at every building that houses it
     const uniName = new Map<string, string>();
     for (const u of city.universities) {
       uniName.set(u.id, u.name);
-      const k = norm(u.name);
-      if (k && u.cores.length) out.push({ key: k, label: u.name, at: { x: u.cores[0].at.x, y: u.cores[0].at.y }, universityId: u.id });
+      if (!u.cores.length) continue;
+      const core = u.cores[0].at;
+      let main: Plot | undefined, mainAt: Vec2 | undefined, best = Infinity;
+      for (const p of city.plots) {
+        if (p.campus?.use !== 'main' || p.campus.universityId !== u.id) continue;
+        const c = plotCentre(p), d = Math.hypot(c.x - core.x, c.y - core.y);
+        if (d < best) { best = d; main = p; mainAt = c; }
+      }
+      const at = mainAt ?? { x: core.x, y: core.y };
+      const keys = new Set([norm(u.name), norm(u.name.replace(/^University of\s+/i, ''))]);
+      for (const k of keys) if (k) out.push({ key: k, label: u.name, at, plot: main, universityId: u.id });
     }
     for (const p of city.plots) {
       if (!p.campus) continue;

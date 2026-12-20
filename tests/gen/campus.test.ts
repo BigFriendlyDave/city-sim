@@ -186,7 +186,10 @@ describe('campus buildings', () => {
       for (const x of mine) {
         if (x.campus!.use === 'department') expect(x.campus!.departments.length).toBeGreaterThanOrEqual(1);
         else if (x.campus!.use !== 'main') expect(x.campus!.departments).toEqual([]);
-        expect(x.campus!.beds).toBe(x.campus!.use === 'halls' ? x.campus!.beds : 0);
+        if (x.campus!.use === 'halls') {
+          expect(x.campus!.beds, x.address.name).toBeGreaterThanOrEqual(150);
+          expect(x.campus!.beds, x.address.name).toBeLessThanOrEqual(400);
+        } else expect(x.campus!.beds, x.address.name).toBe(0);
       }
       expect(ofUse(mine, 'main').some((m) => m.campus!.departments.length >= 1), u.name).toBe(true);
       if (size === DEFAULT_SIZE) expect(mine.some((x) => x.campus!.departments.length >= 2), u.name).toBe(true);
@@ -235,6 +238,17 @@ describe('campus buildings', () => {
       return d >= 600 && d <= 1500 && (t === 'tenement' || t === 'terrace' || t === 'scheme');
     });
     expect(out.length).toBeGreaterThanOrEqual(1);
+  }, T);
+
+  it.each(ALL)('halls stand in housing or centre districts, seed %i size %i', (seed, size) => {
+    const p = build(seed, size);
+    const ok = new Set(['centre', 'tenement', 'terrace', 'villa', 'scheme', 'estate']);
+    for (const x of p.plots) {
+      if (x.campus?.use !== 'halls') continue;
+      const c = centreOf(x);
+      const t = p.districts.find((d) => d.id === p.districtAt(c.x, c.y))?.type;
+      expect(ok.has(t ?? ''), `${x.address.name} in ${t}`).toBe(true);
+    }
   }, T);
 
   it.each(ALL)('every campus plot is addressed on its street, seed %i size %i', (seed, size) => {

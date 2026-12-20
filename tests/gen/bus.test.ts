@@ -256,7 +256,7 @@ describe('bus routes and stops', () => {
           return best;
         };
         gaps.forEach((g, j) => {
-          expect(g, `${what} ${r.id}`).toBeGreaterThanOrEqual(200);
+          expect(g, `${what} ${r.id}`).toBeGreaterThanOrEqual(200 - 1e-6); // the test sums the track in its own order: float slack
           if (g > 700) expect(longestRun(idx[j], idx[j + 1]), `${what} ${r.id} gap ${j}`).toBeGreaterThan(400);
         });
         all.push(...gaps);

@@ -27,8 +27,9 @@ const FAR_FROM = 9000;
 /** Far halls: distance band (m x k) from every core, and the district types they may stand in. */
 const FAR_BAND: [number, number] = [600, 1500];
 const FAR_TYPES: ReadonlySet<DistrictType> = new Set<DistrictType>(['tenement', 'terrace', 'scheme']);
-/** Edge halls: distance band from the nearest core, as fractions of SPREAD_R. */
+/** Edge halls: distance band from the nearest core, as fractions of SPREAD_R, and the district types they may stand in. */
 const EDGE_BAND: [number, number] = [0.75, 1.3];
+const EDGE_TYPES: ReadonlySet<DistrictType> = new Set<DistrictType>(['centre', 'tenement', 'terrace', 'villa', 'scheme', 'estate']);
 /** Main building and library footprints (m): larger than SPEC.university, passed as explicit dims. */
 const MAIN_W: [number, number] = [60, 90], MAIN_D: [number, number] = [40, 60];
 const LIB_W: [number, number] = [35, 50], LIB_D: [number, number] = [35, 50];
@@ -169,7 +170,7 @@ export function placeCampuses(w: PlotWorld): void {
       if (!ok && ci > 0) collegeNames.push({ name, at: c.at });
     });
 
-    // library, union and sports centre by the main core
+    // library, union and sports centre by the main core: inside CORE_R if anything fits there, else anywhere within SPREAD_R
     const main = u.cores[0].at;
     const coreCands = frontages(main, spread, uni.w[0]);
     const inCore = (p: Vec2): boolean => dist(p, main) <= core;
@@ -252,7 +253,11 @@ export function placeCampuses(w: PlotWorld): void {
       halls += far;
     }
     const [eLo, eHi] = [EDGE_BAND[0] * spread, EDGE_BAND[1] * spread];
-    const edgeOk = (p: Vec2): boolean => { const d = nearCore(p); return d >= eLo && d <= eHi; };
+    const edgeOk = (p: Vec2, did: number): boolean => {
+      const d = nearCore(p);
+      const t = w.dById.get(did)?.type;
+      return d >= eLo && d <= eHi && t !== undefined && EDGE_TYPES.has(t);
+    };
     const edgeCands = u.cores.map((c) => frontages(c.at, eHi, hallSpec.w[0]).filter((x) => x.d >= eLo - 60));
     for (let t = 0; t < SPREAD_DRAWS && halls < hallsWant; t++) {
       const list = edgeCands[t % edgeCands.length];
