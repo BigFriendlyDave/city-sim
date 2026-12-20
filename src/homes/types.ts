@@ -27,3 +27,16 @@ export interface FloorPlan {
   /** What the front door opens onto: the street (houses) or a common close and stair (every kind of flat). */
   frontage: 'street' | 'close';
 }
+
+/** One piece of furniture. `occupants` (beds only) holds the person indices who sleep in it. */
+export interface Furniture { room: string; kind: string; rect: Rect; occupants?: number[] }
+
+/** One everyday belonging. `mentions` points at a person (a relative in another home) or a business (the owner's workplace). */
+export interface Thing {
+  room: string;
+  what: string;
+  owner?: number;
+  mentions?: { kind: 'person' | 'business'; index: number };
+}
+
+export interface HomePlan extends FloorPlan { furniture: Furniture[]; things: Thing[] }

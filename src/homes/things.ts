@@ -1,0 +1,68 @@
+import type { Rng } from '../core/rng';
+import { isReal } from '../gen/names';
+import type { City } from '../model/types';
+import { relativesOf } from '../people/family';
+import { personName } from '../people/register';
+import { OCC_INFANT, OCC_PUPIL, OCC_RETIRED, OCC_STUDENT, OCC_WORKER } from '../people/types';
+import type { Population } from '../people/types';
+import type { FloorPlan, Thing } from './types';
+import {
+  ADULT_ITEMS, AT_HOME_ITEMS, BABY_ITEMS, CHILD_ITEMS, ELDER_ITEMS, RELATIVE_MENTIONS, RETIRED_ITEMS, ROOM_THINGS, SCHOOL_ITEMS,
+  STUDY_ITEMS, TEEN_ITEMS, WORK_ITEMS, WORK_MENTIONS,
+} from './thingsdata';
+
+// Belongings: personal items go in the room where their owner sleeps (a core item by occupation, often an item that
+// names a real link, an extra by age); every room is then filled up from its kind's list to 4-12 things (2-12 for
+// halls, utility rooms and box rooms).
+
+/** Chance that a resident with something to mention has an item that mentions it. */
+const MENTION = 0.45;
+const MAX = 12;
+
+function shuffled<T>(a: readonly T[], rng: Rng): T[] {
+  const b = a.slice();
+  for (let i = b.length - 1; i > 0; i--) { const j = rng.int(0, i); [b[i], b[j]] = [b[j], b[i]]; }
+  return b;
+}
+
+/** The items one resident owns, most important first. */
+function personal(city: City, pop: Population, i: number, rng: Rng): Omit<Thing, 'room' | 'owner'>[] {
+  const out: Omit<Thing, 'room' | 'owner'>[] = [];
+  const occ = pop.occupation[i], age = pop.age[i];
+  // a link worth mentioning: a relative in another home, or the workplace
+  const rel = relativesOf(pop, i).filter((r) => (pop.plot[r.i] !== pop.plot[i] || pop.dwelling[r.i] !== pop.dwelling[i]) && !isReal(personName(pop, r.i)));
+  const b = pop.work[i] >= 0 && occ === OCC_WORKER ? city.businesses[pop.work[i]] : undefined;
+  const biz = b && !isReal(b.name) ? b : undefined;
+  let mention: Omit<Thing, 'room' | 'owner'> | null = null;
+  if ((rel.length || biz) && rng.chance(MENTION)) {
+    if (biz && (!rel.length || rng.chance(0.5))) mention = { what: rng.pick(WORK_MENTIONS).replace('{b}', biz.name), mentions: { kind: 'business', index: pop.work[i] } };
+    else { const r = rng.pick(rel); mention = { what: rng.pick(RELATIVE_MENTIONS).replace('{p}', personName(pop, r.i)), mentions: { kind: 'person', index: r.i } }; }
+  }
+  const core = occ === OCC_INFANT ? BABY_ITEMS : occ === OCC_PUPIL ? SCHOOL_ITEMS : occ === OCC_STUDENT ? STUDY_ITEMS
+    : occ === OCC_WORKER ? WORK_ITEMS : occ === OCC_RETIRED ? RETIRED_ITEMS : AT_HOME_ITEMS;
+  if (!(mention && mention.mentions!.kind === 'business')) out.push({ what: rng.pick(core) });
+  if (mention) out.push(mention);
+  if (occ !== OCC_INFANT) out.push({ what: rng.pick(age < 12 ? CHILD_ITEMS : age < 18 ? TEEN_ITEMS : age < 70 ? ADULT_ITEMS : ELDER_ITEMS) });
+  return out;
+}
+
+export function planThings(city: City, pop: Population, plan: FloorPlan, rng: Rng): Thing[] {
+  const out: Thing[] = [];
+  for (const room of plan.rooms) {
+    const mine: Thing[] = [];
+    // each sleeper's first item before anyone's second, so a crowded room never drops a resident
+    const per = room.sleeps.map((i) => personal(city, pop, i, rng).map((t): Thing => ({ room: room.id, ...t, owner: i })));
+    for (let k = 0; k < 3; k++) for (const list of per) if (list[k]) mine.push(list[k]);
+    const own = new Set<string>();
+    const kept = mine.filter((t) => !own.has(`${t.owner}|${t.what}`) && own.add(`${t.owner}|${t.what}`)).slice(0, MAX);
+    const seen = new Set<string>(kept.map((t) => t.what));
+    const lo = room.kind === 'hall' || room.kind === 'utility' || room.kind === 'box_room' ? 2 : 4;
+    const want = Math.max(kept.length, rng.int(lo, 9));
+    for (const what of shuffled(ROOM_THINGS[room.kind], rng)) {
+      if (kept.length >= want) break;
+      if (!seen.has(what)) { seen.add(what); kept.push({ room: room.id, what }); }
+    }
+    out.push(...kept);
+  }
+  return out;
+}
