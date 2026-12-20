@@ -36,6 +36,10 @@ function plotSize(w: World, pi: number): { W: number; D: number } {
 
 const inside = (r: Rect, o: Rect): boolean =>
   r.x >= o.x - EPS && r.y >= o.y - EPS && r.x + r.w <= o.x + o.w + EPS && r.y + r.h <= o.y + o.h + EPS;
+const within = (r: Rect, x: number, y: number, e = 1e-6): boolean => x >= r.x - e && x <= r.x + r.w + e && y >= r.y - e && y <= r.y + r.h + e;
+/** The point lies on the rectangle's boundary (on one of its four walls). */
+const onWall = (r: Rect, x: number, y: number, e = 1e-6): boolean =>
+  within(r, x, y, e) && (Math.abs(x - r.x) < e || Math.abs(x - r.x - r.w) < e || Math.abs(y - r.y) < e || Math.abs(y - r.y - r.h) < e);
 const overlap = (a: Rect, b: Rect): number =>
   Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
 
@@ -61,9 +65,22 @@ function problems(w: World, pi: number, d: number, p: FloorPlan): string[] {
   // reachability: from 'outside' for a house, from the common 'stair' for a flat; in a house the stair joins floors
   const adj = new Map<string, string[]>();
   const link = (a: string, b: string): void => { (adj.get(a) ?? adj.set(a, []).get(a)!).push(b); (adj.get(b) ?? adj.set(b, []).get(b)!).push(a); };
+  const byId = new Map(p.rooms.map((r) => [r.id, r]));
   for (const dr of p.doors) {
-    if (!ids.has(dr.between[0])) out.push(`${tag}: door names unknown room ${dr.between[0]}`);
+    const a = byId.get(dr.between[0]);
+    if (!a) { out.push(`${tag}: door names unknown room ${dr.between[0]}`); continue; }
     link(dr.between[0], dr.between[1]);
+    const at = `${tag}: door ${dr.between.join('-')} at (${dr.x.toFixed(2)}, ${dr.y.toFixed(2)})`;
+    if (dr.floor !== a.floor) out.push(`${at} on floor ${dr.floor}, room on ${a.floor}`);
+    const b = byId.get(dr.between[1]);
+    if (b) {
+      // an inner door: on the wall the two rooms share
+      if (b.floor !== dr.floor) out.push(`${at} on floor ${dr.floor}, room on ${b.floor}`);
+      if (!onWall(a.rect, dr.x, dr.y) || !onWall(b.rect, dr.x, dr.y)) out.push(`${at} not on a wall shared by both rooms`);
+    } else if (dr.between[1] === 'outside' || p.kind !== 'house') {
+      // a front door: on the room's wall and on the outline's edge
+      if (!onWall(a.rect, dr.x, dr.y) || !onWall(o, dr.x, dr.y)) out.push(`${at} not on the outline edge`);
+    } else if (!within(a.rect, dr.x, dr.y)) out.push(`${at}: the stair is outside its hall`); // a house's stair
   }
   const start = p.kind === 'house' ? 'outside' : 'stair';
   const seen = new Set<string>([start]);
@@ -156,6 +173,9 @@ describe('planLayout', () => {
           expect(Math.max(...outs.map((o) => o.x + o.w))).toBeLessThanOrEqual(W + EPS);
         }
         units.forEach((u, d) => expect(planLayout(w.city, w.pop, pi, d).floors).toEqual([Number(u.split('/')[0])]));
+        // the same door stacks: the same outline on every floor
+        const doorOf = (d: number): string => units[d].split('/')[1];
+        units.forEach((_, d) => { const d0 = units.findIndex((u) => u.split('/')[1] === doorOf(d)); expect(planLayout(w.city, w.pop, pi, d).outline).toEqual(planLayout(w.city, w.pop, pi, d0).outline); });
       });
       expect(checked).toBeGreaterThan(0);
     }
@@ -201,6 +221,25 @@ describe('planLayout', () => {
     expect(plotSize(big, terrace).W).toBeLessThan(5.2);
     for (const pi of [terrace, tenement])
       for (let d = 0; d < big.city.plots[pi].dwellings; d++) expect(problems(big, pi, d, planLayout(big.city, big.pop, pi, d))).toEqual([]);
+  });
+
+  it('a flat above a shallow shop stays inside its plot', () => {
+    let pi = -1;
+    small.city.plots.forEach((pl, i) => { if (pl.type === 'shop_with_flats' && (pi < 0 || plotSize(small, i).D < plotSize(small, pi).D)) pi = i; });
+    const real = small.city.plots[pi];
+    // the shallowest real shop plot, then synthetic plots of [width, depth]: shallow ones, and a wide shallow one whose
+    // small target depth once fell below the 6 m floor and pushed the flat out of the back of the plot
+    const f = real.footprint, { W, D } = plotSize(small, pi);
+    const ux = (f[1].x - f[0].x) / W, uy = (f[1].y - f[0].y) / W, vx = (f[3].x - f[0].x) / D, vy = (f[3].y - f[0].y) / D;
+    for (const [width, depth] of [[W, D], [W, 7], [W, 4], [14, 7]]) {
+      const at = (x: number, y: number): { x: number; y: number } => ({ x: f[0].x + ux * x + vx * y, y: f[0].y + uy * x + vy * y });
+      const plots = small.city.plots.slice();
+      plots[pi] = { ...real, footprint: [at(0, 0), at(width, 0), at(width, depth), at(0, depth)] };
+      const w: World = { city: { ...small.city, plots }, pop: small.pop };
+      // 4 m is too shallow for the minimum room sizes (the relaxed fallback applies); everything else must hold
+      for (let d = 0; d < real.dwellings; d++)
+        expect(problems(w, pi, d, planLayout(w.city, w.pop, pi, d)).filter((m) => depth >= 7 || !m.includes(' m² < ')), `${width} x ${depth}`).toEqual([]);
+    }
   });
 
   it('is deterministic', () => {

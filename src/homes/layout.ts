@@ -157,8 +157,10 @@ function siteOf(p: Plot, d: number, residents: number, b: Rng): Site {
       };
     }
     case 'shop_with_flats': {
-      const L = clamp((55 + b.next() * 25) / W, 6, Math.max(1, D - SHOP_STAIR));
-      return flatSite({ x: 0, y: SHOP_STAIR, w: W, h: L }, { edge: 'front', a0: 0, a1: W }, 1 + d, false);
+      // at least 6 m deep where the plot allows; on a shallow plot the stair strip shrinks and the flat takes the rest
+      const stair = Math.min(SHOP_STAIR, D * 0.2);
+      const L = Math.min(Math.max(6, (55 + b.next() * 25) / W), D - stair);
+      return flatSite({ x: 0, y: stair, w: W, h: L }, { edge: 'front', a0: 0, a1: W }, 1 + d, false);
     }
     default: {
       // houses: a building rectangle set back on the plot
@@ -518,6 +520,9 @@ export function planLayout(city: City, pop: Population, plotIndex: number, dwell
     for (let i = pop.homeStart[k]; i < pop.homeStart[k + 1]; i++) people.push({ i, role: pop.role[i], age: pop.age[i], sex: pop.sex[i] });
   }
   const homeSeed = deriveSeed(city.seed, 'home');
+  // Deliberately without the per-dwelling term (Math.imul(dwelling + 1, 0x9e3779b1)): these are building-level draws,
+  // so every flat in a building gets the same module sizes and depths and the flats stack and tile. Anything drawn per
+  // dwelling (furniture, belongings: Task 2) must use the plan's full per-dwelling seed formula with its own sub-label.
   const building = makeRng((plot.seed ^ homeSeed) >>> 0);
   const site = siteOf(plot, dwelling, people.length, building);
   const halls = site.kind === 'halls_flat';
