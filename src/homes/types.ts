@@ -1,0 +1,29 @@
+// Home interiors: the floor plan of one dwelling, made on demand and never stored.
+
+export type RoomKind = 'living' | 'kitchen' | 'kitchen_living' | 'bedroom' | 'study_bedroom' | 'bathroom' |
+  'hall' | 'dining' | 'utility' | 'box_room';
+
+/** Metres, in the plot's local frame: x along the frontage (corner 0 -> corner 1), y into the plot (towards corner 3). */
+export interface Rect { x: number; y: number; w: number; h: number }
+
+/** One room. `sleeps` holds the person indices (into the register) who sleep here. */
+export interface Room { id: string /* `r${n}` */; kind: RoomKind; floor: number; rect: Rect; sleeps: number[] }
+
+/**
+ * A doorway: its centre point on the shared wall, in the plot's local frame. `between[1]` is another room id,
+ * 'outside' (a house's front door) or 'stair': a flat's front door onto the common stair, or, in a house, where the
+ * internal stair leaves the hall or landing on that floor (the stair joins the floors).
+ */
+export interface Door { floor: number; x: number; y: number; between: [string, string | 'outside' | 'stair'] }
+
+export interface FloorPlan {
+  /** The dwelling's own rectangle in the plot's local frame; every room lies inside it. */
+  outline: Rect;
+  /** Floor numbers present, ascending (0 is the ground floor). */
+  floors: number[];
+  rooms: Room[];
+  doors: Door[];
+  kind: 'flat' | 'house' | 'halls_flat';
+  /** What the front door opens onto: the street (houses) or a common close and stair (every kind of flat). */
+  frontage: 'street' | 'close';
+}
