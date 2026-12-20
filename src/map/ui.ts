@@ -31,6 +31,10 @@ export interface UIHooks {
   openPlot(plotId: string, fly: boolean): void;
   /** Fly the map to a plot and highlight it, leaving the panel as it is. */
   focusPlot(plotId: string): void;
+  /** The toolbar's Street view button: arm or disarm the next map click; returns whether it is armed now. */
+  armStreetView(): boolean;
+  /** A building panel's Street view link. */
+  streetViewPlot(plotId: string): void;
 }
 
 export interface UI {
@@ -47,6 +51,8 @@ export interface UI {
   resetJourney(): void;
   /** The network or the planner failed after the map appeared: say so beside the stats. */
   setTransitFailed(message: string): void;
+  /** Show the Street view button as armed (or not). */
+  setStreetArmed(on: boolean): void;
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, id?: string, cls?: string): HTMLElementTagNameMap[K] {
@@ -134,6 +140,10 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
   search.setAttribute('aria-label', 'Search');
   const journeyBtn = el('button', 'journeybtn');
   journeyBtn.textContent = 'Journey';
+  const streetBtn = el('button', 'streetbtn');
+  streetBtn.textContent = 'Street view';
+  streetBtn.title = 'Then click a street on the map';
+  streetBtn.addEventListener('click', () => { streetBtn.classList.toggle('armed', hooks.armStreetView()); });
   const stats = el('div', 'stats');
   const statsLine = makeStatsLine();
   const panel = el('div', 'panel');
@@ -178,7 +188,7 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
     if (!jbox.hidden) (jbox.querySelector('#from') as HTMLInputElement).focus();
   });
 
-  bar.append(seed, cityName, btn, searchWrap, journeyBtn);
+  bar.append(seed, cityName, btn, searchWrap, journeyBtn, streetBtn);
   root.append(bar, jbox, stats, panel, overlay);
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !overlay.hidden) closeHome(); });
   // a click on the backdrop (outside the plan's box) closes it too
@@ -472,6 +482,7 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
       stats.textContent = statsLine.text(city.stats);
       stats.title = statsLine.title();
     },
+    setStreetArmed(on) { streetBtn.classList.toggle('armed', on); },
     setTransitFailed(message) {
       if (!statsLine.failed()) stats.textContent += TRANSIT_FAILED_NOTE;
       statsLine.fail(message);
@@ -544,6 +555,9 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
       const h = el('h2');
       h.textContent = formatAddress(plot);
       panel.append(h);
+      const sv = el('p', undefined, 'svrow');
+      sv.append(link('Street view', 'streetlink', () => hooks.streetViewPlot(plot.id)));
+      panel.append(sv);
       const units = subUnits(plot);
       if (units.length > 0) {
         const lines = units.map((u) => formatAddress(plot, u));

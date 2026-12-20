@@ -15,6 +15,17 @@
       #bar { position: fixed; left: 12px; top: 12px; display: flex; gap: 8px; align-items: flex-start; z-index: 5; }
       #bar input, #bar button { font: 14px system-ui, sans-serif; padding: 6px 10px; border: 1px solid #b9b5a6; border-radius: 6px; background: #fffdf7; color: #333; box-shadow: 0 1px 3px rgba(0,0,0,.15); }
       #bar button { cursor: pointer; background: #5b8fc0; color: #fff; border-color: #4a7aa6; }
+      #bar button.armed { background: #d2461e; border-color: #a8340f; }
+      #map.armed { cursor: crosshair; }
+      #notice { position: fixed; left: 50%; bottom: 44px; transform: translateX(-50%); background: rgba(40,40,40,.88); color: #fff; font: 14px system-ui, sans-serif; padding: 8px 14px; border-radius: 6px; z-index: 20; }
+      #notice[hidden] { display: none; }
+      #panel .svrow { margin: 0 0 6px; }
+      #streetview { position: fixed; inset: 0; background: #a9c4d8; z-index: 4; touch-action: none; }
+      #streetview canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; }
+      #streetview canvas.drag { cursor: grabbing; }
+      #streetview .svmap { position: absolute; left: 12px; top: 56px; font: 14px system-ui, sans-serif; padding: 6px 14px; border: 1px solid #4a7aa6; border-radius: 6px; background: #5b8fc0; color: #fff; cursor: pointer; box-shadow: 0 1px 3px rgba(0,0,0,.25); }
+      #streetview .svlabel { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); font: 600 14px system-ui, sans-serif; color: #222; background: rgba(255,253,247,.9); padding: 5px 12px; border-radius: 6px; white-space: nowrap; }
+      #streetview .svloading { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); color: #345; font: 14px system-ui, sans-serif; }
       #seed { width: 110px; }
       #cityname { align-self: center; font: 600 14px system-ui, sans-serif; color: #333; background: rgba(255,253,247,.85); padding: 4px 8px; border-radius: 4px; white-space: nowrap; }
       #cityname:empty { display: none; }
