@@ -17,6 +17,24 @@ people.
 thread holds, at the cost of building a register of every resident with the city. The user then approved the design
 below as proposed ("run with your design").
 
+## Workplaces (the user's calls, after the builder check)
+
+- **Every business unit is a named business with a trade** (e.g. "Baird & Co, solicitors", a newsagent, a joiner's
+  workshop), chosen over treating a whole building as one workplace. A person card names the employer and the job.
+  Workmates are the people at the same business, so a shop in the shopping centre is its own workplace, not one with
+  all 30 shops. Schools, churches, stations and university buildings are each one named workplace. The trade fits the
+  building (shops get retail trades, industrial units and warehouses get trade and distribution, offices get
+  professional and office work) and, for shops, the shopping street they stand on. Business names are invented and
+  plausible; no real firms.
+- **The city gains the big employers it lacks** (chosen over jobs with no fixed place, or a lower employment rate): one
+  or two hospitals, council offices (a city chambers near the centre plus a few local offices), a police station for
+  every few districts, a fire station or two, and bus and rail depots. Each is a real building on the map with an
+  address, so every job is a place the player can visit. These are added in the city's buildings stage, the same way
+  schools and churches are, and appear on the map and in search.
+- **Every worker has a workplace on the map.** Staff sizes stay plausible for each kind (a newsagent a handful, a
+  hospital hundreds to a few thousand); the large employers take the jobs the small units can't. The employment rate
+  stays plausible for a city (exact rate left to the builder).
+
 ## Goals
 
 - **A register of every resident, built with the city.** Every person has a name, sex, age, a home (a dwelling in a
@@ -95,8 +113,8 @@ below as proposed ("run with your design").
 3. **Family across homes.** Some adults have parents, adult children or siblings elsewhere in the city, made by pairing
    younger households with older ones of a fitting age (and often the same surname). Both ends record the link.
    Roughly half or more of adults should have at least one relative in another home (exact rate left to the builder).
-4. **Work and study.** Every workplace gets a staff count that fits its type and size: business units in offices,
-   shops, industrial units and warehouses, the shopping centre, stations, schools, churches and university buildings.
+4. **Work and study.** Every workplace (each named business, school, church, station, university building and new
+   large employer) gets a staff count that fits its kind and size.
    Working-age adults are given jobs mostly near home, with a commuting share further away; job titles fit the
    workplace (a teacher at a school, a lecturer or librarian at a university building). Children go to a school in or
    near their district; students study at a university (those in halls at that hall's university). Total jobs match
@@ -104,7 +122,9 @@ below as proposed ("run with your design").
 5. **Homes on demand.** Given a dwelling, produce its floor plan (rooms with types, sizes and positions fitting the
    building: a tenement flat's room-and-kitchen or two-room layout, a semi's two floors) and furniture and belongings
    per room, reflecting the household living there.
-6. **Map.** Building, person and workplace panels with links; people in search; a floor plan view.
+6. **New large employers.** Hospitals, council offices, police and fire stations, bus and rail depots placed in the
+   buildings stage, each named and addressed (see Workplaces).
+7. **Map.** Building, person and workplace panels with links; people in search; a floor plan view.
 
 Left to the builder: the distributions, the pairing method, staff-size rules, job title lists, the floor plan method
 and its drawing, the panel layout, and how the work is split into slices.
