@@ -6,7 +6,7 @@ import { getQuickJS, shouldInterruptAfterDeadline } from 'quickjs-emscripten';
 import type { QuickJSContext } from 'quickjs-emscripten';
 import { generateCity, hashCity } from '../../src/gen/city';
 import { stage1Hash } from './stage1hash';
-import { popHash } from './pophash';
+import { popAndHomesHash } from './pophash';
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -69,11 +69,15 @@ describe('cross-engine determinism', () => {
     expect(q).toEqual(v);
   }, 300_000);
 
-  // The people register (households, family, jobs, schooling) comes out the same in QuickJS.
-  it('QuickJS and V8 agree on the population arrays (seed 5, size 3000)', async () => {
-    const q = await runInQuickJS(resolve(here, 'pophash.ts'), 'gen.popHash(5, 3000)', 540_000);
-    const v = popHash(5, 3000);
-    expect(v.count).toBeGreaterThan(10_000);
+  // The people register (households, family, jobs, schooling) comes out the same in QuickJS, and so do the plans of
+  // 20 homes made from it (rooms, doors, furniture and belongings). One run builds both: the register is slow in QuickJS.
+  it('QuickJS and V8 agree on the population arrays and 20 home plans (seed 5, size 3000)', async () => {
+    const q = await runInQuickJS(resolve(here, 'pophash.ts'), 'gen.popAndHomesHash(5, 3000)', 540_000);
+    const v = popAndHomesHash(5, 3000);
+    expect(v.pop.count).toBeGreaterThan(10_000);
+    expect(v.homes.homes).toBe(20);
+    expect(v.homes.rooms).toBeGreaterThan(40);
+    expect(v.homes.things).toBeGreaterThan(100);
     expect(q).toEqual(v);
   }, 600_000);
 });

@@ -194,10 +194,19 @@ function unitLabels(p: Plot): (string | undefined)[] {
   return Array.from({ length: p.dwellings }, (_, k) => `Flat ${k + 1}`);
 }
 
+/** The address of dwelling `d` of a plot, with the flat. */
+export function dwellingLabel(p: Plot, d: number): string {
+  return formatAddress(p, unitLabels(p)[d]);
+}
+
+/** A plot's index from its id, or -1. */
+export function plotIndex(city: City, pop: Population, plotId: string): number {
+  return cacheOf(city, pop).plotIx.get(plotId) ?? -1;
+}
+
 /** The address of person i's home, with the flat. */
 function homeLabel(city: City, pop: Population, i: number): string {
-  const p = city.plots[pop.plot[i]];
-  return formatAddress(p, unitLabels(p)[pop.dwelling[i]]);
+  return dwellingLabel(city.plots[pop.plot[i]], pop.dwelling[i]);
 }
 
 const sexOf = (pop: Population, i: number): 'F' | 'M' => (pop.sex[i] ? 'M' : 'F');

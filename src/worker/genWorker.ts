@@ -6,12 +6,13 @@ import type { Journey, JourneyGraph } from '../transit/planner';
 import { buildPopulation } from '../people/population';
 import { neighbours, personCard, residentsOfPlot, searchPeople, staffList } from '../people/query';
 import type { Population } from '../people/types';
+import { homeView, parseHomeArg } from '../homes/query';
 
 export type GenRequest =
   | { type: 'generate'; seed: number; size: number; jobId: number }
   | { type: 'plan'; jobId: number; reqId: number; from: Vec2; to: Vec2 }
   | { type: 'people'; jobId: number; reqId: number; query: PeopleQuery; arg: string };
-export type PeopleQuery = 'residents' | 'person' | 'staff' | 'neighbours' | 'search';
+export type PeopleQuery = 'residents' | 'person' | 'staff' | 'neighbours' | 'search' | 'home';
 export type GenResponse =
   | { type: 'progress'; jobId: number; stage: string; frac: number }
   | { type: 'city'; jobId: number; city: City }
@@ -58,6 +59,7 @@ const answerPeople = (m: Extract<GenRequest, { type: 'people' }>): void => {
       case 'staff': a = staffList(city, p, m.arg, 200); break;
       case 'neighbours': a = neighbours(city, p, m.arg); break;
       case 'search': a = searchPeople(city, p, m.arg, 30); break;
+      case 'home': { const h = parseHomeArg(m.arg); a = h ? homeView(city, p, h.plotId, h.dwelling) : null; break; }
       default: throw new Error(`unknown people query ${String((m as { query: unknown }).query)}`);
     }
     scope.postMessage({ type: 'peopleAnswer', jobId: m.jobId, reqId: m.reqId, answer: a });

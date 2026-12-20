@@ -52,6 +52,22 @@ describe('genWorker people register', () => {
     expect(sent.find((m) => m.type === 'peopleAnswer' && m.reqId === 8).answer).toBeNull();
   }, 60_000);
 
+  it('answers a home query, queued before the register, with the plan; a bad arg gets null', () => {
+    send({ type: 'generate', seed: 2, size: 3000, jobId: 1 });
+    const city = sent.find((m) => m.type === 'city').city;
+    const plot = city.plots.find((p: any) => p.type === 'tenement' && p.dwellings > 1);
+    send({ type: 'people', jobId: 1, reqId: 9, query: 'home', arg: `${plot.id}|1` });
+    vi.runAllTimers();
+    const a = sent.find((m) => m.type === 'peopleAnswer' && m.reqId === 9).answer;
+    expect(a).toMatchObject({ plotId: plot.id, dwelling: 1, kind: 'flat' });
+    expect(a.rooms.length).toBeGreaterThan(0);
+    expect(typeof a.label).toBe('string');
+    send({ type: 'people', jobId: 1, reqId: 10, query: 'home', arg: `${plot.id}|${plot.dwellings}` });
+    send({ type: 'people', jobId: 1, reqId: 11, query: 'home', arg: 'nonsense' });
+    expect(sent.find((m) => m.type === 'peopleAnswer' && m.reqId === 10).answer).toBeNull();
+    expect(sent.find((m) => m.type === 'peopleAnswer' && m.reqId === 11).answer).toBeNull();
+  }, 60_000);
+
   it('a failing city posts one error and no population', () => {
     state.cityThrows = true;
     send({ type: 'generate', seed: 2, size: 3000, jobId: 1 });
