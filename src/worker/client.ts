@@ -135,7 +135,8 @@ export class CityClient {
   }
 
   /**
-   * Ask the people register (`residents` of a plot id, `person` card, `staff` of a business id, `neighbours`, `search`).
+   * Ask the people register (`residents` of a plot id, `person` card, `staff` of a business id, `neighbours`, `search`,
+   * `home` of `${plotId}|${dwelling}`: a `HomeView` or null).
    * Held back until the register is built; rejected when the city is replaced or the register failed.
    */
   people<T>(query: PeopleQuery, arg: string): Promise<T> {

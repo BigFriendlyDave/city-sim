@@ -203,6 +203,20 @@ describe('CityClient people queries', () => {
     expect(await q).toBe('bad query');
   });
 
+  it('a home call made before the population resolves after it; a new city rejects a pending one', async () => {
+    const { w, client, id } = await setup();
+    const h = client.people<{ plotId: string }>('home', 's1|L|0|2');
+    expect(w.posted.length).toBe(1);
+    w.emit({ type: 'population', jobId: id, residents: 9 });
+    const req = w.posted[1];
+    expect(req).toMatchObject({ type: 'people', jobId: id, query: 'home', arg: 's1|L|0|2' });
+    w.emit({ type: 'peopleAnswer', jobId: id, reqId: req.reqId, answer: { plotId: 's1|L|0' } });
+    expect(await h).toEqual({ plotId: 's1|L|0' });
+    const stale = client.people('home', 's1|L|0|1').then(() => 'resolved', (e) => (e as Error).message);
+    client.generate(2, 3000);
+    expect(await stale).toBe('superseded');
+  });
+
   it('without a city, people rejects', async () => {
     const client = new CityClient(() => new FakeWorker());
     await expect(client.people('person', 'a')).rejects.toThrow('no city');
