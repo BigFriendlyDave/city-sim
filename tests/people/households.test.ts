@@ -3,7 +3,7 @@ import { generateCity } from '../../src/gen/city';
 import { residentsOf } from '../../src/gen/units';
 import { buildHouseholds } from '../../src/people/households';
 import { peopleAt, personId, personName } from '../../src/people/register';
-import { GIVEN_NAMES, SURNAMES_P } from '../../src/people/peoplenames';
+import { GIVEN_NAMES, SURNAMES_P, decadeOf } from '../../src/people/peoplenames';
 import { ROLES, OCCUPATIONS } from '../../src/people/types';
 import type { Population } from '../../src/people/types';
 import type { City } from '../../src/model/types';
@@ -117,6 +117,21 @@ describe('households', () => {
     expect(c / pop.count).toBeGreaterThan(0.14); expect(c / pop.count).toBeLessThan(0.24);
   });
 
+  it('ages are smooth: for ages 5-80 no age holds more than 1.6x the mean of its neighbours at +-1 and +-2 years', () => {
+    const h = new Array<number>(256).fill(0);
+    for (let i = 0; i < pop.count; i++) h[pop.age[i]]++;
+    for (let a = 5; a <= 80; a++) {
+      const around = (h[a - 2] + h[a - 1] + h[a + 1] + h[a + 2]) / 4;
+      expect(h[a], `age ${a}: ${h[a]} vs ${around}`).toBeLessThanOrEqual(1.6 * around);
+    }
+  });
+
+  it('adult children up to 24 live at home', () => {
+    let adultKids = 0;
+    for (let i = 0; i < pop.count; i++) if (pop.role[i] === R.child) { expect(pop.age[i]).toBeLessThanOrEqual(24); if (pop.age[i] >= 18) adultKids++; }
+    expect(adultKids).toBeGreaterThan(0);
+  });
+
   it('occupation follows age', () => {
     for (let i = 0; i < pop.count; i++) {
       const o = OCCUPATIONS[pop.occupation[i]], a = pop.age[i];
@@ -143,6 +158,25 @@ describe('names', () => {
       return [...c.entries()].sort((x, y) => y[1] - x[1] || x[0] - y[0])[0][0];
     };
     expect(GIVEN_NAMES[top(70, 120)]).not.toBe(GIVEN_NAMES[top(0, 9)]);
+  });
+
+  it('no given name dominates: the commonest is under 12% of its birth decade and sex (cohorts of 1000+)', () => {
+    const counts = new Map<number, Map<number, number>>();
+    for (let i = 0; i < pop.count; i++) {
+      const k = decadeOf(pop.age[i]) * 2 + pop.sex[i];
+      const m = counts.get(k) ?? new Map<number, number>();
+      m.set(pop.given[i], (m.get(pop.given[i]) ?? 0) + 1);
+      counts.set(k, m);
+    }
+    let cohorts = 0;
+    for (const [k, m] of counts) {
+      let total = 0, top = 0;
+      for (const c of m.values()) { total += c; top = Math.max(top, c); }
+      if (total < 1000) continue;
+      cohorts++;
+      expect(top / total, `decade ${k >> 1} sex ${k & 1}`).toBeLessThan(0.12);
+    }
+    expect(cohorts).toBeGreaterThanOrEqual(18);
   });
 
   it('children share a surname with a parent', () => {

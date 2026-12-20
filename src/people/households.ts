@@ -83,6 +83,15 @@ function occupationOf(age: number): number {
 }
 
 const MAX_PER_HOUSEHOLD = 8;
+/** Oldest age at which someone still lives at home as a child. */
+const MAX_CHILD_AGE = 24;
+
+/** Age of a single adult living alone: from 18, most often in the twenties, thinning out towards 66. */
+const singleAge = (r: Rng): number => (r.chance(0.4) ? tri(r, 18, 36) : tri(r, 24, 66));
+/** Age of the head of a couple without children at home. */
+const coupleAge = (r: Rng): number => (r.chance(0.35) ? tri(r, 19, 40) : tri(r, 28, 72));
+/** Age of an older person living alone or as a couple: rising through the late fifties, thinning out into the nineties. */
+const olderAge = (r: Rng): number => { const u = r.next(); return tri(r, 56, 76) + Math.floor(u * u * 20); };
 
 export function buildHouseholds(city: City, seed: number): Population {
   const plots = city.plots;
@@ -119,9 +128,17 @@ export function buildHouseholds(city: City, seed: number): Population {
   };
   const drawSurname = (r: Rng): number => pickCum(SURNAME_CUM, r.next());
 
-  /** Children of a household headed at `parentAge` (the younger parent), at most `max`. */
+  /**
+   * Children of a household headed at `parentAge` (the younger parent), at most `max`. The eldest is born when the
+   * parent is 18-36 and is at most MAX_CHILD_AGE (an adult child still at home); a draw outside that is redrawn, never
+   * clamped, so no single age collects the overflow.
+   */
   const addChildren = (r: Rng, parentAge: number, max: number, headSn: number, partnerSn: number): void => {
-    let a = clampInt(parentAge - (18 + r.int(0, 18)), 0, 19);
+    const hi = Math.min(MAX_CHILD_AGE, parentAge - 18);
+    if (hi < 0) return;
+    let a = -1;
+    for (let t = 0; t < 8 && (a < 0 || a > hi); t++) a = parentAge - (18 + r.int(0, 18));
+    if (a < 0 || a > hi) a = r.int(0, hi);
     const k = r.weighted<number>([[1, 5], [2, 4], [3, 1]]);
     for (let c = 0; c < Math.min(k, max); c++) {
       if (a < 0) break;
@@ -160,22 +177,22 @@ export function buildHouseholds(city: City, seed: number): Population {
       const partnerSn = r.chance(0.7) ? headSn : drawSurname(r);
       switch (kind) {
         case SINGLE: {
-          add(r, headSex, tri(r, 20, 64), ROLE_HEAD, headSn);
+          add(r, headSex, singleAge(r), ROLE_HEAD, headSn);
           break;
         }
         case COUPLE: {
-          const a = tri(r, 22, 72);
+          const a = coupleAge(r);
           add(r, headSex, a, ROLE_HEAD, headSn);
-          add(r, partnerSex, clampInt(a + r.int(-5, 5), 18, 90), ROLE_PARTNER, partnerSn);
+          add(r, partnerSex, a + r.int(Math.max(-5, 18 - a), 5), ROLE_PARTNER, partnerSn);
           break;
         }
         case FAMILY: {
           const a = tri(r, 24, 52);
-          const pa = clampInt(a + r.int(-5, 5), 24, 90);
+          const pa = a + r.int(-5, 5);
           add(r, headSex, a, ROLE_HEAD, headSn);
           add(r, partnerSex, pa, ROLE_PARTNER, partnerSn);
           addChildren(r, Math.min(a, pa), 3, headSn, partnerSn);
-          if (r.chance(0.05)) add(r, r.int(0, 1), clampInt(Math.max(a, pa) + r.int(20, 32), 50, 92), ROLE_PARENT, headSn);
+          if (r.chance(0.05)) add(r, r.int(0, 1), Math.max(a, pa) + r.int(20, 32), ROLE_PARENT, headSn);
           break;
         }
         case SINGLE_PARENT: {
@@ -185,20 +202,18 @@ export function buildHouseholds(city: City, seed: number): Population {
           break;
         }
         case PENS_SINGLE: {
-          const u2 = r.next();
-          add(r, r.chance(0.65) ? 0 : 1, 65 + Math.floor(u2 * u2 * 30), ROLE_HEAD, headSn);
+          add(r, r.chance(0.65) ? 0 : 1, olderAge(r), ROLE_HEAD, headSn);
           break;
         }
         case PENS_COUPLE: {
-          const u2 = r.next();
-          const a = 65 + Math.floor(u2 * u2 * 28);
+          const a = olderAge(r);
           add(r, headSex, a, ROLE_HEAD, headSn);
-          add(r, partnerSex, clampInt(a + r.int(-5, 5), 62, 95), ROLE_PARTNER, partnerSn);
+          add(r, partnerSex, a + r.int(-5, 5), ROLE_PARTNER, partnerSn);
           break;
         }
         default: { // SHARERS
           const k = r.int(2, 4);
-          for (let m = 0; m < k; m++) add(r, r.int(0, 1), tri(r, 20, 40), m === 0 ? ROLE_HEAD : ROLE_SHARER, m === 0 ? headSn : drawSurname(r));
+          for (let m = 0; m < k; m++) add(r, r.int(0, 1), tri(r, 18, 34), m === 0 ? ROLE_HEAD : ROLE_SHARER, m === 0 ? headSn : drawSurname(r));
         }
       }
       if (curMember > MAX_PER_HOUSEHOLD) throw new Error(`household of ${curMember} at ${p.id}.${d}`);
