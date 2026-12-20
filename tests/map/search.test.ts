@@ -178,7 +178,7 @@ describe('SearchIndex: a Pittsburgh-like river', () => {
     nameRivers(8, water);
     const main = water.find((b) => b.id === 'river')!;
     expect(main.nameUpstream).toBeDefined();
-    const only = { districts: [], water, rail: { nodes: [], edges: [], lines: [] }, streets: [], plots: [], universities: [] } as unknown as City;
+    const only = { districts: [], water, rail: { nodes: [], edges: [], lines: [] }, streets: [], plots: [], universities: [], businesses: [] } as unknown as City;
     const ix = new SearchIndex(only);
     const up = ix.search(main.nameUpstream!.toLowerCase())[0], down = ix.search(main.name!.toLowerCase())[0];
     expect(up.label).toBe(main.nameUpstream);
@@ -286,5 +286,15 @@ describe('universities', () => {
     for (const p of campus) for (const s of p.campus!.departments) {
       expect(idx.search(s, 50).some((r) => r.plotId === p.id && r.label === `${s}, ${p.address.name}, ${uniName(p)}`), s).toBe(true);
     }
+  });
+});
+
+describe('business search', () => {
+  it('finds a business by a prefix of its name, carrying its plot', () => {
+    const b = city.businesses.find((x) => x.kind === 'shop' && x.name.length > 6)!;
+    const prefix = b.name.slice(0, b.name.length - 2);
+    const res = idx.search(prefix, 50);
+    const hit = res.find((r) => r.plotId === b.plotId && r.label.startsWith(b.name));
+    expect(hit, b.name).toBeDefined();
   });
 });

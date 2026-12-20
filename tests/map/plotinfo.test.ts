@@ -62,3 +62,20 @@ describe('plotRows for large employers', () => {
     expect(label('rail_depot')).toBe('Rail depot');
   });
 });
+
+describe('plotRows businesses', () => {
+  it('a shop lists its business as Business / Name (trade)', () => {
+    const p = city.plots.find((q) => q.type === 'shop')!;
+    const b = city.businesses.find((x) => x.plotId === p.id)!;
+    const rows = plotRows(p, city);
+    expect(rows.filter((r) => r[0] === 'Business')).toEqual([['Business', `${b.name} (${b.trade})`]]);
+  });
+
+  it('an office with several units lists each', () => {
+    const p = city.plots.find((q) => q.type === 'office' && q.businessUnits >= 3)!;
+    expect(p).toBeDefined();
+    const rows = plotRows(p, city).filter((r) => r[0] === 'Business');
+    expect(rows.map((r) => r[1])).toEqual(city.businesses.filter((x) => x.plotId === p.id).map((b) => `${b.name} (${b.trade})`));
+    expect(rows.length).toBe(p.businessUnits);
+  });
+});
