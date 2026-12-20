@@ -131,7 +131,7 @@ describe.each([0, 1])('street walk (city %i)', (k) => {
     expect(tested).toBeGreaterThan(0);
   });
 
-  it('100 steps forward never throw and stay on road edges', () => {
+  it('100 steps, turning every way at junctions, never throw and stay on road edges', () => {
     const c = city();
     const ids = new Set(c.roads.edges.map((e) => e.id));
     const starts = c.roads.edges.filter((_, i) => i % Math.ceil(c.roads.edges.length / 8) === 0).slice(0, 8);
@@ -140,7 +140,7 @@ describe.each([0, 1])('street walk (city %i)', (k) => {
       for (let i = 0; i < 100; i++) {
         const steps = stepsFrom(c, v);
         expect(steps.length).toBeGreaterThan(0);
-        v = steps[0].to;
+        v = steps[(i * 7) % steps.length].to; // vary the pick so junctions are taken every way
         expect(ids.has(v.edgeId)).toBe(true);
         const on = c.roads.edges.find((x) => x.id === v.edgeId)!;
         expect(dist(pointAtChainage(on.pts, v.s).pt, v.pos)).toBeLessThan(0.01);
@@ -164,24 +164,59 @@ describe.each([0, 1])('street walk (city %i)', (k) => {
     if (k === 1) expect(bridges.length).toBeGreaterThan(0);
   });
 
-  it('viewpointFacing stands near the front edge and looks at the building', () => {
+  it('viewpointFacing stands on the plot\'s own street, in front of its front edge, and looks at the building', () => {
     const c = city();
     const plots = c.plots.filter((_, i) => i % Math.ceil(c.plots.length / 200) === 0);
-    let ok = 0, near = 0;
+    const streetOf = new Map(c.roads.edges.map((e) => [e.id, e.streetId]));
+    // homes and shops face their street (within 20 m, villas have front gardens); stations, works and big sites may be set back (snap limit 60 m)
+    const FRONTED = new Set(['tenement', 'terrace', 'semi', 'detached', 'villa', 'flats', 'shop', 'shop_with_flats']);
+    let ok = 0, own = 0, fronted = 0;
     for (const pl of plots) {
       const v = viewpointFacing(c, pl);
       if (!v) continue;
       ok++;
-      const mid = { x: (pl.footprint[0].x + pl.footprint[1].x) / 2, y: (pl.footprint[0].y + pl.footprint[1].y) / 2 };
-      // set-back plots (stations, big sheds) stand further from their street; the snap limit is 60 m
-      expect(dist(v.pos, mid)).toBeLessThan(60);
-      if (dist(v.pos, mid) < 15) near++;
+      const [p0, p1] = pl.footprint;
+      const mid = { x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2 };
       const cen = { x: 0, y: 0 };
-      for (const q of pl.footprint) { cen.x += q.x / 4; cen.y += q.y / 4; }
+      for (const q of pl.footprint) { cen.x += q.x / pl.footprint.length; cen.y += q.y / pl.footprint.length; }
+      const d = dist(v.pos, mid);
+      expect(d).toBeLessThan(60);
+      if (FRONTED.has(pl.type)) { fronted++; expect(d, `${pl.id} ${pl.type}`).toBeLessThan(20); }
+      if (streetOf.get(v.edgeId) === pl.streetId) own++;
+      // in front: on the far side of the front edge from the building's centroid
+      const nx = -(p1.y - p0.y), ny = p1.x - p0.x;
+      const side = (q: { x: number; y: number }): number => nx * (q.x - mid.x) + ny * (q.y - mid.y);
+      expect(Math.sign(side(v.pos)) * Math.sign(side(cen)), pl.id).toBeLessThanOrEqual(0);
       expect(angDiff(v.heading, Math.atan2(cen.y - v.pos.y, cen.x - v.pos.x))).toBeLessThan(0.2);
     }
     expect(ok).toBe(plots.length);
-    expect(near).toBeGreaterThan(ok * 0.95);
+    expect(fronted).toBeGreaterThan(20);
+    expect(own).toBeGreaterThan(ok * 0.9);
+  });
+
+  it('a step past a junction onto a short edge (under 10 m) stops at its far node and stays on the graph', () => {
+    const c = city();
+    const deg = degrees(c);
+    const byNode = new Map<number, GEdge[]>();
+    for (const e of c.roads.edges) for (const n of e.a === e.b ? [e.a] : [e.a, e.b]) byNode.set(n, [...(byNode.get(n) ?? []), e]);
+    let tested = 0;
+    for (const e of c.roads.edges) {
+      if (tested >= 20) break;
+      if (e.a === e.b || len(e) < 25) continue;
+      const shorts = (byNode.get(e.b) ?? []).filter((x) => x.id !== e.id && x.a !== x.b && len(x) < 10);
+      if (!shorts.length) continue;
+      const v = at(e, len(e) - 4, c);
+      const steps = stepsFrom(c, v);
+      expect(steps).toHaveLength(deg.get(e.b)!);
+      for (const st of steps) {
+        const on = c.roads.edges.find((x) => x.id === st.to.edgeId)!;
+        expect(st.to.s).toBeGreaterThanOrEqual(0);
+        expect(st.to.s).toBeLessThanOrEqual(len(on) + 1e-9);
+        expect(dist(pointAtChainage(on.pts, st.to.s).pt, st.to.pos)).toBeLessThan(0.01);
+      }
+      tested++;
+    }
+    expect(tested).toBeGreaterThan(0);
   });
 
   it('placeLabel names the street and ranges the plots on each side', () => {
