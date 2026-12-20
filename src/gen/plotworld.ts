@@ -13,6 +13,11 @@ import {
 import type { PlotCtx, SInfo } from './plotspec';
 import type { BuildingType, District, OpenSpace, Plot, ShoppingArea } from '../model/types';
 
+/** Types whose frontage chainage is reserved on their side of the street, so the frontage walk leaves it alone. */
+const RESERVES: ReadonlySet<BuildingType> = new Set<BuildingType>([
+  'school', 'church', 'shopping_centre', 'university', 'halls', 'hospital', 'council', 'police', 'fire_station', 'bus_depot', 'rail_depot',
+]);
+
 /** Widest road half-width (motorway 12 m) plus the 0.3 m roadHit tolerance and slack: road segment query margin (m). */
 const ROAD_HALF_MAX = 13;
 const CLEAN = 40;
@@ -426,7 +431,7 @@ export class PlotWorld {
       address: name ? { street: si.st.name, name } : { street: si.st.name },
       dwellings: 0, businessUnits: 0, seed: fnv1a32(`${Math.round(s0 * 10)}|${sd}`, h),
     };
-    if (type === 'school' || type === 'church' || type === 'shopping_centre' || type === 'university' || type === 'halls') this.reserved[si.order * 2 + (sd === 1 ? 0 : 1)].push([plot.s0, plot.s1]);
+    if (RESERVES.has(type)) this.reserved[si.order * 2 + (sd === 1 ? 0 : 1)].push([plot.s0, plot.s1]);
     this.grid.insert(this.plots.length, box);
     this.bx0.push(box.minX); this.by0.push(box.minY); this.bx1.push(box.maxX); this.by1.push(box.maxY);
     this.plots.push(plot);

@@ -1,7 +1,7 @@
 import type { BBox, Vec2 } from '../core/geom';
 import { SpatialGrid } from '../core/spatial';
 import type { City, GEdge, Plot, TransitNetwork, TransitRoute } from '../model/types';
-import { CAMPUS_TYPES, COLORS, FOOTPRINT_MIN_Z, NEUTRAL_TYPES, ROAD_ORDER, ROAD_STYLE, SHOP_TYPES, TINT_FADE_Z, TUNNEL_MIN_Z, PORTAL_TICK_PX, WATER_MIN_PX, TRAM_SIDE_PX, TRAM_STOP_BORDER, TRAM_STOP_EDGE, TRAM_STOP_MIN_Z, TRAM_STOP_PX, TRAM_TRACK_W, BUS_MIN_Z, BUS_LINE_W, BUS_STOP_R, BUS_STOP_RING } from './style';
+import { CAMPUS_TYPES, CIVIC_TYPES, COLORS, FOOTPRINT_MIN_Z, NEUTRAL_TYPES, ROAD_ORDER, ROAD_STYLE, SHOP_TYPES, TINT_FADE_Z, TUNNEL_MIN_Z, PORTAL_TICK_PX, WATER_MIN_PX, TRAM_SIDE_PX, TRAM_STOP_BORDER, TRAM_STOP_EDGE, TRAM_STOP_MIN_Z, TRAM_STOP_PX, TRAM_TRACK_W, BUS_MIN_Z, BUS_LINE_W, BUS_STOP_R, BUS_STOP_RING } from './style';
 import { stopMode } from './search';
 
 export const MAX_Z = 9;
@@ -418,11 +418,12 @@ export class TileCache {
 
     // footprints
     if (z >= FOOTPRINT_MIN_Z) {
-      const groups: [string, Plot[]][] = [[COLORS.housing, []], [COLORS.business, []], [COLORS.shopping, []], [COLORS.neutral, []], [COLORS.campus, []]];
+      const groups: [string, Plot[]][] = [[COLORS.housing, []], [COLORS.business, []], [COLORS.shopping, []], [COLORS.neutral, []], [COLORS.campus, []], [COLORS.civic, []]];
       for (const p of this.plotsIn(box)) {
         const fp = p.footprint;
         if (fp.length < 3) continue;
         if (CAMPUS_TYPES.has(p.type)) groups[4][1].push(p);
+        else if (CIVIC_TYPES.has(p.type)) groups[5][1].push(p);
         else if (SHOP_TYPES.has(p.type)) groups[2][1].push(p);
         else if (NEUTRAL_TYPES.has(p.type)) groups[3][1].push(p);
         else if (this.lean[p.districtId]) groups[1][1].push(p);

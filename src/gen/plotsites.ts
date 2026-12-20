@@ -5,10 +5,10 @@ import { dist, projectToPolyline } from '../core/geom';
 import type { Vec2 } from '../core/geom';
 import { quadBox, quadCentre, segDist2 } from './plotgeom';
 import type { Box } from './plotgeom';
-import { DENSITY, DWELLINGS_PER_SCHOOL, HUB, SPEC, TAU } from './plotspec';
+import { ACADEMY, CHAMBERS, DENSITY, DWELLINGS_PER_SCHOOL, HOUSING, HUB, SPEC, TAU } from './plotspec';
 import type { SInfo } from './plotspec';
 import type { PlotWorld } from './plotworld';
-import type { District } from '../model/types';
+import type { BuildingType, District, RoadClass } from '../model/types';
 
 /** Inset of the hub footprint from the grid street centrelines: keeps its corners 15.5 m+ from the junctions. */
 const HUB_INSET = 11.2;
@@ -198,49 +198,155 @@ export function placeStations(w: PlotWorld): void {
   }
 }
 
-/** Schools (about one per 2,500 estimated dwellings) and a church in every non-business district. */
-export function placeCivic(w: PlotWorld): void {
-  const { ctx } = w;
-  const { districtAt } = ctx;
-  const byDistrict = new Map<number, SInfo[]>();
+interface Dims { w: readonly [number, number]; d: readonly [number, number]; sb: readonly [number, number] }
+interface PlaceOpts {
+  type: BuildingType;
+  name: string;
+  /** Street classes to try, in order. */
+  cls: RoadClass[];
+  dims?: Dims;
+  /** The building's centre-line point on the street must satisfy this. */
+  near?: (p: Vec2) => boolean;
+  tries?: number;
+  /** Some footprint corner (the front) must be within this distance (m) of the street line (a big building on a bend can stand off it). */
+  reach?: number;
+}
+
+/** Streets of at least 90 m by class and district (by the street's middle), and a placer that puts one named building on them. */
+function makePlacer(w: PlotWorld): (d: District, o: PlaceOpts, r: Rng) => boolean {
+  const { districtAt } = w.ctx;
+  const byClass = new Map<RoadClass, Map<number, SInfo[]>>();
   for (const si of w.infos) {
-    if (si.st.cls !== 'local' || si.line.length < 90) continue;
+    if (si.line.length < 90) continue;
     const mid = si.line.at(si.line.length / 2);
     const did = districtAt(mid.x, mid.y);
-    const l = byDistrict.get(did);
-    if (l) l.push(si); else byDistrict.set(did, [si]);
+    let m = byClass.get(si.st.cls);
+    if (!m) { m = new Map(); byClass.set(si.st.cls, m); }
+    const l = m.get(did);
+    if (l) l.push(si); else m.set(did, [si]);
   }
-  const placeSpecial = (d: District, type: 'school' | 'church', name: string, r: Rng): boolean => {
-    const list = byDistrict.get(d.id);
-    if (!list || list.length === 0) return false;
-    for (let k = 0; k < 80; k++) {
-      const si = list[r.int(0, list.length - 1)];
-      const L = si.line.length;
-      const sm = r.range(30, L - 30);
-      const sd: 1 | -1 = r.chance(0.5) ? 1 : -1;
-      const p = si.line.at(sm);
-      if (districtAt(p.x, p.y) !== d.id) continue;
-      const sp = SPEC[type];
-      const pw = r.range(sp.w[0], sp.w[1]), pd = r.range(sp.d[0], sp.d[1]);
-      if (sm - pw / 2 < 0 || sm + pw / 2 > L) continue;
-      let blocked = false;
-      // corners, bridges and civic plots already on this side (whose chainage must not overlap)
-      for (const f of w.forbidFor(si, sd)) if (f[0] < sm + pw / 2 && f[1] > sm - pw / 2) { blocked = true; break; }
-      if (blocked) continue;
-      const q = w.makeQuad(si, sm, sd, pw, pd, r.range(sp.sb[0], sp.sb[1]));
-      const box = w.fits(si, q);
-      if (!box) continue;
-      w.commit(si, q, box, type, sd, sm - pw / 2, sm + pw / 2, d.id, name);
-      return true;
+  return (d, o, r) => {
+    for (const cls of o.cls) {
+      const list = byClass.get(cls)?.get(d.id);
+      if (!list || list.length === 0) continue;
+      const sp = o.dims ?? SPEC[o.type];
+      for (let k = 0; k < (o.tries ?? 80); k++) {
+        const si = list[r.int(0, list.length - 1)];
+        const L = si.line.length;
+        let sm = r.range(30, L - 30);
+        if (o.near) {
+          // pick among chainages whose point is acceptable
+          const ok: number[] = [];
+          for (let t = 30; t <= L - 30; t += 40) if (o.near(si.line.at(t))) ok.push(t);
+          if (ok.length === 0) continue;
+          sm = Math.min(L - 30, Math.max(30, ok[r.int(0, ok.length - 1)] + r.range(-20, 20)));
+        }
+        const sd: 1 | -1 = r.chance(0.5) ? 1 : -1;
+        const p = si.line.at(sm);
+        if (districtAt(p.x, p.y) !== d.id) continue;
+        const pw = r.range(sp.w[0], sp.w[1]), pd = r.range(sp.d[0], sp.d[1]);
+        if (sm - pw / 2 < 0 || sm + pw / 2 > L) continue;
+        let blocked = false;
+        // corners, bridges and civic plots already on this side (whose chainage must not overlap)
+        for (const f of w.forbidFor(si, sd)) if (f[0] < sm + pw / 2 && f[1] > sm - pw / 2) { blocked = true; break; }
+        if (blocked) continue;
+        const q = w.makeQuad(si, sm, sd, pw, pd, r.range(sp.sb[0], sp.sb[1]));
+        if (o.reach !== undefined && q.every((c) => projectToPolyline(si.st.line, c).dist > o.reach!)) continue;
+        const box = w.fits(si, q);
+        if (!box) continue;
+        w.commit(si, q, box, o.type, sd, sm - pw / 2, sm + pw / 2, d.id, o.name);
+        return true;
+      }
     }
     return false;
   };
+}
+
+/** Schools (about one per 2,500 estimated dwellings) and a church in every non-business district. */
+export function placeCivic(w: PlotWorld): void {
+  const { ctx } = w;
+  const place = makePlacer(w);
   for (const d of ctx.districts) {
     if (d.type === 'industrial' || d.type === 'docks' || d.type === 'business_park') continue;
     const r = makeRng(deriveSeed(w.base, `civic${d.id}`));
     const est = (d.area / 1e6) * DENSITY[d.type];
     const nSchools = Math.floor(est / DWELLINGS_PER_SCHOOL + r.next());
-    for (let k = 0; k < nSchools; k++) placeSpecial(d, 'school', `${d.name} ${k === 0 ? '' : `${k + 1} `}Primary School`.replace('  ', ' '), r);
-    placeSpecial(d, 'church', `${d.name} Parish Church`, r);
+    for (let k = 0; k < nSchools; k++) place(d, { type: 'school', name: `${d.name} ${k === 0 ? '' : `${k + 1} `}Primary School`.replace('  ', ' '), cls: ['local'] }, r);
+    place(d, { type: 'church', name: `${d.name} Parish Church`, cls: ['local'] }, r);
+  }
+}
+
+/** The front of a large employer is within this distance (m) of its street. */
+const EMPLOYER_REACH = 14;
+/** Rail depots stay within this distance (m) of a rail node, so within 300 m of a rail edge. */
+const DEPOT_RAIL_M = 230;
+/** City Chambers' street point stays within this distance (m) of the centre (the plot centre is within 1500 m). */
+const CHAMBERS_M = 1200;
+
+/**
+ * Large employers: hospitals, council offices (one of them City Chambers by the centre), police and fire stations,
+ * bus and rail depots, and one secondary school (an Academy) per four primaries. Counts scale with the map size; a
+ * kind that finds no room in its preferred districts tries the others, so placement never throws (the count may be lower).
+ */
+export function placeEmployers(w: PlotWorld): void {
+  const { ctx } = w;
+  const k = ctx.size / 15000;
+  const r = makeRng(deriveSeed(w.base, 'employers'));
+  const placeAt = makePlacer(w);
+  const place = (d: District, o: PlaceOpts, rr: Rng): boolean => placeAt(d, { reach: EMPLOYER_REACH, ...o }, rr);
+  const all = ctx.districts;
+  const homes = all.filter((d) => HOUSING.has(d.type) || d.type === 'centre');
+  const works = all.filter((d) => d.type === 'industrial' || d.type === 'docks' || d.type === 'business_park');
+  const used = new Map<string, number>();
+  /** Try the preferred districts (least used for this kind first, ties shuffled), then the rest. */
+  const placeKind = (kind: string, prefer: District[], make: (d: District, n: number) => PlaceOpts): boolean => {
+    const rest = all.filter((d) => !prefer.includes(d));
+    for (const group of [prefer, rest]) {
+      const order = group.map((d) => ({ d, n: used.get(`${kind}${d.id}`) ?? 0, t: r.next() }));
+      order.sort((a, b) => a.n - b.n || a.t - b.t || a.d.id - b.d.id);
+      for (const o of order) {
+        if (place(o.d, make(o.d, o.n), r)) { used.set(`${kind}${o.d.id}`, o.n + 1); return true; }
+      }
+    }
+    return false;
+  };
+  const withN = (d: District, n: number, suffix: string): string => `${d.name} ${n === 0 ? '' : `${n + 1} `}${suffix}`.replace('  ', ' ');
+
+  // City Chambers: by the centre
+  const centre = ctx.centre;
+  const nearCentre = (p: Vec2): boolean => dist(p, centre) <= CHAMBERS_M;
+  const centreD = all.filter((d) => d.type === 'centre');
+  const chambers = (d: District): PlaceOpts => ({ type: 'council', name: 'City Chambers', cls: ['local', 'main'], dims: CHAMBERS, near: nearCentre, tries: 200 });
+  placeKind('chambers', centreD.length ? centreD : homes, chambers);
+
+  const nHospitals = k * k >= 0.5 ? 2 : 1;
+  for (let i = 0; i < nHospitals; i++) {
+    placeKind('hospital', homes, (d, n) => ({
+      type: 'hospital', cls: ['local', 'main'],
+      name: i === 0 && k >= 1 && ctx.cityName ? `${ctx.cityName} Royal Infirmary` : withN(d, n, 'Hospital'),
+    }));
+  }
+  const nCouncil = Math.max(0, Math.round(all.length / 8));
+  for (let i = 0; i < nCouncil; i++) placeKind('council', homes, (d, n) => ({ type: 'council', cls: ['local', 'main'], name: withN(d, n, 'Council Office') }));
+  const nPolice = Math.max(1, Math.round(all.length / 5));
+  for (let i = 0; i < nPolice; i++) placeKind('police', homes, (d, n) => ({ type: 'police', cls: ['local', 'main'], name: withN(d, n, 'Police Station') }));
+  const nFire = Math.max(1, Math.round(2.5 * k));
+  for (let i = 0; i < nFire; i++) placeKind('fire', homes, (d, n) => ({ type: 'fire_station', cls: ['main'], name: withN(d, n, 'Fire Station') }));
+  const nBus = Math.max(1, Math.round(2 * k));
+  for (let i = 0; i < nBus; i++) placeKind('bus', works, (d, n) => ({ type: 'bus_depot', cls: ['main'], name: withN(d, n, 'Bus Depot') }));
+  const nearRail = (p: Vec2): boolean => {
+    for (const n of ctx.rail.nodes) if (dist(p, n) <= DEPOT_RAIL_M) return true;
+    return false;
+  };
+  const nRail = Math.max(1, Math.round(1.5 * k));
+  for (let i = 0; i < nRail; i++) {
+    placeKind('rail', works, (d, n) => ({ type: 'rail_depot', cls: ['local', 'main'], name: withN(d, n, 'Rail Depot'), near: nearRail, tries: 120 }));
+  }
+
+  let primaries = 0;
+  for (const p of w.plots) if (p.type === 'school') primaries++;
+  const nAcademies = Math.max(1, Math.round(primaries / 4));
+  for (let i = 0; i < nAcademies; i++) {
+    placeKind('academy', homes, (d, n) => ({ type: 'school', cls: ['local'], dims: ACADEMY, name: withN(d, n, 'Academy') }));
   }
 }

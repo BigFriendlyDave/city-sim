@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { generateCity } from '../../src/gen/city';
 import { plotRows } from '../../src/map/plotinfo';
-import type { City } from '../../src/model/types';
+import type { City, Plot } from '../../src/model/types';
 
 let city: City;
 beforeAll(() => { city = generateCity(7, { size: 3000 }); }, 60000);
@@ -45,5 +45,20 @@ describe('plotRows', () => {
     expect(keys(rows)).toEqual(['Building', 'District', 'Dwellings', 'Business units']);
     expect(value(rows, 'Building')).toBe('Tenement');
     expect(value(rows, 'Dwellings')).toBe(String(p.dwellings));
+  });
+});
+
+describe('plotRows for large employers', () => {
+  it('labels the new building types', () => {
+    const label = (type: Plot['type']): string | undefined => {
+      const p = city.plots.find((q) => q.type === type) ?? city.plots[0];
+      return value(plotRows({ ...p, type }, city), 'Building');
+    };
+    expect(label('hospital')).toBe('Hospital');
+    expect(label('council')).toBe('Council office');
+    expect(label('police')).toBe('Police station');
+    expect(label('fire_station')).toBe('Fire station');
+    expect(label('bus_depot')).toBe('Bus depot');
+    expect(label('rail_depot')).toBe('Rail depot');
   });
 });

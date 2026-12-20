@@ -18,6 +18,8 @@ export interface PlotCtx {
   isWater(x: number, y: number): boolean;
   corridor(x: number, y: number): boolean;
   rail: { nodes: RailNode[] };
+  /** The city's name (names the first hospital); optional so callers without one still work. */
+  cityName?: string;
   /** Water bodies; the named north-west tributary gets a riverside park. Optional so callers without water still work. */
   water?: WaterBody[];
   centre: Vec2;
@@ -101,6 +103,13 @@ export const SPEC: Record<BuildingType, Spec> = {
   // Campus buildings (plotcampus): departments, union and sports centre; the main building and library pass their own dims.
   university: { w: [30, 55], d: [30, 50], sb: [6, 12], gap: [0, 0] },
   halls: { w: [30, 50], d: [20, 30], sb: [5, 10], gap: [0, 0] },
+  // Large employers (placeEmployers); secondary schools are `school` plots placed with ACADEMY dims.
+  hospital: { w: [90, 140], d: [80, 120], sb: [3, 5], gap: [0, 0] },
+  council: { w: [30, 50], d: [25, 40], sb: [3, 5], gap: [0, 0] },
+  police: { w: [25, 35], d: [20, 30], sb: [3, 5], gap: [0, 0] },
+  fire_station: { w: [25, 35], d: [25, 35], sb: [3, 5], gap: [0, 0] },
+  bus_depot: { w: [80, 120], d: [60, 90], sb: [3, 5], gap: [0, 0] },
+  rail_depot: { w: [100, 160], d: [40, 60], sb: [3, 5], gap: [0, 0] },
 };
 /** Scheme and estate interiors are sparse: allow deeper plots there. */
 export const DEEP: Partial<Record<DistrictType, number>> = { scheme: 1.5, estate: 1.5 };
@@ -138,6 +147,9 @@ export const DENSITY: Record<DistrictType, number> = {
   industrial: 0, docks: 0, business_park: 0,
 };
 export const DWELLINGS_PER_SCHOOL = 2500;
+/** Secondary school (academy) and City Chambers footprints (m). */
+export const ACADEMY = { w: [70, 90], d: [60, 80], sb: [6, 10] } as const;
+export const CHAMBERS = { w: [60, 60], d: [50, 50], sb: [5, 8] } as const;
 
 // ---------------------------------------------------------------- per-street state
 

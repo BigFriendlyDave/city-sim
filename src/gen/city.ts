@@ -142,7 +142,7 @@ export function runPipeline(seed: number, opts: RunOptions = {}): Partial<Pipeli
       const res = buildPlots(seed, {
         size, terrain: p.t!, roads: p.g!, streets: p.streets!, districts: p.districts!, districtAt: p.districtAt!,
         isWater: p.w!.isWater, corridor: p.rail!.corridor, rail: p.rail!, centre: p.centre!, gridAngle: p.gridAngle!,
-        water: p.w!.bodies, universities: p.universities!,
+        water: p.w!.bodies, universities: p.universities!, cityName: p.cityName,
       });
       p.plots = res.plots; p.openSpaces = res.openSpaces; p.shopping = res.shopping;
     },

@@ -74,6 +74,7 @@ function businessFor(p: Plot, u: number): number {
     case 'shop': case 'shop_with_flats': return 1;
     case 'office': return 1 + Math.floor(clamp((p.s1 - p.s0) / 15, 0, 4) * (0.5 + u * 0.5));
     case 'industrial': case 'warehouse': case 'station': return 1;
+    case 'hospital': case 'council': case 'police': case 'fire_station': case 'bus_depot': case 'rail_depot': return 1;
     case 'shopping_centre': return 30;
     case 'university': return p.campus ? CAMPUS_UNITS[p.campus.use] : 0;
     default: return 0;
