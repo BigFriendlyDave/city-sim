@@ -78,35 +78,46 @@ scope.onmessage = (e) => {
   }
   if (m.type !== 'generate') return;
   theCity = null; pop = null; popBroken = false; queuedPeople.length = 0;
-  // the city goes to the map first; its transit network follows, then the planner is ready
+  // the city goes to the map first; its transit network follows, then the planner is ready. The people register
+  // needs only the city, so it is built whether or not the network or the planner's graph fail.
+  let city: City;
   try {
-    const city = generateCity(m.seed, {
+    city = generateCity(m.seed, {
       size: m.size,
       onProgress: (stage, frac) => scope.postMessage({ type: 'progress', jobId: m.jobId, stage, frac }),
       onCity: (c) => scope.postMessage({ type: 'city', jobId: m.jobId, city: c }),
     });
+  } catch (e) {
+    broken = true; popBroken = true;
+    queued.length = 0; queuedPeople.length = 0;
+    scope.postMessage({ type: 'error', jobId: m.jobId, message: messageOf(e) });
+    return;
+  }
+  theCity = city;
+  try {
     scope.postMessage({ type: 'transit', jobId: m.jobId, transit: city.transit! });
     graph = buildJourneyGraph(city);
-    theCity = city;
   } catch (e) {
     broken = true;
     queued.length = 0;
     scope.postMessage({ type: 'error', jobId: m.jobId, message: messageOf(e) });
-    return;
   }
   for (const q of queued.splice(0)) answer(q);
   // the people register comes last (after a turn, so plans already waiting are answered first)
-  const jobId = m.jobId, city = theCity!;
+  const jobId = m.jobId;
   setTimeout(() => {
+    if (theCity !== city) return; // a newer city replaced this one
+    let built: Population;
     try {
-      pop = buildPopulation(city);
+      built = buildPopulation(city);
     } catch (err) {
       popBroken = true;
       queuedPeople.length = 0;
       scope.postMessage({ type: 'error', jobId, scope: 'people', message: messageOf(err) });
       return;
     }
-    scope.postMessage({ type: 'population', jobId, residents: pop.count });
+    pop = built;
+    scope.postMessage({ type: 'population', jobId, residents: built.count });
     for (const q of queuedPeople.splice(0)) answerPeople(q);
   }, 0);
 };

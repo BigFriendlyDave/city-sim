@@ -146,14 +146,41 @@ describe('CityClient people queries', () => {
   it('a new generate rejects pending people calls with "superseded"', async () => {
     const workers: FakeWorker[] = [];
     const client = new CityClient(() => { const w = new FakeWorker(); workers.push(w); return w; });
-    const p = client.generate(1, 3000);
-    workers[0].emit({ type: 'city', jobId: workers[0].posted[0].jobId, city: { seed: 1, stats: {} } });
+    const pops: number[] = [];
+    const city1: any = { seed: 1, stats: { residents: 700000 } };
+    const p = client.generate(1, 3000, () => {}, () => {}, () => {}, (n) => pops.push(n));
+    workers[0].emit({ type: 'city', jobId: workers[0].posted[0].jobId, city: city1 });
     await p;
     const waiting = client.people('residents', 'x').then(() => 'resolved', (e) => (e as Error).message);
     client.generate(2, 3000);
     expect(await waiting).toBe('superseded');
     // and a late population from the dead worker changes nothing
     workers[0].emit({ type: 'population', jobId: workers[0].posted[0].jobId, residents: 1 });
+    expect(pops).toEqual([]);
+    expect(city1.stats.residents).toBe(700000);
+  });
+
+  it('a transit or planner failure after the city does not stop people queries', async () => {
+    const { w, client, id } = await setup();
+    const q = client.people<string>('person', 'a').then((x) => x, (e) => (e as Error).message);
+    w.emit({ type: 'error', jobId: id, message: 'transit stage threw' });
+    w.emit({ type: 'population', jobId: id, residents: 5 });
+    const req = w.posted[1];
+    expect(req).toMatchObject({ type: 'people', query: 'person' });
+    w.emit({ type: 'peopleAnswer', jobId: id, reqId: req.reqId, answer: 'card' });
+    expect(await q).toBe('card');
+    expect(await client.plan({ x: 0, y: 0 }, { x: 1, y: 1 }).then(() => 'ok', (e) => (e as Error).message)).toBe('timetables unavailable: transit stage threw');
+  });
+
+  it('a failure of the city itself rejects people calls', async () => {
+    const w = new FakeWorker();
+    const client = new CityClient(() => w);
+    const p = client.generate(1, 3000).then(() => 'ok', (e) => (e as Error).message);
+    const q = client.people('person', 'a').then(() => 'ok', (e) => (e as Error).message);
+    w.emit({ type: 'error', jobId: w.posted[0].jobId, message: 'city threw' });
+    expect(await p).toBe('city threw');
+    expect(await q).toBe('city threw');
+    expect(await client.people('person', 'b').then(() => 'ok', (e) => (e as Error).message)).toBe('no city');
   });
 
   it('a population failure rejects queued and later people calls', async () => {
