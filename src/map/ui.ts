@@ -284,7 +284,7 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
         draw();
       });
       draw();
-    }, (e) => {
+    }).catch((e) => {
       if (seq !== homeSeq || isSuperseded(e)) return;
       box.textContent = '';
       box.append(head, note('This home is not available.'));

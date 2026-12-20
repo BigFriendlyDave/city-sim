@@ -324,9 +324,20 @@ try {
   assert((await page.locator('#floorplan svg rect[data-room]').count()) >= 2, 'the plan draws rooms');
   assert((await page.locator('#floorplan .fpside a.person').count()) >= 1, 'the side list names the residents');
   await frames(page);
+  const residentNames = await page.locator('#floorplan .residentlist a.person').allTextContents();
+  let itemCount = 0, ownerSeen = false;
+  const roomCount = await page.locator('#floorplan svg rect[data-room]').count();
+  for (let r = 0; r < roomCount; r++) {
+    await page.locator('#floorplan svg rect[data-room]').nth(r).click();
+    await page.waitForSelector('#floorplan svg rect.sel', { timeout: 5000 });
+    const items = await page.locator('#floorplan .belongings li').allTextContents();
+    itemCount += items.length;
+    if (items.some((t) => residentNames.some((n) => t.includes(`(${n})`)))) ownerSeen = true;
+  }
+  assert(itemCount > 0, 'clicking rooms lists their belongings');
+  assert(ownerSeen, "some belonging names its owner: " + residentNames.join(', '));
   await page.locator('#floorplan svg rect[data-room]').first().click();
   await page.waitForSelector('#floorplan svg rect.sel', { timeout: 5000 });
-  assert(/Furniture|Nothing|\w/.test(await page.textContent('#floorplan .belongings, #floorplan .fpside')), 'the room lists its belongings');
   await page.screenshot({ path: path.join(scratch, 'floorplan.png') });
   await page.keyboard.press('Escape');
   assert(await page.locator('#floorplan').isHidden(), 'Escape closes the plan');
@@ -334,6 +345,17 @@ try {
   await openPlan();
   await page.click('#floorplan .fpclose');
   assert(await page.locator('#floorplan').isHidden(), 'the close button closes the plan');
+  // "Loading…" shows at once, and a plan closed before its answer arrives stays closed
+  const loadingText = await page.evaluate(() => {
+    document.querySelector('#panel .residents a.floorlink').click();
+    const t = document.querySelector('#floorplan').textContent;
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    return t;
+  });
+  assert(loadingText.includes('Loading…'), 'the plan shows Loading… while waiting: ' + loadingText);
+  await page.waitForTimeout(1500);
+  assert(await page.locator('#floorplan').isHidden(), 'a plan closed while loading stays closed');
+  assert((await page.locator('#floorplan svg').count()) === 0, 'a stale answer is not drawn');
   console.log('floor plan from the building panel:', planTitle);
 
   // belongings with owners' names; a person mention opens that person's card
