@@ -9,11 +9,12 @@ import { drawLabels } from './map/labels';
 import { makePicker, makeStationPicker } from './map/picking';
 import { SearchIndex, type SearchResult } from './map/search';
 import { createUI } from './map/ui';
+import { plotIdOfPerson } from './map/peoplepanel';
 import { drawJourney, drawRoute, makeStopPicker, nearerPick, stopInfo } from './map/transit';
 import type { Journey } from './transit/planner';
 
 declare global {
-  interface Window { __cityReady?: boolean; __city?: City; __cam?: Camera; __tiles?: TileCache; __debug?: { sampleAddress(): string; pickedRoute(): string | null; stopLabels(): string[] } }
+  interface Window { __cityReady?: boolean; __city?: City; __cam?: Camera; __tiles?: TileCache; __debug?: { sampleAddress(): string; pickedRoute(): string | null; stopLabels(): string[]; openPlot(id: string): void } }
 }
 
 const params = new URLSearchParams(location.search);
@@ -224,8 +225,29 @@ canvas.addEventListener('wheel', (e) => {
 // ---- generation ----
 const client = new CityClient(() => new Worker(new URL('./worker/genWorker.ts', import.meta.url), { type: 'module' }) as unknown as WorkerLike);
 
+const plotCentre = (p: Plot): { x: number; y: number } => ({
+  x: p.footprint.reduce((a, v) => a + v.x, 0) / p.footprint.length,
+  y: p.footprint.reduce((a, v) => a + v.y, 0) / p.footprint.length,
+});
+
+/** Fly to a plot; `show` opens its panel too, otherwise the plot is only highlighted (a person card stays open). */
+function goToPlot(plotId: string, fly: boolean, show: boolean) {
+  if (!city) return;
+  const p = city.plots.find((q) => q.id === plotId);
+  if (!p) return;
+  if (fly) cam.flyTo(plotCentre(p), 0.3);
+  if (show) select(p);
+  else { selected = p; selectedStation = null; dirty = true; }
+}
+
 function flyToResult(r: SearchResult) {
   if (!city) return;
+  if (r.personId !== undefined) {
+    const plotId = r.plotId ?? plotIdOfPerson(r.personId);
+    goToPlot(plotId, true, false);
+    ui.showPerson(r.personId, () => goToPlot(plotId, false, true));
+    return;
+  }
   if (r.stopId !== undefined) {
     const s = city.transit?.stops.find((q) => q.id === r.stopId);
     cam.flyTo(r.at, 0.3);
@@ -259,6 +281,23 @@ const ui = createUI(document.getElementById('app')!, {
   search: (q) => index?.search(q) ?? [],
   choose: flyToResult,
   plan: planJourney,
+  people: <T>(query: 'residents' | 'person' | 'staff' | 'neighbours' | 'search', arg: string) => client.people<T>(query, arg),
+  searchPeople: async (q) => {
+    const c = city;
+    if (!c) return [];
+    try {
+      const found = await client.people<{ id: string; label: string; plotId: string }[]>('search', q);
+      if (city !== c) return []; // a new city came while the worker was looking
+      const out: SearchResult[] = [];
+      for (const f of found.slice(0, 8)) {
+        const p = c.plots.find((x) => x.id === f.plotId);
+        if (p) out.push({ label: f.label, at: plotCentre(p), plotId: f.plotId, personId: f.id });
+      }
+      return out;
+    } catch { return []; } // superseded, or the register failed: places alone
+  },
+  openPlot: (id, fly) => goToPlot(id, fly, true),
+  focusPlot: (id) => goToPlot(id, true, false),
   pickRoute: (id) => {
     pickedRoute = (id && city?.transit?.routes.find((r) => r.id === id)) || null;
     dirty = true;
@@ -323,7 +362,7 @@ function start(input: string, refit: boolean) {
   }, onTransit, (msg) => {
     console.warn('timetables unavailable:', msg);
     ui.setTransitFailed(msg);
-  }).then((c) => {
+  }, () => { if (city) ui.setStats(city); }).then((c) => {
     progressEl.style.display = 'none';
     city = c;
     window.__city = c;
@@ -346,6 +385,7 @@ function start(input: string, refit: boolean) {
 window.__debug = {
   stopLabels: () => stopNames.slice(),
   pickedRoute: () => pickedRoute?.id ?? null,
+  openPlot: (id) => goToPlot(id, true, true),
   sampleAddress() {
     if (!city) return '';
     const mid = Math.floor(city.plots.length / 2);

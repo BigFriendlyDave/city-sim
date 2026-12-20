@@ -1,10 +1,14 @@
 import { formatAddress } from '../gen/addressing';
 import { subUnits } from '../gen/units';
 import type { City, Plot } from '../model/types';
-import { plotRows } from './plotinfo';
+import { businessesOf, plotRows } from './plotinfo';
+import { LIST_COLLAPSE_OVER, mergeResults, staffLabel } from './peoplepanel';
 import type { SearchResult } from './search';
+import type { PersonCard } from '../people/query';
 import { journeyRows, type StopInfo } from './transit';
 import type { Journey } from '../transit/planner';
+
+export type PeopleQuery = 'residents' | 'person' | 'staff' | 'neighbours' | 'search';
 
 export const SUBUNIT_COLLAPSE_OVER = 6;
 
@@ -16,12 +20,22 @@ export interface UIHooks {
   plan(from: SearchResult, to: SearchResult): void;
   /** A route row in the stop panel was picked (its id), or the pick was dropped (null). */
   pickRoute(routeId: string | null): void;
+  /** A question for the people register (answered once it is built; rejected "superseded" when the city is replaced). */
+  people<T>(query: PeopleQuery, arg: string): Promise<T>;
+  /** People matching a search text, as search results (empty when none or when the register is not there). */
+  searchPeople(q: string): Promise<SearchResult[]>;
+  /** Open a plot's panel, flying the map to it when `fly`. */
+  openPlot(plotId: string, fly: boolean): void;
+  /** Fly the map to a plot and highlight it, leaving the panel as it is. */
+  focusPlot(plotId: string): void;
 }
 
 export interface UI {
   setSeed(text: string): void;
   setStats(city: City | null): void;
   showPlot(plot: Plot | null, city: City | null): void;
+  /** A person's card in the panel; `back` returns to where it was opened from (no Back link when null). */
+  showPerson(id: string, back: (() => void) | null): void;
   /** The station panel, for rail, underground and tram stops alike; null hides it. */
   showStop(info: StopInfo | null): void;
   /** The legs panel; with a status (loading, planning) that is shown in place of the legs. */
@@ -43,7 +57,7 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, id?: string, cls?: st
  * A search dropdown under `input`: results as you type, arrow keys, Enter for the highlighted (or first) result,
  * Escape and blur close it. Returns the wrapper holding the input and its dropdown.
  */
-export function attachSearch(input: HTMLInputElement, search: (q: string) => SearchResult[], onChoose: (r: SearchResult) => void, dropId?: string): HTMLDivElement {
+export function attachSearch(input: HTMLInputElement, search: (q: string) => SearchResult[], onChoose: (r: SearchResult) => void, dropId?: string, more?: (q: string) => Promise<SearchResult[]>): HTMLDivElement {
   const wrap = el('div', undefined, 'searchwrap');
   const drop = el('div', dropId, 'results');
   drop.hidden = true;
@@ -51,22 +65,42 @@ export function attachSearch(input: HTMLInputElement, search: (q: string) => Sea
   wrap.append(input, drop);
   let results: SearchResult[] = [];
   let active = -1;
-  const closeDrop = (): void => { drop.hidden = true; drop.textContent = ''; results = []; active = -1; };
+  /** Counts keystrokes and closes: a late answer for an older text is dropped. */
+  let gen = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const closeDrop = (): void => { gen++; clearTimeout(timer); drop.hidden = true; drop.textContent = ''; results = []; active = -1; };
   const choose = (r: SearchResult): void => { closeDrop(); input.value = r.label; onChoose(r); };
   const highlight = (): void => {
     [...drop.children].forEach((c, i) => c.classList.toggle('active', i === active));
   };
-  input.addEventListener('input', () => {
-    results = search(input.value);
-    active = -1;
+  const render = (): void => {
     drop.textContent = '';
     drop.hidden = results.length === 0;
     results.forEach((r) => {
-      const row = el('div', undefined, 'row');
+      const row = el('div', undefined, r.personId !== undefined ? 'row person' : 'row');
       row.textContent = r.label;
       row.addEventListener('mousedown', (e) => { e.preventDefault(); choose(r); });
       drop.append(row);
     });
+    highlight();
+  };
+  input.addEventListener('input', () => {
+    const mine = ++gen;
+    clearTimeout(timer);
+    results = search(input.value);
+    active = -1;
+    render();
+    const q = input.value;
+    // people come from the worker: after the places, without holding them back
+    if (more && q.trim().length >= 2) {
+      timer = setTimeout(() => {
+        more(q).then((extra) => {
+          if (mine !== gen || extra.length === 0) return;
+          results = mergeResults(results, extra);
+          render();
+        }, () => {});
+      }, 150);
+    }
   });
   input.addEventListener('keydown', (e) => {
     if (e.key === 'ArrowDown' && results.length) { active = (active + 1) % results.length; highlight(); e.preventDefault(); }
@@ -101,12 +135,15 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
   const panel = el('div', 'panel');
   /** Whether a route row in the panel is picked: replacing or hiding the panel drops the pick. */
   let pickedHere = false;
+  /** Counts panel renders: an answer for a panel that has since been replaced (or a city that is gone) is dropped. */
+  let panelSeq = 0;
   const clearPanel = (): void => {
+    panelSeq++;
     panel.textContent = '';
     if (pickedHere) { pickedHere = false; hooks.pickRoute(null); }
   };
   panel.hidden = true;
-  const searchWrap = attachSearch(search, hooks.search, hooks.choose, 'results');
+  const searchWrap = attachSearch(search, hooks.search, hooks.choose, 'results', hooks.searchPeople);
   searchWrap.id = 'searchwrap';
 
   // the Journey box: From and To, each a search box; both chosen -> plan
@@ -138,7 +175,183 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
   btn.addEventListener('click', submitSeed);
   seed.addEventListener('keydown', (e) => { if (e.key === 'Enter') submitSeed(); });
 
+  const isSuperseded = (e: unknown): boolean => e instanceof Error && e.message === 'superseded';
+  const link = (text: string, cls: string, onClick: () => void, data?: Record<string, string>): HTMLAnchorElement => {
+    const a = el('a', undefined, cls);
+    a.href = '#';
+    a.textContent = text;
+    if (data) Object.assign(a.dataset, data);
+    a.addEventListener('click', (e) => { e.preventDefault(); onClick(); });
+    return a;
+  };
+  const personLink = (id: string, text: string, open: () => void): HTMLAnchorElement => link(text, 'person', open, { person: id });
+  const note = (text: string, cls = 'note'): HTMLParagraphElement => { const p = el('p', undefined, cls); p.textContent = text; return p; };
+
+  /** A person's card; `back` goes to the view it was opened from. */
+  const showPerson = (id: string, back: (() => void) | null): void => {
+    clearPanel();
+    panel.hidden = false;
+    const seq = panelSeq;
+    const top = (): void => { if (back) panel.append(link('← Back', 'back', back)); };
+    top();
+    panel.append(note('Loading…'));
+    const fail = (e: unknown): void => {
+      if (seq !== panelSeq || isSuperseded(e)) return;
+      panel.textContent = '';
+      top();
+      panel.append(note('This person is not available.'));
+    };
+    hooks.people<PersonCard | null>('person', id).then((card) => {
+      if (seq !== panelSeq) return; // another panel, or a new city, has taken over
+      if (!card) { fail(new Error('none')); return; }
+      panel.textContent = '';
+      top();
+      const again = (): void => showPerson(card.id, back);
+      const open = (pid: string, plotId: string): void => { hooks.focusPlot(plotId); showPerson(pid, again); };
+      const h = el('h2');
+      h.textContent = card.name;
+      h.dataset.person = card.id;
+      const card_ = el('div', undefined, 'card');
+      const dl = el('dl');
+      const row = (k: string, v: string | Node): void => {
+        const dt = el('dt'); dt.textContent = k;
+        const dd = el('dd'); dd.append(v);
+        dl.append(dt, dd);
+      };
+      row('Age', `${card.age}`);
+      row('Occupation', card.occupation.replace(/_/g, ' '));
+      row('Home', link(card.home.label, 'home', () => hooks.openPlot(card.home.plotId, true), { plot: card.home.plotId }));
+      if (card.work) {
+        const w = card.work;
+        const dd = el('span');
+        dd.append(link(`${w.name} (${w.trade})`, 'workplace', () => hooks.openPlot(w.plotId, true), { plot: w.plotId }), ` — ${w.jobTitle}`);
+        row('Works at', dd);
+        row('Colleagues', String(card.workmates));
+      }
+      if (card.study) {
+        const st = card.study;
+        row('Studies at', st.plotId ? link(st.name, 'workplace', () => hooks.openPlot(st.plotId!, true), { plot: st.plotId }) : st.name);
+      }
+      card_.append(h, dl);
+      const section = (title: string): HTMLUListElement => {
+        const hh = el('h3'); hh.textContent = title;
+        const ul = el('ul', undefined, 'plain');
+        card_.append(hh, ul);
+        return ul;
+      };
+      if (card.household.length) {
+        const ul = section('Household');
+        for (const m of card.household) {
+          const li = el('li');
+          li.append(link(m.name, 'member person', () => showPerson(m.id, again), { person: m.id }), ` (${m.role}, ${m.age})`);
+          ul.append(li);
+        }
+      } else card_.append(note('Lives alone', 'note household'));
+      if (card.relatives.length) {
+        const ul = section('Relatives');
+        for (const r of card.relatives) {
+          const li = el('li');
+          li.append(link(r.name, 'relative person', () => open(r.id, r.plotId), { person: r.id, plot: r.plotId }), ` — ${r.kind}, ${r.label}`);
+          ul.append(li);
+        }
+      }
+      panel.append(card_);
+    }, fail);
+  };
+
+  /** The residents of a plot, per flat (collapsed over LIST_COLLAPSE_OVER homes), filled in when the register answers. */
+  const addResidents = (plot: Plot): void => {
+    const seq = panelSeq;
+    const box = el('div', undefined, 'residents');
+    const h = el('h3'); h.textContent = 'Residents';
+    box.append(h, note('Residents loading…'));
+    panel.append(box);
+    const back = (): void => hooks.openPlot(plot.id, false);
+    hooks.people<{ label: string; people: { id: string; name: string; age: number }[] }[]>('residents', plot.id).then((groups) => {
+      if (seq !== panelSeq) return;
+      box.textContent = '';
+      const homes = groups.filter((g) => g.people.length > 0);
+      if (homes.length === 0) { box.remove(); return; }
+      box.append(h);
+      const body = el('div');
+      for (const g of homes) {
+        if (homes.length > 1 || g.label !== formatAddress(plot)) { const t = el('div', undefined, 'flat'); t.textContent = g.label; body.append(t); }
+        const ul = el('ul', undefined, 'plain');
+        for (const p of g.people) {
+          const li = el('li');
+          li.append(personLink(p.id, p.name, () => showPerson(p.id, back)), ` (${p.age})`);
+          ul.append(li);
+        }
+        body.append(ul);
+      }
+      if (homes.length > LIST_COLLAPSE_OVER) {
+        const d = el('details');
+        const sum = el('summary'); sum.textContent = `${homes.length} homes`;
+        d.append(sum, body);
+        box.append(d);
+      } else box.append(body);
+    }, (e) => {
+      if (seq !== panelSeq || isSuperseded(e)) return;
+      box.textContent = '';
+      box.append(h, note('Residents unavailable'));
+    });
+  };
+
+  /** The businesses of a plot with their staff counts (looked up when shown; collapsed over LIST_COLLAPSE_OVER). */
+  const addBusinesses = (plot: Plot, city: City): void => {
+    const biz = businessesOf(city, plot.id);
+    if (biz.length === 0) return;
+    const seq = panelSeq;
+    const back = (): void => hooks.openPlot(plot.id, false);
+    const ul = el('ul', undefined, 'plain bizlist');
+    const loaders: (() => void)[] = [];
+    for (const b of biz) {
+      const li = el('li', undefined, 'biz');
+      const name = el('span'); name.textContent = `${b.name} (${b.trade})`;
+      const count = el('span', undefined, 'count');
+      li.append(name, ' — ', count);
+      count.textContent = '…';
+      const staff = el('ul', undefined, 'plain stafflist');
+      staff.hidden = true;
+      let started = false;
+      loaders.push(() => {
+        if (started) return;
+        started = true;
+        hooks.people<{ total: number; people: { id: string; name: string; jobTitle: string }[] }>('staff', b.id).then((a) => {
+          if (seq !== panelSeq) return;
+          if (a.total === 0) { count.textContent = 'no staff'; return; }
+          count.textContent = '';
+          count.append(link(staffLabel(a.total), 'staff', () => { staff.hidden = !staff.hidden; }));
+          for (const p of a.people) {
+            const s = el('li');
+            s.append(personLink(p.id, p.name, () => showPerson(p.id, back)), ` — ${p.jobTitle}`);
+            staff.append(s);
+          }
+          if (a.total > a.people.length) { const more = el('li'); more.textContent = `and ${(a.total - a.people.length).toLocaleString('en-GB')} more`; staff.append(more); }
+        }, (e) => {
+          if (seq !== panelSeq || isSuperseded(e)) return;
+          count.textContent = 'staff unavailable';
+        });
+      });
+      li.append(staff);
+      ul.append(li);
+    }
+    const h = el('h3'); h.textContent = 'Businesses';
+    panel.append(h);
+    if (biz.length > LIST_COLLAPSE_OVER) {
+      const d = el('details');
+      const sum = el('summary'); sum.textContent = `${biz.length} businesses`;
+      d.append(sum, ul);
+      d.addEventListener('toggle', () => { if (d.open) for (const l of loaders) l(); });
+      panel.append(d);
+    } else {
+      panel.append(ul);
+      for (const l of loaders) l();
+    }
+  };
+
   return {
+    showPerson,
     setSeed(text) { seed.value = text; },
     setStats(city) {
       stats.title = '';
@@ -233,11 +446,14 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
       }
       const dl = el('dl');
       for (const [k, v] of plotRows(plot, city)) {
+        if (k === 'Business') continue; // listed below, with their staff
         const dt = el('dt'); dt.textContent = k;
         const dd = el('dd'); dd.textContent = v;
         dl.append(dt, dd);
       }
       panel.append(dl);
+      addBusinesses(plot, city);
+      if (plot.dwellings > 0 || plot.type === 'halls') addResidents(plot);
     },
   };
 }

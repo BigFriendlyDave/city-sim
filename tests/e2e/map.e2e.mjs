@@ -297,6 +297,94 @@ try {
   assert(panelText.includes(station) && /Lines? L/.test(panelText) && panelText.includes('Entrance'), 'station panel incomplete: ' + panelText);
   console.log('station panel:', panelText);
 
+  // ---- people: a tenement's residents, a person card, relatives, the workplace and its staff, search, a new seed
+  const scratch = process.env.SCRATCH_DIR ?? '/tmp/claude-0/s/814423481296/scratchpad';
+  mkdirSync(scratch, { recursive: true });
+  const tenements = await page.evaluate(() => window.__city.plots.filter((p) => p.type === 'tenement' && p.dwellings >= 3 && p.dwellings <= 12).slice(0, 12).map((p) => p.id));
+  assert(tenements.length > 0, 'no tenement at seed 4 size 4000');
+  await page.evaluate((id) => window.__debug.openPlot(id), tenements[0]);
+  await page.waitForFunction(() => document.querySelector('#panel .residents')?.textContent.includes('Residents'), null, { timeout: 10000 });
+  await page.waitForFunction(() => document.querySelector('#panel a.person'), null, { timeout: 60000 });
+  assert(!(await page.textContent('#panel .residents')).includes('loading'), 'the residents replace the loading line');
+  await frames(page);
+  await page.screenshot({ path: path.join(scratch, 'people-panel.png') });
+  console.log('residents panel:', (await page.textContent('#panel')).slice(0, 200));
+  const real = await page.textContent('#stats');
+  assert(/residents/.test(real), 'stats show residents: ' + real);
+
+  // find someone with a job and a relative
+  let found = null;
+  for (const tid of tenements) {
+    await page.evaluate((id) => window.__debug.openPlot(id), tid);
+    await page.waitForFunction(() => document.querySelector('#panel a.person'), null, { timeout: 60000 }).catch(() => {});
+    const ids = await page.$$eval('#panel a.person', (a) => a.map((x) => x.dataset.person));
+    for (const pid of ids.slice(0, 14)) {
+      await page.click(`#panel a.person[data-person="${pid}"]`);
+      await page.waitForSelector('#panel .card', { timeout: 10000 });
+      const info = await page.evaluate(() => ({
+        name: document.querySelector('#panel h2').textContent,
+        work: !!document.querySelector('#panel a.workplace'),
+        rel: document.querySelector('#panel a.relative')?.dataset.person ?? null,
+      }));
+      if (info.work && info.rel) { found = { tid, pid, ...info }; break; }
+      await page.click('#panel a.back');
+      await page.waitForSelector('#panel .residents a.person', { timeout: 60000 });
+    }
+    if (found) break;
+  }
+  assert(found, 'no tenement resident with a job and a relative');
+  const cardText = await page.textContent('#panel');
+  assert(/Age/.test(cardText) && /Home/.test(cardText) && /Works at|Job/.test(cardText) && /Relatives/.test(cardText) && /Household|Lives alone/.test(cardText), 'person card sections: ' + cardText);
+  await frames(page);
+  await page.screenshot({ path: path.join(scratch, 'person-card.png') });
+  console.log('person card:', cardText.slice(0, 300));
+
+  // a relative: the map flies to their home, the card is theirs and lists the first person back
+  const relInfo = await page.evaluate(() => { const a = document.querySelector('#panel a.relative'); return { id: a.dataset.person, plot: a.dataset.plot, name: a.textContent }; });
+  await page.click('#panel a.relative');
+  await page.waitForFunction((n) => document.querySelector('#panel .card h2')?.textContent !== n && document.querySelector('#panel .card'), found.name, { timeout: 10000 });
+  await page.waitForFunction((id) => document.querySelector('#panel h2')?.dataset.person === id, relInfo.id, { timeout: 10000 });
+  const backLinks = await page.$$eval('#panel a.relative, #panel a.member', (a) => a.map((x) => x.dataset.person));
+  assert(backLinks.includes(found.pid), 'the relative lists the first person back: ' + backLinks.join(','));
+  await page.waitForFunction((pid) => {
+    const c = window.__city, cam = window.__cam, p = c.plots.find((q) => q.id === pid);
+    const x = p.footprint.reduce((a, v) => a + v.x, 0) / p.footprint.length, y = p.footprint.reduce((a, v) => a + v.y, 0) / p.footprint.length;
+    return Math.hypot(cam.cx - x, cam.cy - y) < 30;
+  }, relInfo.plot, { timeout: 10000 });
+  console.log('relative card opened and map flew:', relInfo.name);
+  await page.click('#panel a.back');
+  await page.waitForFunction((id) => document.querySelector('#panel h2')?.dataset.person === id, found.pid, { timeout: 10000 });
+
+  // the workplace: its building panel lists the business with a staff count and the staff names
+  const workName = await page.textContent('#panel a.workplace');
+  await page.click('#panel a.workplace');
+  await page.waitForFunction(() => document.querySelector('#panel li.biz'), null, { timeout: 10000 });
+  await page.waitForFunction(() => /\d+ staff/.test(document.querySelector('#panel li.biz a.staff')?.textContent ?? ''), null, { timeout: 60000 });
+  const bizText = await page.textContent('#panel');
+  assert(bizText.includes(workName.replace(/ \(.*$/, '')), 'the workplace panel lists the business: ' + bizText);
+  await page.locator('#panel li.biz a.staff').first().click();
+  await page.waitForSelector('#panel ul.stafflist a.person', { timeout: 10000 });
+  const staff = await page.$$eval('#panel ul.stafflist a.person', (a) => a.map((x) => x.textContent));
+  assert(staff.length > 0, 'the staff list names people');
+  console.log('workplace panel staff:', staff.slice(0, 4).join(', '));
+
+  // search a surname: a person result opens their card
+  const surname = found.name.split(' ').pop();
+  await page.fill('#search', surname);
+  await page.waitForSelector('#results:not([hidden]) .row.person', { timeout: 60000 });
+  await page.locator('#results .row.person').first().dispatchEvent('mousedown');
+  await page.waitForSelector('#panel .card', { timeout: 10000 });
+  assert((await page.textContent('#panel h2')).endsWith(surname), 'the searched card has the surname ' + surname);
+
+  // a new seed while a card is open: the card goes, and no late answer brings it back
+  await page.fill('#seed', '9');
+  await page.click('#newcity');
+  await page.waitForFunction(() => document.getElementById('panel').hidden, null, { timeout: 5000 });
+  await page.waitForFunction(() => window.__cityReady === true, null, { timeout: 120000 });
+  await page.waitForTimeout(1500);
+  assert(await page.locator('#panel').isHidden() && (await page.locator('#panel .card').count()) === 0, 'no stale card after a new seed');
+  console.log('no stale card after a new seed');
+
   assert(errors.length === 0, 'console errors: ' + errors.join(' | '));
   console.log('e2e OK');
 } finally {

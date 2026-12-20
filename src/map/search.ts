@@ -6,7 +6,7 @@ import { subUnits } from '../gen/units';
 import type { City, Plot, TransitMode, TransitNetwork, TransitStop } from '../model/types';
 import { districtCentroid } from './labels';
 
-export interface SearchResult { label: string; at: Vec2; plotId?: string; streetId?: string; districtId?: number; stationId?: number; stopId?: string }
+export interface SearchResult { label: string; at: Vec2; personId?: string; plotId?: string; streetId?: string; districtId?: number; stationId?: number; stopId?: string }
 
 interface Entry { key: string; label: string; at: Vec2; plot?: Plot; streetId?: string; districtId?: number; stationId?: number; stopId?: string; universityId?: string }
 
