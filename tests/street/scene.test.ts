@@ -65,7 +65,7 @@ describe('buildScene (seed 1 at 15000)', () => {
       const p = byId.get(b.plotId)!;
       const r = range[p.type];
       if (r) { expect(b.storeys).toBeGreaterThanOrEqual(r[0]); expect(b.storeys).toBeLessThanOrEqual(r[1]); }
-      if (b.storeys >= 1 && b.storeys <= 6 || r) expect(b.storeys).toBeGreaterThanOrEqual(1);
+      else { expect(b.storeys).toBeGreaterThanOrEqual(1); expect(b.storeys).toBeLessThanOrEqual(6); }
       if (p.type === 'tenement') { tenements++; walls.add(b.wall); }
     }
     expect(tenements).toBeGreaterThan(0);
@@ -148,15 +148,29 @@ describe('buildScene (seed 1 at 15000)', () => {
         // underground stops, and rail stops on an underground station node, are marked at their street entrance
         const rn = st.railNode === undefined ? undefined : city.rail.nodes.find((q) => q.id === st.railNode);
         const at = modes.includes('underground') ? city.roads.nodes.find((q) => q.id === st.entrance)! : rn?.station?.underground ? ents.get(rn.id) ?? st.at : st.at;
-                if (near(at)) { expect(has(at)).toBe(true); stops++; }
+        if (near(at)) { expect(has(at)).toBe(true); stops++; }
         const expected = modes.includes('underground') || modes.includes('rail') ? 'station' : modes.includes('tram') ? 'tram_stop' : 'bus_stop';
         if (near(at)) expect(s.markers.some((m) => same(m.at, at) && m.kind === expected)).toBe(true);
       }
       for (const w of city.water) {
-        if (w.polygon.some(near)) { expect(s.water.some((x) => x.polygon === w.polygon || (x.polygon.length === w.polygon.length && same(x.polygon[0], w.polygon[0])))).toBe(true); waters++; }
+        if (w.polygon.some(near)) { expect(s.water.some((x) => x.id === w.id)).toBe(true); waters++; }
       }
     });
     console.log(`map agreement checked: ${stations} stations, ${stops} stops, ${waters} water bodies`);
+  });
+
+  it('water is clipped to the scene square, so a long river is never drawn whole at one level', () => {
+    let clipped = 0;
+    for (const s of scenes) for (const w of s.water) {
+      expect(w.polygon.length).toBeGreaterThanOrEqual(3);
+      for (const p of w.polygon) {
+        expect(Math.abs(p.x - s.centre.x)).toBeLessThanOrEqual(s.radius + 1e-6);
+        expect(Math.abs(p.y - s.centre.y)).toBeLessThanOrEqual(s.radius + 1e-6);
+      }
+      const body = city.water.find((b) => b.id === w.id)!;
+      if (w.polygon.length < body.polygon.length) clipped++;
+    }
+    expect(clipped).toBeGreaterThan(0);
   });
 
   it('draws no underground rail and no underground station at ground level', () => {

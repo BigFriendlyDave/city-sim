@@ -80,6 +80,29 @@ function waterLevel(city: City, w: WaterBody, at: Vec2): number {
   return ground(city, line[bi]);
 }
 
+/** Sutherland-Hodgman: a polygon (convex or not) clipped to an axis-aligned box. */
+function clipToBox(poly: Vec2[], b: BBox): Vec2[] {
+  const edges: [(p: Vec2) => boolean, (p: Vec2, q: Vec2) => Vec2][] = [
+    [(p) => p.x >= b.minX, (p, q) => { const t = (b.minX - p.x) / (q.x - p.x); return { x: b.minX, y: p.y + t * (q.y - p.y) }; }],
+    [(p) => p.x <= b.maxX, (p, q) => { const t = (b.maxX - p.x) / (q.x - p.x); return { x: b.maxX, y: p.y + t * (q.y - p.y) }; }],
+    [(p) => p.y >= b.minY, (p, q) => { const t = (b.minY - p.y) / (q.y - p.y); return { x: p.x + t * (q.x - p.x), y: b.minY }; }],
+    [(p) => p.y <= b.maxY, (p, q) => { const t = (b.maxY - p.y) / (q.y - p.y); return { x: p.x + t * (q.x - p.x), y: b.maxY }; }],
+  ];
+  let out = poly;
+  for (const [inside, cut] of edges) {
+    const src = out;
+    out = [];
+    for (let i = 0; i < src.length; i++) {
+      const p = src[i], q = src[(i + 1) % src.length];
+      const pi = inside(p), qi = inside(q);
+      if (pi) out.push(p);
+      if (pi !== qi) out.push(cut(p, q));
+    }
+    if (!out.length) break;
+  }
+  return out;
+}
+
 function clipRuns(pts: Vec2[], at: Vec2, r: number): Vec2[][] {
   // keep runs of points within r of `at`, plus one neighbour either side so the line meets the edge of the scene
   const keep = pts.map((p) => dist(p, at) <= r);
@@ -132,7 +155,8 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     const eb = boxOf(e.pts);
     if (!overlaps(eb, box)) continue;
     const name = e.streetId !== undefined ? ctx.streetName.get(e.streetId) ?? null : null;
-    const zs = e.bridge ? e.pts.map(() => deck(city, e.pts)) : e.pts.map((p) => ground(city, p));
+    const dk = e.bridge ? deck(city, e.pts) : 0;
+    const zs = e.pts.map((p) => (e.bridge ? dk : ground(city, p)));
     roads.push({ pts: e.pts, z: zs, width: e.width, pavement: PAVEMENT[e.cls], bridge: e.bridge, name });
     if (name === null) continue;
     for (const nid of e.a === e.b ? [e.a] : [e.a, e.b]) {
@@ -170,7 +194,7 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     const modeOf = new Map<string, TransitMode>();
     for (const r of transit.routes) modeOf.set(r.id, r.mode);
     for (const s of transit.stops) {
-      if (s.railNode !== undefined && ctx.railNodeById.has(s.railNode)) continue; // marked from the rail node above
+      if (s.railNode !== undefined && ctx.railNodeById.get(s.railNode)?.station) continue; // marked from its station above
       const modes = s.routeIds.map((id) => modeOf.get(id));
       let kind: SceneMarker['kind'];
       let at: Vec2 | undefined = s.at;
@@ -187,7 +211,9 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
   const water: SceneWater[] = [];
   for (const { body, box: wb } of ctx.water) {
     if (!overlaps(wb, box)) continue;
-    water.push({ polygon: body.polygon, level: waterLevel(city, body, c) });
+    // clipped to the scene square: a whole river is kilometres long, and its single level is only right near here
+    const polygon = clipToBox(body.polygon, box);
+    if (polygon.length >= 3) water.push({ id: body.id, polygon, level: waterLevel(city, body, c) });
   }
 
   return { centre: { x: c.x, y: c.y }, radius, ground: { x0: box.minX, y0: box.minY, step: GROUND_STEP, n, z }, buildings, roads, lines, water, markers };

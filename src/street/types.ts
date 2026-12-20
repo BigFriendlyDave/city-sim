@@ -41,7 +41,7 @@ export interface SceneBuilding {
 export interface SceneRoad { pts: Vec2[]; z: number[]; width: number; pavement: number; bridge: boolean; name: string | null }
 export interface SceneLine { kind: 'rail' | 'tram'; pts: Vec2[]; z: number[] }
 export interface SceneMarker { kind: 'station' | 'tram_stop' | 'bus_stop' | 'street_sign'; at: Vec2; z: number; text: string }
-export interface SceneWater { polygon: Vec2[]; level: number }
+export interface SceneWater { id: string /* the WaterBody id */; polygon: Vec2[] /* clipped to the scene square */; level: number }
 export interface Scene {
   centre: Vec2;
   radius: number;
