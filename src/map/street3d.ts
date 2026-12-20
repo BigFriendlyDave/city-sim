@@ -175,7 +175,8 @@ function materialCache(THREE: Three) {
 }
 
 const BLANK_V = 0.1; // the plinth shows the blank bottom of a window cell
-const ROOF_PITCH = 0.3; // ridge height as a share of the shorter span, at least 1 m
+const ROOF_PITCH = 0.3; // ridge height as a share of the span across the ridge, 1-4 m
+const ROOF_MAX = 4; // a big shed gets a shallow roof, not one taller than its walls
 const DOOR_W = 1;
 const DOOR_H = 2.1;
 
@@ -198,8 +199,9 @@ function buildingMesh(THREE: Three, mats: ReturnType<typeof materialCache>, bd: 
   if (bd.roof === 'flat' || n < 3) {
     flatPolygon(THREE, b, 1, F, eaves);
   } else if (n === 4) {
-    const span = Math.min(Math.hypot(F[1].x - F[0].x, F[1].y - F[0].y), Math.hypot(F[2].x - F[1].x, F[2].y - F[1].y));
-    const ridge = eaves + Math.max(1, span * ROOF_PITCH);
+    // the ridge runs parallel to the front edge (0→1), so the roof spans edge 1→2
+    const span = Math.hypot(F[2].x - F[1].x, F[2].y - F[1].y);
+    const ridge = eaves + Math.min(ROOF_MAX, Math.max(1, span * ROOF_PITCH));
     const ma = mid(F[1], F[2]);
     const mb = mid(F[3], F[0]);
     const ra = bd.roof === 'hipped' ? lerp(ma, mb, 0.25) : ma;

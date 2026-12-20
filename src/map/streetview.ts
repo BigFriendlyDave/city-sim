@@ -100,6 +100,8 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); return; }
     const t = e.target as HTMLElement | null;
     if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return;
+    // a held arrow key would queue steps behind each rebuild and keep walking after release
+    if (e.repeat && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) { e.preventDefault(); return; }
     const handler = keyHandler;
     if (handler && handler(e.key)) e.preventDefault();
   };

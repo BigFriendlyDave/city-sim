@@ -341,6 +341,7 @@ const ui = createUI(document.getElementById('app')!, {
   openPlot: (id, fly) => goToPlot(id, fly, true),
   focusPlot: (id) => goToPlot(id, true, false),
   armStreetView: () => {
+    if (street) return false; // already in street view: nothing to arm
     armed = !armed;
     canvas.classList.toggle('armed', armed);
     if (armed) { void import('./map/streetview'); void import('./street/walk'); } // warm the chunks

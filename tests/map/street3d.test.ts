@@ -177,4 +177,13 @@ describe('sceneToObject', () => {
     const g = sceneToObject(THREE, busy);
     for (const b of buildingsOf(g)) expect(b.userData.text).toBeUndefined();
   });
+  it('caps the roof rise at 4 m, so a big shed never gets a roof taller than its walls', () => {
+    const c = busy.centre;
+    const shed: SceneBuilding = { ...busy.buildings[0], plotId: 'shed', base: 0, plinth: 0, height: 7, roof: 'pitched', doors: [], sign: null,
+      footprint: [{ x: c.x, y: c.y }, { x: c.x + 80, y: c.y }, { x: c.x + 80, y: c.y + 60 }, { x: c.x, y: c.y + 60 }] };
+    const g = sceneToObject(THREE, { ...busy, buildings: [shed] });
+    const top = box(buildingsOf(g)[0]).max.y;
+    expect(top).toBeGreaterThan(7 + 0.5);
+    expect(top).toBeLessThanOrEqual(7 + 4 + 1e-6);
+  });
 });
