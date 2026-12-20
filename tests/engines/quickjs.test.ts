@@ -6,6 +6,7 @@ import { getQuickJS, shouldInterruptAfterDeadline } from 'quickjs-emscripten';
 import type { QuickJSContext } from 'quickjs-emscripten';
 import { generateCity, hashCity } from '../../src/gen/city';
 import { stage1Hash } from './stage1hash';
+import { popHash } from './pophash';
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -67,4 +68,12 @@ describe('cross-engine determinism', () => {
     expect(v.pittsburgh).toBe(true);
     expect(q).toEqual(v);
   }, 300_000);
+
+  // The people register (households, family, jobs, schooling) comes out the same in QuickJS.
+  it('QuickJS and V8 agree on the population arrays (seed 5, size 3000)', async () => {
+    const q = await runInQuickJS(resolve(here, 'pophash.ts'), 'gen.popHash(5, 3000)', 540_000);
+    const v = popHash(5, 3000);
+    expect(v.count).toBeGreaterThan(10_000);
+    expect(q).toEqual(v);
+  }, 600_000);
 });
