@@ -1,5 +1,5 @@
 import { makeRng, deriveSeed } from '../core/rng';
-import type { Plot } from '../model/types';
+import type { CampusUse, Plot } from '../model/types';
 
 // Dwellings and business units per plot, calibrated to the resident target.
 //
@@ -12,11 +12,20 @@ import type { Plot } from '../model/types';
 // them single-dwelling houses, every lever sat at its floor on several full-size seeds and
 // residents still landed at 757-778k, out of reach of the 725k target and close to the 800k cap.
 // Four-in-a-block cottage flats and 40-flat slab towers give the calibration room to come down.
+//
+// Halls of residence are fixed: a hall's dwellings are shared student flats of BEDS_PER_FLAT study bedrooms
+// (ceil(beds / 5)), and each bed is one resident. Calibration aims the other dwellings at the target less the
+// hall beds, so the levers absorb the students.
 
 export const PEOPLE_PER_DWELLING = 2.1;
 export const TARGET_RESIDENTS = 725_000;
 const TOLERANCE = 0.05;
 const MAX_PASSES = 10;
+
+/** Study bedrooms per shared flat in a hall of residence. */
+export const BEDS_PER_FLAT = 5;
+/** Business units (workplaces) in a campus building, by use. */
+const CAMPUS_UNITS: Record<CampusUse, number> = { main: 40, department: 15, library: 6, union: 6, sports: 4, halls: 0 };
 
 const FLATS_MIN = 4, FLATS_MAX = 24;
 const TOWER_MIN = 40, TOWER_MAX = 120;
@@ -55,6 +64,7 @@ function dwellingsFor(p: Plot, d: { fl: number; fs: number; tw: number }, L: Lev
     case 'flats': return clamp(L.flats + Math.round((d.fs - 0.5) * L.flats * 0.5), FLATS_MIN, FLATS_MAX);
     case 'tower': return clamp(L.tower + Math.round((d.tw - 0.5) * 20), TOWER_MIN, TOWER_MAX);
     case 'shop_with_flats': { let k = 0; while (k < SHOP_FLATS_CUMULATIVE.length - 1 && d.fs >= SHOP_FLATS_CUMULATIVE[k]) k++; return 2 + k; }
+    case 'halls': return Math.ceil((p.campus?.beds ?? 0) / BEDS_PER_FLAT);
     default: return 0;
   }
 }
@@ -65,13 +75,14 @@ function businessFor(p: Plot, u: number): number {
     case 'office': return 1 + Math.floor(clamp((p.s1 - p.s0) / 15, 0, 4) * (0.5 + u * 0.5));
     case 'industrial': case 'warehouse': case 'station': return 1;
     case 'shopping_centre': return 30;
+    case 'university': return p.campus ? CAMPUS_UNITS[p.campus.use] : 0;
     default: return 0;
   }
 }
 
 /**
  * Set dwellings and businessUnits on every plot. Calibrates (at most 10 passes, levers visited
- * in a seeded order) until residents are within 5% of `targetResidents` x `sizeFactor`, then
+ * in a seeded order) until residents (residentsOf) are within 5% of `targetResidents` x `sizeFactor`, then
  * keeps the best state seen. `maxPasses` 0 gives the uncalibrated start (for tests).
  * Plots of non-residential, gap and car-park types hold no dwellings.
  */
@@ -80,12 +91,15 @@ export function assignUnits(seed: number, plots: Plot[], targetResidents = TARGE
   const rng = makeRng(base);
   const dr = plots.map((p) => draws(p, base));
   const L: Levers = { floorBias: 0, flats: 14, tower: 70 };
-  const target = (targetResidents * sizeFactor) / PEOPLE_PER_DWELLING;
+  let beds = 0;
+  for (const p of plots) if (p.type === 'halls') beds += p.campus?.beds ?? 0;
+  // dwellings outside the halls; hall beds count as residents one for one
+  const target = (targetResidents * sizeFactor - beds) / PEOPLE_PER_DWELLING;
   const count = { tenement: 0, flats: 0, tower: 0 };
   for (const p of plots) if (p.type === 'tenement' || p.type === 'flats' || p.type === 'tower') count[p.type]++;
   const total = (): number => {
     let s = 0;
-    for (let i = 0; i < plots.length; i++) s += dwellingsFor(plots[i], dr[i], L);
+    for (let i = 0; i < plots.length; i++) if (plots[i].type !== 'halls') s += dwellingsFor(plots[i], dr[i], L);
     return s;
   };
   const order = [0, 1, 2];
@@ -113,6 +127,16 @@ export function assignUnits(seed: number, plots: Plot[], targetResidents = TARGE
     p.dwellings = dwellingsFor(p, dr[i], L);
     p.businessUnits = businessFor(p, dr[i].bu);
   }
+}
+
+/** Residents: every dwelling outside the halls holds PEOPLE_PER_DWELLING, every hall bed one student. */
+export function residentsOf(plots: Plot[]): number {
+  let dwellings = 0, beds = 0;
+  for (const p of plots) {
+    if (p.type === 'halls') beds += p.campus?.beds ?? 0;
+    else dwellings += p.dwellings;
+  }
+  return dwellings * PEOPLE_PER_DWELLING + beds;
 }
 
 /** Flat labels for a plot: tenement "f/d" (ground floor 0), flats and towers "Flat n", otherwise none. */

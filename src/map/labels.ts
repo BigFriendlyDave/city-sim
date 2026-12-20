@@ -11,6 +11,8 @@ export const DISTRICT_MAX_Z = 4;
 export const MAIN_MIN_Z = 3;
 export const LOCAL_MIN_Z = 5;
 export const NUMBER_MIN_Z = 8;
+/** University names are drawn over the main core from UNI_LABEL_MIN_Z to UNI_LABEL_MAX_Z. */
+export const UNI_LABEL_MIN_Z = 4, UNI_LABEL_MAX_Z = 7;
 /** Zoom levels from which the main river and the tributaries are named. */
 export const RIVER_MIN_Z = 2;
 export const TRIBUTARY_MIN_Z = 2;
@@ -352,7 +354,7 @@ function frontageAnchor(data: LabelData, p: Plot): [number, number] {
   return a;
 }
 
-/** Draws district, station, stop and street names and house numbers in screen space over the tiles; returns the stop names drawn (rapid then bus). */
+/** Draws district, university, station, stop and street names and house numbers in screen space over the tiles; returns the stop names drawn (rapid then bus). */
 export function drawLabels(ctx: CanvasRenderingContext2D, city: City, cam: Camera): string[] {
   const z = cam.zoomLevel();
   const showDistricts = z <= DISTRICT_MAX_Z;
@@ -408,6 +410,26 @@ export function drawLabels(ctx: CanvasRenderingContext2D, city: City, cam: Camer
       ctx.save();
       ctx.translate(s.x, s.y);
       halo(ctx, text, '#4a5a6e');
+      ctx.restore();
+    }
+  }
+
+  // University names after districts, in the same space: a district name keeps its place.
+  if (z >= UNI_LABEL_MIN_Z && z <= UNI_LABEL_MAX_Z) {
+    ctx.font = `italic 600 12px ${FONT}`;
+    for (const u of city.universities) {
+      const c = u.cores[0];
+      if (!c || c.at.x < view.minX || c.at.x > view.maxX || c.at.y < view.minY || c.at.y > view.maxY) continue;
+      const s = cam.toScreen(c.at.x, c.at.y);
+      const w = textWidth(ctx, u.name);
+      const box = { x0: s.x - w / 2 - 4, y0: s.y - 8, x1: s.x + w / 2 + 4, y1: s.y + 8 };
+      if (!onScreen(box, cam) || !placed.free(box)) continue;
+      placed.add(box);
+      // a stop of the same name at the core is not named again
+      log.add(u.name, c.at);
+      ctx.save();
+      ctx.translate(s.x, s.y);
+      halo(ctx, u.name, COLORS.campusText);
       ctx.restore();
     }
   }

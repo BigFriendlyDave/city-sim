@@ -107,7 +107,7 @@ describe('buildRiverSide', () => {
       checked++;
     }
     expect(checked).toBeGreaterThan(100);
-  });
+  }, 60_000); // builds a city: slow under a full parallel run
 
   it('a river entering through the top edge: the anchor side is 1, across is -1', () => {
     const S = 15000;

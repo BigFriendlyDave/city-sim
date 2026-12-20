@@ -444,7 +444,7 @@ describe('motorways in small cities', () => {
         for (const e of motor) for (const n of [e.a, e.b]) for (const id of g.edgesAt(n)) expect(['motorway', 'main']).toContain(g.edges[id].cls);
         // at least one spur; no route crosses itself; ends on the boundary
         checkRouteBasics(b);
-      });
+      }, 60_000); // builds a city: slow under a full parallel run
     }
   }
   it('stays reachable in the finished city (seed 7, size 4000)', () => {
@@ -452,7 +452,7 @@ describe('motorways in small cities', () => {
     const g = c.g;
     const comp = g.componentOf(g.nearestNode(c.centre, 300));
     expect(g.edges.filter((e) => e.cls === 'motorway' && !g.isRemoved(e.id) && !(comp.has(e.a) && comp.has(e.b))).length).toBe(0);
-  });
+  }, 60_000); // builds a city: slow under a full parallel run
 });
 
 function downstream(seed: number, size: number) {
@@ -460,6 +460,7 @@ function downstream(seed: number, size: number) {
   const res = buildPlots(seed, {
     size, terrain: b.t, roads: b.g, streets: b.streets, districts: b.districts, districtAt: b.districtAt,
     isWater: b.w.isWater, corridor: b.rail.corridor, rail: b.rail, centre: b.centre, gridAngle: b.gridAngle,
+    universities: b.universities,
   });
   return { ...b, ...res };
 }

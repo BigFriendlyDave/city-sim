@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { generateCity } from '../../src/gen/city';
 import { TileCache, busSegments } from '../../src/map/tiles';
-import { COLORS } from '../../src/map/style';
+import { CAMPUS_TYPES, COLORS } from '../../src/map/style';
 import { BUS_COLOUR } from '../../src/gen/transit/bus';
 import type { City } from '../../src/model/types';
 
@@ -17,9 +17,10 @@ const strokes: Stroke[] = [];
 let path: [number, number, number, number][] = [];
 let dash: number[] = [];
 let cur: [number, number] = [0, 0];
-(StubCtx.prototype as any).moveTo = function (x: number, y: number) { calls.push('moveTo'); pts.push([x, y]); cur = [x, y]; };
+let moves: [number, number][] = [];
+(StubCtx.prototype as any).moveTo = function (x: number, y: number) { calls.push('moveTo'); pts.push([x, y]); moves.push([x, y]); cur = [x, y]; };
 (StubCtx.prototype as any).lineTo = function (x: number, y: number) { calls.push('lineTo'); pts.push([x, y]); path.push([cur[0], cur[1], x, y]); cur = [x, y]; };
-(StubCtx.prototype as any).beginPath = function () { calls.push('beginPath'); path = []; };
+(StubCtx.prototype as any).beginPath = function () { calls.push('beginPath'); path = []; moves = []; };
 (StubCtx.prototype as any).setLineDash = function (d: number[]) { calls.push('setLineDash'); dash = d; };
 (StubCtx.prototype as any).stroke = function () {
   calls.push('stroke');
@@ -34,6 +35,9 @@ const arcs: { x: number; y: number; r: number; fill: string; stroke: string; wid
 for (const m of ['fillRect', 'closePath', 'fill', 'drawImage', 'putImageData']) {
   (StubCtx.prototype as any)[m] = function () { calls.push(m); };
 }
+/** Every fill: its colour and the subpath starts (tile pixels). */
+const fills: { colour: string; moves: [number, number][] }[] = [];
+(StubCtx.prototype as any).fill = function () { calls.push('fill'); fills.push({ colour: this.fillStyle, moves: moves.slice() }); };
 class StubCanvas {
   constructor(public width: number, public height: number) {}
   getContext() { return new StubCtx(); }
@@ -324,6 +328,29 @@ describe('TileCache', () => {
       const { px, py } = drawAt(bc, 6, mid);
       const n = strokes.filter((x) => x.colour === BUS_COLOUR).reduce((m, x) => m + x.segs.filter((g) => distToSeg(px, py, g) <= 1).length, 0);
       expect(n).toBe(1);
+    });
+  });
+
+  describe('campus', () => {
+    it('campus plots are filled in the campus colour', () => {
+      expect([...CAMPUS_TYPES].sort()).toEqual(['halls', 'university']);
+      for (const [k, v] of Object.entries(COLORS)) if (k !== 'campus') expect(v).not.toBe(COLORS.campus);
+      const campus = city.plots.filter((p) => p.campus);
+      expect(campus.length).toBeGreaterThan(0);
+      for (const p of campus) {
+        expect(CAMPUS_TYPES.has(p.type)).toBe(true);
+        const z = 6, span = city.size / (1 << z), k = 256 / span;
+        const f = p.footprint[0];
+        const tx = Math.floor(f.x / span), ty = Math.floor(f.y / span);
+        const cache = new TileCache(city);
+        cache.get(z, tx, ty);
+        fills.length = 0;
+        cache.renderPending(1000);
+        const px = (f.x - tx * span) * k, py = (f.y - ty * span) * k;
+        const at = (m: [number, number]) => Math.abs(m[0] - px) < 1e-6 && Math.abs(m[1] - py) < 1e-6;
+        expect(fills.some((x) => x.colour === COLORS.campus && x.moves.some(at)), p.id).toBe(true);
+        for (const c of [COLORS.housing, COLORS.business, COLORS.shopping, COLORS.neutral]) expect(fills.some((x) => x.colour === c && x.moves.some(at))).toBe(false);
+      }
     });
   });
 });

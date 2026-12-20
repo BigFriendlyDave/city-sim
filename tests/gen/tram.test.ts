@@ -3,6 +3,7 @@ import { describe, it, expect, beforeAll } from 'vitest';
 import { generateCity, runPipeline } from '../../src/gen/city';
 import type { Pipeline } from '../../src/gen/city';
 import { railRoutes } from '../../src/gen/transit/rail';
+import { CAMPUS_STOP_M } from '../../src/gen/transit/bus';
 import { tramLines, TRAM_CENTRE_R, TRAM_END_RUN, TRAM_END_CLOSE, TRAM_MIN_K, TRAM_END_MIN, TRAM_END_MAX, TRAM_APART, TRAM_SPREAD, TRAM_COLOURS, STOP_SHARE, STOP_MAX } from '../../src/gen/transit/tram';
 import { INTERCHANGE_M, TRAM_KMH, minutesAt } from '../../src/gen/transit';
 import { buildWalkGraph, walkFrom } from '../../src/transit/walk';
@@ -160,7 +161,9 @@ describe('tram routes and stops', () => {
       return fnv1a32(JSON.stringify({ routes, stops }));
     };
     const got = { '1@4000': snap(cities.find(([w]) => w === '1@4000')![1]), '8@15000': snap(cities.find(([w]) => w === '8@15000')![1]) };
-    expect(got).toEqual({ '1@4000': 1400898477, '8@15000': 797354589 }); // re-recorded when stops beside a station dropped " Station" (names only)
+    // re-recorded when stops beside a station dropped " Station" (names only), and again when universities became
+    // street-naming landmarks (stop names only: the routes and stop positions hash the same with names blanked)
+    expect(got).toEqual({ '1@4000': 613900508, '8@15000': 1703144877 });
   });
 
   it('tram routes are numbered and timed', () => {
@@ -276,5 +279,24 @@ describe('tram routes and stops', () => {
       expect(c.transit!.interchanges.some((i) => i.a === a && i.b === b), `${t.id}-${best.id}`).toBe(true);
     }
     expect(found).toBeGreaterThan(0);
+  });
+  it('stops by a campus take its name', () => {
+    let checked = 0;
+    for (const [what, c] of cities) {
+      const g = buildWalkGraph(c.roads);
+      const ts = tramStops(c);
+      const stationAt = new Set(c.transit!.stops.filter((s) => !/^[tb]/.test(s.id)).map((s) => s.entrance));
+      const cores = c.universities.flatMap((u) => u.cores);
+      for (const s of ts) {
+        const walk = walkFrom(g, s.entrance, Math.max(CAMPUS_STOP_M, INTERCHANGE_M));
+        if ([...walk].some(([v, m]) => m <= INTERCHANGE_M && stationAt.has(v))) continue;
+        const near = cores.filter((k) => walk.has(k.node) && walk.get(k.node)! <= CAMPUS_STOP_M)
+          .sort((a, b) => walk.get(a.node)! - walk.get(b.node)! || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+        if (!near.length) continue;
+        checked++;
+        if (s.name !== near[0].name) expect(ts.some((o) => o.id !== s.id && o.name === near[0].name), `${what} ${s.id} ${s.name}`).toBe(true);
+      }
+    }
+    expect(checked).toBeGreaterThan(0);
   });
 });

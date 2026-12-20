@@ -3,7 +3,7 @@ import { generateTerrain } from '../../src/gen/terrain';
 import { generateWater } from '../../src/gen/water';
 import { nameRivers } from '../../src/gen/names';
 import { Camera } from '../../src/map/camera';
-import { drawLabels, NameLog, placeStopLabels, placeWaterLabels, Placed, RIVER_MIN_Z, TRIBUTARY_MIN_Z } from '../../src/map/labels';
+import { drawLabels, NameLog, placeStopLabels, placeWaterLabels, Placed, RIVER_MIN_Z, TRIBUTARY_MIN_Z, UNI_LABEL_MAX_Z, UNI_LABEL_MIN_Z } from '../../src/map/labels';
 import { generateCity } from '../../src/gen/city';
 import { stopMode } from '../../src/map/search';
 import { stopLabelDx } from '../../src/map/stoplabels';
@@ -341,4 +341,85 @@ describe('stop labels', () => {
     }
     expect(best).toBeLessThanOrEqual(5);
   }, 120_000);
+});
+
+describe('university names', () => {
+  const city = generateCity(1, { size: 6000 });
+  /** A stub canvas context that records each text drawn with its font and screen position (6 px a character). */
+  function tracker(): { ctx: CanvasRenderingContext2D; drawn: { text: string; font: string; x: number; y: number }[] } {
+    const drawn: { text: string; font: string; x: number; y: number }[] = [];
+    const st: Record<string, unknown> = {};
+    let tx = 0, ty = 0;
+    const stack: [number, number][] = [];
+    const ctx = new Proxy(st, {
+      get: (o, k: string) => {
+        if (k === 'measureText') return (txt: string) => ({ width: txt.length * 6 });
+        if (k === 'fillText') return (txt: string, x: number, y: number) => { drawn.push({ text: txt, font: String(o.font), x: tx + x, y: ty + y }); };
+        if (k === 'save') return () => { stack.push([tx, ty]); };
+        if (k === 'restore') return () => { [tx, ty] = stack.pop() ?? [0, 0]; };
+        if (k === 'translate') return (x: number, y: number) => { tx += x; ty += y; };
+        return k in o ? o[k] : () => undefined;
+      },
+      set: (o, k: string, v) => { o[k] = v; return true; },
+    }) as unknown as CanvasRenderingContext2D;
+    return { ctx, drawn };
+  }
+  const at = (c: City, p: { x: number; y: number }, z: number): Camera => {
+    const cam = new Camera(c.size);
+    cam.resize(1280, 800);
+    cam.flyTo(p, c.size / (256 * 2 ** z));
+    return cam;
+  };
+  const isUni = (d: { font: string }): boolean => d.font.startsWith('italic 600 12px');
+
+  it('drawn at zoom 4-7 when the core is in view, not at 3 or 8', () => {
+    expect(UNI_LABEL_MIN_Z).toBe(4);
+    expect(UNI_LABEL_MAX_Z).toBe(7);
+    expect(city.universities.length).toBeGreaterThan(0);
+    for (const u of city.universities) {
+      for (let z = 3; z <= 8; z++) {
+        const cam = at(city, u.cores[0].at, z);
+        expect(cam.zoomLevel()).toBe(z);
+        const r = tracker();
+        drawLabels(r.ctx, city, cam);
+        const hit = r.drawn.filter((d) => isUni(d) && d.text === u.name);
+        expect(hit.length, `${u.name} at z${z}`).toBe(z >= 4 && z <= 7 ? 1 : 0);
+        if (hit.length) {
+          const s = cam.toScreen(u.cores[0].at.x, u.cores[0].at.y);
+          expect(Math.hypot(hit[0].x - s.x, hit[0].y - s.y)).toBeLessThan(1);
+        }
+      }
+      // out of view: not drawn
+      const far = { x: u.cores[0].at.x < city.size / 2 ? city.size - 200 : 200, y: u.cores[0].at.y };
+      const r = tracker();
+      drawLabels(r.ctx, city, at(city, far, 5));
+      expect(r.drawn.some((d) => isUni(d) && d.text === u.name)).toBe(false);
+    }
+  });
+
+  it('never overlapping a district name', () => {
+    const u = city.universities[0];
+    type D = { text: string; font: string; x: number; y: number };
+    const box = (d: D, h: number) => ({ x0: d.x - (d.text.length * 6) / 2, x1: d.x + (d.text.length * 6) / 2, y0: d.y - h / 2, y1: d.y + h / 2 });
+    const overlap = (a: Box, b: Box): boolean => a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
+    const districts = new Set(city.districts.map((d) => d.name.toUpperCase()));
+    let both = 0;
+    for (const p of [u.cores[0].at, ...city.districts.map((d) => d.polygon[0])]) {
+      const r = tracker();
+      drawLabels(r.ctx, city, at(city, p, 4));
+      const ds = r.drawn.filter((d) => districts.has(d.text));
+      const us = r.drawn.filter(isUni);
+      if (ds.length && us.length) both++;
+      for (const l of us) for (const d of ds) expect(overlap(box(l, 12), box(d, 13))).toBe(false);
+    }
+    expect(both).toBeGreaterThan(0);
+    // a district whose name sits on the core keeps it; the university name gives way
+    const c = u.cores[0].at;
+    const sq = [{ x: c.x - 50, y: c.y - 50 }, { x: c.x + 50, y: c.y - 50 }, { x: c.x + 50, y: c.y + 50 }, { x: c.x - 50, y: c.y + 50 }];
+    const crowded: City = { ...city, districts: [{ ...city.districts[0], name: 'Crowded', polygon: sq }, ...city.districts.slice(1)] };
+    const r = tracker();
+    drawLabels(r.ctx, crowded, at(crowded, c, 4));
+    expect(r.drawn.some((d) => d.text === 'CROWDED')).toBe(true);
+    expect(r.drawn.some((d) => isUni(d) && d.text === u.name)).toBe(false);
+  });
 });

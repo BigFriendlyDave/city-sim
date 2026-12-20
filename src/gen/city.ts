@@ -1,5 +1,5 @@
 import { GENERATOR_VERSION } from '../model/types';
-import type { City, District, OpenSpace, Plot, ShoppingArea, Street, Terrain, Transfer, TransitNetwork } from '../model/types';
+import type { City, District, University, OpenSpace, Plot, ShoppingArea, Street, Terrain, Transfer, TransitNetwork } from '../model/types';
 import { pointAtChainage, polylineLength } from '../core/geom';
 import type { Vec2 } from '../core/geom';
 import { generateTerrain } from './terrain';
@@ -13,11 +13,12 @@ import { buildRail } from './rail';
 import { buildDistricts } from './districts';
 import { buildLocalStreets } from './streets';
 import { assembleStreets } from './streetnet';
-import { nameDistricts, nameRivers, nameStations, nameStreets, riverStem } from './names';
+import { nameCity, nameDistricts, nameRivers, nameStations, nameStreets, riverStem } from './names';
 import type { Landmark } from './names';
+import { chooseCampusSites } from './campus';
 import { buildPlots } from './plots';
 import { assignAddresses } from './addressing';
-import { assignUnits, subUnits, PEOPLE_PER_DWELLING, TARGET_RESIDENTS } from './units';
+import { assignUnits, residentsOf, subUnits, TARGET_RESIDENTS } from './units';
 import { buildTransfers } from './transfers';
 import { buildTransit } from './transit';
 
@@ -55,6 +56,10 @@ export interface Pipeline {
   districtAt: (x: number, y: number) => number;
   underpasses: Vec2[];
   streets: Street[];
+  /** The city's own name (names stage). */
+  cityName: string;
+  /** Universities and their cores (names stage); later stages place their buildings. */
+  universities: University[];
   landmarks: Landmark[];
   plots: Plot[];
   openSpaces: OpenSpace[];
@@ -125,6 +130,11 @@ export function runPipeline(seed: number, opts: RunOptions = {}): Partial<Pipeli
           landmarks.push({ kind: 'river', at: pointAtChainage(wb.centreline, polylineLength(wb.centreline) / 2).pt, name: `${riverStem(wb.name)}side` });
         }
       }
+      p.cityName = nameCity(seed, p.districts!);
+      p.universities = chooseCampusSites(seed, p as Pipeline, p.cityName);
+      for (const u of p.universities) {
+        u.cores.forEach((c, i) => landmarks.push({ kind: i === 0 ? 'university' : 'college', at: c.at, name: c.name }));
+      }
       p.landmarks = landmarks;
       nameStreets(seed, p.streets!, p.districts!, p.t!, landmarks, p.g!);
     },
@@ -132,7 +142,7 @@ export function runPipeline(seed: number, opts: RunOptions = {}): Partial<Pipeli
       const res = buildPlots(seed, {
         size, terrain: p.t!, roads: p.g!, streets: p.streets!, districts: p.districts!, districtAt: p.districtAt!,
         isWater: p.w!.isWater, corridor: p.rail!.corridor, rail: p.rail!, centre: p.centre!, gridAngle: p.gridAngle!,
-        water: p.w!.bodies,
+        water: p.w!.bodies, universities: p.universities!,
       });
       p.plots = res.plots; p.openSpaces = res.openSpaces; p.shopping = res.shopping;
     },
@@ -167,11 +177,11 @@ function assembleCity(p: Pipeline, t0: number): City {
   let dwellings = 0, businessUnits = 0;
   for (const pl of p.plots) { dwellings += pl.dwellings; businessUnits += pl.businessUnits; }
   return {
-    version: GENERATOR_VERSION, seed: p.seed, size: p.size, centre: p.centre, terrain: p.t, water: p.w.bodies, waterGraph: p.w.graph,
+    version: GENERATOR_VERSION, seed: p.seed, name: p.cityName, size: p.size, centre: p.centre, terrain: p.t, water: p.w.bodies, waterGraph: p.w.graph,
     roads: { nodes: p.g.nodes, edges: p.g.edges }, rail: { nodes: p.rail.nodes, edges: p.rail.edges, lines: p.rail.lines },
-    districts: p.districts, streets: p.streets, plots: p.plots, openSpaces: p.openSpaces, shopping: p.shopping, transfers: p.transfers,
+    districts: p.districts, streets: p.streets, plots: p.plots, openSpaces: p.openSpaces, shopping: p.shopping, transfers: p.transfers, universities: p.universities,
     transit: null,
-    stats: { dwellings, residents: dwellings * PEOPLE_PER_DWELLING, businessUnits, plots: p.plots.length, genMs: now() - t0 },
+    stats: { dwellings, residents: residentsOf(p.plots), businessUnits, plots: p.plots.length, genMs: now() - t0 },
   };
 }
 

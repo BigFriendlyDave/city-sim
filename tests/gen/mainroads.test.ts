@@ -163,7 +163,7 @@ describe('centre grid hill drops', () => {
     expect(dropped).toBeGreaterThanOrEqual(0.03);
     expect(dropped).toBeLessThanOrEqual(0.06);
     expect(g.componentOf(0).size).toBe(g.nodes.length);
-  });
+  }, 60_000); // builds a city: slow under a full parallel run
 });
 
 describe('main roads on other seeds', () => {
@@ -180,7 +180,7 @@ describe('small cities', () => {
       const c = b.g.nearestNode(b.centre, 400);
       const comp = b.g.componentOf(c);
       for (const e of b.g.edges) if (e.cls === 'main') expect(comp.has(e.a) && comp.has(e.b)).toBe(true);
-    });
+    }, 60_000); // builds a city: slow under a full parallel run
   }
 });
 

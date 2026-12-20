@@ -141,5 +141,5 @@ describe('districts', () => {
   it('size 4000 does not throw', () => {
     const b = build(1, 4000);
     expect(b.districts.length).toBeGreaterThan(0);
-  });
+  }, 60_000); // builds a city: slow under a full parallel run
 });

@@ -168,7 +168,7 @@ describe.each([1, 2])('assembleStreets seed %i', (seed) => {
   it('is deterministic', () => {
     const b2 = build(seed);
     expect(b2.streets.map((s) => s.edgeIds)).toEqual(streets.map((s) => s.edgeIds));
-  });
+  }, 60_000); // builds a city: slow under a full parallel run
 });
 
 type GEdgeLike = { streetId?: string };

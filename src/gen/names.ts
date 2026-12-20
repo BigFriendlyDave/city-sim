@@ -14,7 +14,7 @@ export const STREET_WORDS = [
 ] as const;
 export type StreetWord = (typeof STREET_WORDS)[number];
 
-export interface Landmark { kind: 'station' | 'canal' | 'river' | 'church' | 'park'; at: Vec2; name: string }
+export interface Landmark { kind: 'station' | 'canal' | 'river' | 'church' | 'park' | 'university' | 'college'; at: Vec2; name: string }
 
 /** Closes are dead ends shorter than this (m). */
 export const CLOSE_MAX = 250;
@@ -32,7 +32,8 @@ export const WORD_CAP: Partial<Record<string, number>> = {
 const CAP = WORD_CAP;
 
 const realWords = new Set(REAL_GLASGOW);
-const isReal = (name: string): boolean => name.toLowerCase().split(/\s+/).some((w) => realWords.has(w));
+/** True if any word of the name is a real Glasgow name (REAL_GLASGOW). */
+export const isReal = (name: string): boolean => name.toLowerCase().split(/\s+/).some((w) => realWords.has(w));
 
 const ABBREV: Record<string, string> = {
   st: 'street', rd: 'road', ave: 'avenue', av: 'avenue', dr: 'drive', cres: 'crescent', gdns: 'gardens',
@@ -70,7 +71,8 @@ export function meanGradient(t: Terrain, line: Vec2[]): number {
 
 // ---- districts ----
 
-function placeName(rng: Rng): string {
+/** A Scottish-flavoured place name ("Balhill", "Kirkton"). */
+export function placeName(rng: Rng): string {
   if (rng.chance(0.25)) return rng.pick(DISTRICT_WORDS);
   const pre = rng.pick(DISTRICT_PREFIX), suf = rng.pick(DISTRICT_SUFFIX);
   return pre + (pre.endsWith(suf[0]) ? suf.slice(1) : suf);
@@ -92,6 +94,20 @@ export function nameDistricts(seed: number, districts: District[]): void {
     }
     used.add(name);
     d.name = name;
+  }
+}
+
+/** The city's own name, drawn like a district name: never a real Glasgow name, never a district's name. */
+export function nameCity(seed: number, districts: District[]): string {
+  const rng = makeRng(deriveSeed(seed, 'city-name'));
+  const taken = new Set(districts.map((d) => d.name));
+  for (let i = 0; i < 200; i++) {
+    const c = placeName(rng);
+    if (c.length >= 2 && !taken.has(c) && !isReal(c)) return c;
+  }
+  for (let i = 0; ; i++) {
+    const c = `${QUALIFIERS[i % QUALIFIERS.length]} ${placeName(rng)}`;
+    if (!taken.has(c) && !isReal(c)) return c;
   }
 }
 
@@ -252,11 +268,13 @@ function chooseWord(s: Street, info: Info, rng: Rng): StreetWord {
 }
 
 function dropSuffix(name: string): string {
-  return name.replace(/\s+(Station|Central|Canal|River|Park|Church|Kirk)$/i, '').trim();
+  return name.replace(/^University of\s+/i, '').replace(/\s+(Station|Central|Canal|River|Park|Church|Kirk|University|College)$/i, '').trim();
 }
 
-const GENERIC_STEM: Record<Landmark['kind'], string> = { station: 'Station', canal: 'Canal', river: 'Riverside', church: 'Kirk', park: 'Park' };
-const CLAIM_R: Record<Landmark['kind'], number> = { station: 150, canal: 60, river: 70, church: 80, park: 100 };
+const GENERIC_STEM: Record<Landmark['kind'], string> = {
+  station: 'Station', canal: 'Canal', river: 'Riverside', church: 'Kirk', park: 'Park', university: 'University', college: 'College',
+};
+const CLAIM_R: Record<Landmark['kind'], number> = { station: 150, canal: 60, river: 70, church: 80, park: 100, university: 200, college: 200 };
 /** Streets claimed for each district's own name. */
 const DISTRICT_CLAIMS = 3;
 

@@ -4,7 +4,10 @@ import type { Pipeline } from '../../src/gen/city';
 import { segIntersect } from '../../src/core/geom';
 import { segDist2 } from '../../src/gen/plotgeom';
 import { datan2 } from '../../src/core/dmath';
-import { buildWalkGraph, walkPath } from '../../src/transit/walk';
+import { buildWalkGraph, walkFrom, walkPath } from '../../src/transit/walk';
+import { railRoutes } from '../../src/gen/transit/rail';
+import { campusAnchors, planUnderground, undergroundAnchors } from '../../src/gen/transit/underground';
+import { INTERCHANGE_M } from '../../src/gen/transit';
 import type { City, TransitRoute } from '../../src/model/types';
 import type { Water } from '../../src/gen/water';
 
@@ -227,4 +230,73 @@ describe('underground on every small map', () => {
       }
     }
   }, 300_000);
+});
+
+describe('campus anchors', () => {
+  const pipes: [number, Pipeline][] = [];
+  beforeAll(() => {
+    // seed 5: a station at a college core whose district name was free (it took the district name before)
+    for (const s of [1, 2, 5, 8]) pipes.push([s, runPipeline(s, { size: 15000, until: 'units' }) as Pipeline]);
+  }, 1_200_000);
+
+  it('campus anchors', () => {
+    for (const [seed, p] of pipes) {
+      expect(p.universities.length, `${seed}`).toBeGreaterThan(0);
+      const ca = campusAnchors(p.universities);
+      expect(ca.length, `${seed}`).toBe(p.universities.reduce((s, u) => s + u.cores.length, 0));
+      for (const u of p.universities) {
+        u.cores.forEach((core, i) => {
+          const a = ca.find((x) => x.key === `${u.id}:${i}`)!;
+          expect(a, `${seed} ${u.id}:${i}`).toBeTruthy();
+          expect(a.prio).toBe(2);
+          expect(a.name).toBe(core.name);
+          expect(a.at).toEqual(core.at);
+        });
+      }
+      // in the siting list: after every rail anchor, before every high street and parade
+      const rail = railRoutes(p.rail, p.transfers);
+      const list = undergroundAnchors(p, rail.stops);
+      const sorted = [...list].sort((x, y) => x.prio - y.prio || (x.key < y.key ? -1 : 1));
+      const idx = (key: string): number => sorted.findIndex((x) => x.key === key);
+      const campusIdx = ca.map((a) => idx(a.key));
+      expect(campusIdx.every((i) => i >= 0), `${seed}`).toBe(true);
+      const railIdx = list.filter((x) => x.rail).map((x) => idx(x.key));
+      const shopIdx = p.shopping.filter((s) => s.kind !== 'hub').map((s) => idx(s.id)).filter((i) => i >= 0);
+      expect(Math.min(...campusIdx), `${seed}`).toBeGreaterThan(Math.max(...railIdx));
+      if (shopIdx.length) expect(Math.max(...campusIdx), `${seed}`).toBeLessThan(Math.min(...shopIdx));
+
+      const plan = planUnderground(seed, p, rail.stops);
+      const names = new Set(p.universities.flatMap((u) => u.cores.map((c) => c.name)));
+      const named = plan.stops.filter((s) => names.has(s.name)).map((s) => s.name);
+      console.log(`${seed}@15000: ${named.length} subway station(s) named after a campus core${named.length ? ` (${named.join(', ')})` : ''}`);
+    }
+  });
+
+  it('a station at a campus core is named after it', () => {
+    let atCore = 0;
+    for (const [seed, p] of pipes) {
+      const plan = planUnderground(seed, p, railRoutes(p.rail, p.transfers).stops);
+      for (const s of plan.stops) {
+        const core = p.universities.flatMap((u) => u.cores).find((k) => k.at.x === s.at.x && k.at.y === s.at.y);
+        if (!core) continue;
+        atCore++;
+        if (s.name !== core.name) expect(plan.stops.some((o) => o.id !== s.id && o.name === core.name), `${seed} ${s.id} ${s.name}`).toBe(true);
+      }
+    }
+    expect(atCore).toBeGreaterThan(0);
+  });
+
+  it('a campus never displaces a rail station', () => {
+    for (const [seed, p] of pipes) {
+      const rail = railRoutes(p.rail, p.transfers);
+      const wg = buildWalkGraph(p.g);
+      const served = (stops: { entrance: number }[]): Set<string> => {
+        const at = new Set(stops.map((s) => s.entrance));
+        return new Set(rail.stops.filter((r) => [...walkFrom(wg, r.entrance, INTERCHANGE_M).keys()].some((v) => at.has(v))).map((r) => r.id));
+      };
+      const without = served(planUnderground(seed, { ...p, universities: [] }, rail.stops).stops);
+      const withC = served(planUnderground(seed, p, rail.stops).stops);
+      for (const id of without) expect(withC.has(id), `${seed} rail stop ${id}`).toBe(true);
+    }
+  }, 60_000); // builds a city: slow under a full parallel run
 });

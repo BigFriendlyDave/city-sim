@@ -39,7 +39,7 @@ export class PlotWorld {
   /** Shopping areas planned so far (key -> description) and shop plots placed in each. */
   readonly areaMeta = new Map<string, { kind: ShoppingArea['kind']; district: number; streets: string[]; name: string }>();
   readonly areaPlots = new Map<string, number>();
-  /** Chainage intervals taken by schools, churches and the hub, per street side (street order * 2 + (side 1 ? 0 : 1)). */
+  /** Chainage intervals taken by schools, churches, the hub and campus buildings, per street side (street order * 2 + (side 1 ? 0 : 1)). */
   readonly reserved: [number, number][][] = [];
   /** Index of the plot the last failed `fits` collided with, or -1 (it failed on something else). */
   lastHit = -1;
@@ -426,7 +426,7 @@ export class PlotWorld {
       address: name ? { street: si.st.name, name } : { street: si.st.name },
       dwellings: 0, businessUnits: 0, seed: fnv1a32(`${Math.round(s0 * 10)}|${sd}`, h),
     };
-    if (type === 'school' || type === 'church' || type === 'shopping_centre') this.reserved[si.order * 2 + (sd === 1 ? 0 : 1)].push([plot.s0, plot.s1]);
+    if (type === 'school' || type === 'church' || type === 'shopping_centre' || type === 'university' || type === 'halls') this.reserved[si.order * 2 + (sd === 1 ? 0 : 1)].push([plot.s0, plot.s1]);
     this.grid.insert(this.plots.length, box);
     this.bx0.push(box.minX); this.by0.push(box.minY); this.bx1.push(box.maxX); this.by1.push(box.maxY);
     this.plots.push(plot);

@@ -1,6 +1,6 @@
 import { dist } from '../../core/geom';
 import type { Vec2 } from '../../core/geom';
-import type { TransitStop } from '../../model/types';
+import type { TransitStop, University } from '../../model/types';
 import { walkFrom } from '../../transit/walk';
 import type { WalkGraph } from '../../transit/walk';
 import { stationDistrict } from '../names';
@@ -89,6 +89,25 @@ export function freeStationName(wg: WalkGraph, stationAt: Map<number, TransitSto
   for (const [v, m] of walkFrom(wg, node, maxWalk)) for (const s of stationAt.get(v) ?? []) near.push([m, s.id, stationBase(s.name)]);
   near.sort((a, b) => a[0] - b[0] || (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
   return near.find(([, , n]) => !taken.has(n))?.[2] ?? null;
+}
+
+/** Walk (m, along roads) from a campus core within which a tram or bus stop takes the core's name. */
+export const CAMPUS_STOP_M = 250;
+
+/** Campus cores by their road node: each core's name (a main core is named after its university, a college core after its college). */
+export function campusesByEntrance(universities: University[]): Map<number, { name: string }[]> {
+  const m = new Map<number, { name: string }[]>();
+  for (const u of universities) for (const c of u.cores) { const l = m.get(c.node); if (l) l.push({ name: c.name }); else m.set(c.node, [{ name: c.name }]); }
+  return m;
+}
+
+/** The name of the nearest campus core within maxWalk of the node (ties by name) whose name is not taken yet; null if none. */
+export function freeCampusName(wg: WalkGraph, campusAt: Map<number, { name: string }[]>, node: number, maxWalk: number, taken: Set<string>): string | null {
+  if (!campusAt.size) return null;
+  const near: [number, string][] = [];
+  for (const [v, m] of walkFrom(wg, node, maxWalk)) for (const c of campusAt.get(v) ?? []) near.push([m, c.name]);
+  near.sort((a, b) => a[0] - b[0] || (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
+  return near.find(([, n]) => !taken.has(n))?.[1] ?? null;
 }
 
 /** The name of the lowest-id street (not a motorway) at the node other than `own`, if any. */

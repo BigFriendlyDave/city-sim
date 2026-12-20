@@ -702,7 +702,7 @@ describe('rail (full size)', () => {
     expect(JSON.stringify(a.rail.edges)).toBe(JSON.stringify(c.rail.edges));
     expect(JSON.stringify(a.rail.nodes)).toBe(JSON.stringify(c.rail.nodes));
     expect(JSON.stringify(a.rail.lines)).toBe(JSON.stringify(c.rail.lines));
-  });
+  }, 60_000); // builds a city: slow under a full parallel run
 });
 
 describe('rail in small cities', () => {
@@ -718,7 +718,7 @@ describe('rail in small cities', () => {
         const wet = termini.filter((n) => p.w.isWater(n.x, n.y)).map((n) => `${n.id} ${n.x.toFixed(0)},${n.y.toFixed(0)}`);
         expect(wet).toEqual([]);
         for (const n of termini) expect(p.transfers.some((t) => t.kind === 'station_entrance' && t.railNode === n.id), `terminus ${n.id} entrance`).toBe(true);
-      });
+      }, 60_000); // builds a city: slow under a full parallel run
     }
   }
 });

@@ -8,7 +8,7 @@ import { districtCentroid } from './labels';
 
 export interface SearchResult { label: string; at: Vec2; plotId?: string; streetId?: string; districtId?: number; stationId?: number; stopId?: string }
 
-interface Entry { key: string; label: string; at: Vec2; plot?: Plot; streetId?: string; districtId?: number; stationId?: number; stopId?: string }
+interface Entry { key: string; label: string; at: Vec2; plot?: Plot; streetId?: string; districtId?: number; stationId?: number; stopId?: string; universityId?: string }
 
 const SCAN_CAP = 5000;
 const cmpEntry = (a: Entry, b: Entry): number => (a.key < b.key ? -1 : a.key > b.key ? 1 : a.label < b.label ? -1 : a.label > b.label ? 1 : 0);
@@ -106,6 +106,31 @@ export class SearchIndex {
       const mid = s.line[Math.floor(s.line.length / 2)];
       out.push({ key: k, label: s.name, at: { x: mid.x, y: mid.y }, streetId: s.id });
     }
+    // a university at its main building (the one nearest its main core), else at that core; keyed on its name and on
+    // its name without a leading "University of"; each subject at every building that houses it
+    const uniName = new Map<string, string>();
+    for (const u of city.universities) {
+      uniName.set(u.id, u.name);
+      if (!u.cores.length) continue;
+      const core = u.cores[0].at;
+      let main: Plot | undefined, mainAt: Vec2 | undefined, best = Infinity;
+      for (const p of city.plots) {
+        if (p.campus?.use !== 'main' || p.campus.universityId !== u.id) continue;
+        const c = plotCentre(p), d = Math.hypot(c.x - core.x, c.y - core.y);
+        if (d < best) { best = d; main = p; mainAt = c; }
+      }
+      const at = mainAt ?? { x: core.x, y: core.y };
+      const keys = new Set([norm(u.name), norm(u.name.replace(/^University of\s+/i, ''))]);
+      for (const k of keys) if (k) out.push({ key: k, label: u.name, at, plot: main, universityId: u.id });
+    }
+    for (const p of city.plots) {
+      if (!p.campus) continue;
+      const at = plotCentre(p);
+      for (const subject of p.campus.departments) {
+        const k = norm(subject);
+        if (k) out.push({ key: k, label: `${subject}, ${p.address.name ?? formatAddress(p)}, ${uniName.get(p.campus.universityId) ?? ''}`, at, plot: p });
+      }
+    }
     for (const p of city.plots) {
       const a = p.address;
       const street = norm(a.street);
@@ -155,7 +180,7 @@ export class SearchIndex {
         out.push({ label, at: en.at, plotId: en.plot.id });
         return;
       }
-      const id = en.plot ? `p${en.plot.id}` : en.streetId !== undefined ? `s${en.streetId}` : en.stationId !== undefined ? `t${en.stationId}` : en.stopId !== undefined ? `u${en.stopId}` : `d${en.districtId}`;
+      const id = en.plot ? `p${en.plot.id}` : en.streetId !== undefined ? `s${en.streetId}` : en.stationId !== undefined ? `t${en.stationId}` : en.stopId !== undefined ? `u${en.stopId}` : en.universityId !== undefined ? `v${en.universityId}` : `d${en.districtId}`;
       if (seen.has(id + en.key)) return;
       seen.add(id + en.key);
       const r: SearchResult = { label: en.label, at: en.at };

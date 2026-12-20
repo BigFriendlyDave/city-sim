@@ -5,7 +5,7 @@ import { deriveSeed, makeRng } from '../../core/rng';
 import type { TransitRoute, TransitStop } from '../../model/types';
 import { MinHeap, buildWalkGraph, walkFrom } from '../../transit/walk';
 import type { WalkGraph } from '../../transit/walk';
-import { crossStreetName, districtName, freeStationName, lineTrack, pickStops, stationsByEntrance } from './stops';
+import { CAMPUS_STOP_M, campusesByEntrance, crossStreetName, districtName, freeCampusName, freeStationName, lineTrack, pickStops, stationsByEntrance } from './stops';
 import type { StopRule } from './stops';
 import { HEADWAY, INTERCHANGE_M, TRAM_KMH, minutesAt } from '../transit';
 import type { Pipeline } from '../city';
@@ -232,13 +232,15 @@ const TRAM_STOPS: StopRule = { min: STOP_MIN, max: STOP_MAX, ideal: (STOP_MIN + 
 
 /**
  * The tram routes (T1..) and their stops (t1..): stops every STOP_MIN-STOP_MAX m along each line, shared between
- * routes, named after a station within INTERCHANGE_M walk, else the street crossing at the stop, else its own street.
+ * routes, named after a station within INTERCHANGE_M walk, else a campus core within CAMPUS_STOP_M walk, else the
+ * street crossing at the stop, else its own street.
  */
 export function planTrams(seed: number, p: Pipeline, stations: TransitStop[]): { routes: TransitRoute[]; stops: TransitStop[] } {
   const g = p.g;
   const wg = buildWalkGraph(g);
   const lines = tramLines(seed, p, stations.filter((s) => s.railNode !== undefined), wg);
   const stationAt = stationsByEntrance(stations);
+  const campusAt = campusesByEntrance(p.universities);
   const streetName = new Map(p.streets.map((s) => [s.id, s.name]));
 
   const stops: TransitStop[] = [];
@@ -256,6 +258,9 @@ export function planTrams(seed: number, p: Pipeline, stations: TransitStop[]): {
     // the same station is named by its streets instead (it still interchanges)
     const station = freeStationName(wg, stationAt, node, INTERCHANGE_M, taken);
     if (station) return station;
+    // then a campus core within CAMPUS_STOP_M walk whose name no tram stop has yet
+    const campus = freeCampusName(wg, campusAt, node, CAMPUS_STOP_M, taken);
+    if (campus) return campus;
     const own = g.edges[arriving]?.streetId;
     const cross = crossStreetName(g, node, own, streetName);
     if (cross) return cross;

@@ -30,7 +30,7 @@ export const DISTRICT_WORDS: readonly string[] = [
 ];
 export const QUALIFIERS: readonly string[] = ['North', 'South', 'East', 'West', 'Upper', 'Lower', 'New', 'Old'];
 
-const SURNAMES = `Allan Anderson Baird Barclay Bain Beaton Black Blair Boyd Brodie Bruce Cameron Campbell Carmichael
+const SURNAME_WORDS = `Allan Anderson Baird Barclay Bain Beaton Black Blair Boyd Brodie Bruce Cameron Campbell Carmichael
 Carnegie Chalmers Colquhoun Cowan Crawford Cumming Dewar Donaldson Douglas Drummond Duncan Dunlop Elliot Erskine
 Ferguson Forbes Forsyth Fraser Galbraith Gibb Gilmour Graham Grant Gray Gunn Haig Henderson Hunter Imrie Innes
 Irvine Jardine Keith Kerr Kinnear Laidlaw Lamont Lauder Leitch Lennox Leslie Lindsay Logan Lyon MacAlpine
@@ -66,10 +66,34 @@ export const STEM_POOL: readonly string[] = (() => {
   const bad = new Set(REAL_GLASGOW);
   const seen = new Set<string>();
   const out: string[] = [];
-  for (const w of [...split(SURNAMES), ...split(NATURE), ...split(PLACEY), ...split(HISTORY)]) {
+  for (const w of [...split(SURNAME_WORDS), ...split(NATURE), ...split(PLACEY), ...split(HISTORY)]) {
     if (bad.has(w.toLowerCase()) || seen.has(w)) continue;
     seen.add(w);
     out.push(w);
   }
   return out;
 })();
+
+const notReal = (w: string): boolean => !w.toLowerCase().split(/\s+/).some((x) => REAL_GLASGOW.includes(x));
+
+/** Common Scottish surnames (building and college names), real Glasgow names removed; Anderson and Boyd are left out
+ * (founders' names of real Glasgow institutions). */
+export const SURNAMES: readonly string[] = [
+  'Allan', 'Baird', 'Barclay', 'Black', 'Blair', 'Brodie', 'Bruce', 'Cameron', 'Campbell',
+  'Chalmers', 'Cowan', 'Crawford', 'Cumming', 'Dewar', 'Donaldson', 'Douglas', 'Drummond', 'Duncan', 'Dunlop',
+  'Erskine', 'Ferguson', 'Forbes', 'Fraser', 'Gilmour', 'Graham', 'Grant', 'Gray', 'Henderson', 'Hunter', 'Innes',
+  'Kerr', 'Lamont', 'Lindsay', 'Mackay', 'Mackenzie', 'MacLean', 'MacLeod', 'Maxwell', 'Melville', 'Menzies',
+  'Morrison', 'Muir', 'Munro', 'Murray', 'Napier', 'Ogilvie', 'Paterson', 'Rankin', 'Reid', 'Ritchie', 'Robertson',
+  'Ross', 'Scott', 'Sinclair', 'Stewart', 'Sutherland', 'Thomson', 'Wallace', 'Watson', 'Young', 'Laidlaw',
+  'Rutherford',
+].filter(notReal);
+
+/** University subjects, plain English (department and building names), real Glasgow names removed. */
+export const SUBJECTS: readonly string[] = [
+  'Chemistry', 'Physics', 'Mathematics', 'Statistics', 'Computing Science', 'Law', 'History', 'Engineering',
+  'Civil Engineering', 'Mechanical Engineering', 'Electrical Engineering', 'Chemical Engineering', 'Medicine',
+  'Nursing', 'Pharmacy', 'Dentistry', 'Veterinary Medicine', 'Biology', 'Biochemistry', 'Geology', 'Geography',
+  'Psychology', 'Philosophy', 'Economics', 'Accounting', 'Business', 'Politics', 'Sociology', 'Education',
+  'English', 'Scottish Literature', 'Celtic', 'Classics', 'Modern Languages', 'Music', 'Theology', 'Architecture',
+  'Naval Architecture', 'Astronomy', 'Agriculture', 'Archaeology', 'Anatomy',
+].filter(notReal);

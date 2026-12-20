@@ -178,7 +178,7 @@ describe('SearchIndex: a Pittsburgh-like river', () => {
     nameRivers(8, water);
     const main = water.find((b) => b.id === 'river')!;
     expect(main.nameUpstream).toBeDefined();
-    const only = { districts: [], water, rail: { nodes: [], edges: [], lines: [] }, streets: [], plots: [] } as unknown as City;
+    const only = { districts: [], water, rail: { nodes: [], edges: [], lines: [] }, streets: [], plots: [], universities: [] } as unknown as City;
     const ix = new SearchIndex(only);
     const up = ix.search(main.nameUpstream!.toLowerCase())[0], down = ix.search(main.name!.toLowerCase())[0];
     expect(up.label).toBe(main.nameUpstream);
@@ -228,4 +228,63 @@ describe('bus stops', () => {
     expect(hit).toBeTruthy();
     expect(hit.label).toBe(`${s.name} bus stop`);
   }, 120000);
+});
+
+describe('universities', () => {
+  it('search finds a university', () => {
+    expect(city.universities.length).toBeGreaterThan(0);
+    for (const u of city.universities) {
+      const hit = idx.search(u.name, 20).find((r) => r.label === u.name);
+      expect(hit, u.name).toBeTruthy();
+    }
+    expect(idx.search('university of', 20).some((r) => r.label === city.universities[0].name)).toBe(true);
+  });
+
+  it('a university result opens its main building (the one nearest the main core)', () => {
+    for (const u of city.universities) {
+      const mains = city.plots.filter((p) => p.campus?.use === 'main' && p.campus.universityId === u.id);
+      expect(mains.length, u.name).toBeGreaterThan(0);
+      const centre = (p: Plot) => ({ x: p.footprint.reduce((a, v) => a + v.x, 0) / p.footprint.length, y: p.footprint.reduce((a, v) => a + v.y, 0) / p.footprint.length });
+      const main = [...mains].sort((a, b) => dist(centre(a), u.cores[0].at) - dist(centre(b), u.cores[0].at))[0];
+      const hit = idx.search(u.name, 20).find((r) => r.label === u.name)!;
+      expect(hit.plotId, u.name).toBe(main.id);
+      expect(dist(hit.at, centre(main))).toBeLessThan(1e-6);
+    }
+  });
+
+  it('a university is found without its leading "University of"', () => {
+    for (const u of city.universities) {
+      const m = /^University of (.+)$/.exec(u.name);
+      if (!m) continue;
+      const bare = m[1].toLowerCase();
+      expect(idx.search(bare, 20).some((r) => r.label === u.name), bare).toBe(true);
+    }
+    expect(city.universities.some((u) => u.name.startsWith('University of '))).toBe(true);
+  });
+
+  it('search finds a department in each of its buildings', () => {
+    // a subject taught in two buildings: copy one building's subject into another of the same university
+    const campus = city.plots.filter((p) => p.campus && p.campus.departments.length > 0);
+    expect(campus.length).toBeGreaterThan(1);
+    const a = campus[0], b = campus.find((p) => p !== a && p.campus!.universityId === a.campus!.universityId)!;
+    const subject = a.campus!.departments[0];
+    const plots = city.plots.map((p) => (p === b ? { ...p, campus: { ...p.campus!, departments: [...p.campus!.departments, subject] } } : p));
+    const c2: City = { ...city, plots };
+    const i2 = new SearchIndex(c2);
+    const uniName = (p: Plot): string => c2.universities.find((u) => u.id === p.campus!.universityId)!.name;
+    for (const [ix, c] of [[idx, city], [i2, c2]] as const) {
+      const housing = c.plots.filter((p) => p.campus?.departments.includes(subject));
+      expect(housing.length).toBe(c === c2 ? 2 : 1);
+      const hits = ix.search(subject.toLowerCase(), 50).filter((r) => r.label.startsWith(`${subject}, `));
+      expect(hits.map((r) => r.plotId).sort()).toEqual(housing.map((p) => p.id).sort());
+      for (const p of housing) {
+        const r = hits.find((h) => h.plotId === p.id)!;
+        expect(r.label).toBe(`${subject}, ${p.address.name}, ${uniName(p)}`);
+      }
+    }
+    // every subject anywhere is found in every building housing it
+    for (const p of campus) for (const s of p.campus!.departments) {
+      expect(idx.search(s, 50).some((r) => r.plotId === p.id && r.label === `${s}, ${p.address.name}, ${uniName(p)}`), s).toBe(true);
+    }
+  });
 });

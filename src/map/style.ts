@@ -8,6 +8,8 @@ export const COLORS = {
   business: '#cfd5df',
   shopping: '#f0c9a6',
   neutral: '#d9d6cc',
+  campus: '#cdbfe0',
+  campusText: '#5a4880',
   tintHousing: [232, 196, 140],
   tintBusiness: [140, 165, 210],
   rail: '#555',
@@ -79,4 +81,6 @@ export const FOOTPRINT_MIN_Z = 5;
 /** Last z at which district tints show (they fade out as footprints appear at FOOTPRINT_MIN_Z). */
 export const TINT_FADE_Z = 5;
 export const NEUTRAL_TYPES = new Set(['gap_site', 'car_park']);
+/** University buildings and halls: drawn in COLORS.campus. */
+export const CAMPUS_TYPES = new Set(['university', 'halls']);
 export const SHOP_TYPES = new Set(['shop', 'shop_with_flats', 'shopping_centre']);
