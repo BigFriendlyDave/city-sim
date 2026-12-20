@@ -9,8 +9,9 @@ import { OCC_INFANT, OCC_PUPIL, OCC_WORKER } from '../../src/people/types';
 import type { Population } from '../../src/people/types';
 import type { BuildingType, City } from '../../src/model/types';
 import { planHome } from '../../src/homes/plan';
+import { planFurniture, swingIn } from '../../src/homes/furniture';
 import { BED_KINDS } from '../../src/homes/furniture';
-import { BABY_ITEMS, SCHOOL_ITEMS, WORK_ITEMS } from '../../src/homes/thingsdata';
+import { BABY_ITEMS, FILLER_TAGS, SCHOOL_ITEMS, WORK_ITEMS } from '../../src/homes/thingsdata';
 import type { HomePlan, Rect } from '../../src/homes/types';
 
 interface World { city: City; pop: Population }
@@ -83,7 +84,9 @@ describe('planHome furniture', () => {
         if (!room.sleeps.includes(p)) bad.push(`${tag}: person ${p} bed is in a room that does not sleep them`);
       }
       for (const b of beds) {
-        if (!b.occupants?.length) bad.push(`${tag}: empty bed`);
+        if (!b.occupants) bad.push(`${tag}: a bed with no occupants list`);
+        // a bed nobody sleeps in is the single guest bed of a room nobody sleeps in
+        if (!b.occupants?.length && (b.kind !== 'single bed' || plan.rooms.find((r) => r.id === b.room)!.sleeps.length)) bad.push(`${tag}: empty ${b.kind}`);
         for (const o of b.occupants ?? []) if (!residents(w, pi, d).includes(o)) bad.push(`${tag}: ${o} is not a resident`);
       }
       for (const room of plan.rooms) if (room.sleeps.length) {
@@ -237,6 +240,52 @@ describe('planHome belongings', () => {
       if (isReal(t.what) || t.what.split(/[^A-Za-z']+/).some((x) => x && isReal(x))) bad.push(t.what);
     }
     expect(bad.slice(0, 20)).toEqual([]);
+  });
+});
+
+describe('planHome spare rooms and household-aware filler', () => {
+  it('a room without a bed holds nothing about beds; a spare bedroom has a guest bed', () => {
+    const bad: string[] = [];
+    let spare = 0, spareBeds = 0;
+    for (const { plan, w, pi, d } of picks) for (const room of plan.rooms) {
+      const hasBed = plan.furniture.some((f) => f.room === room.id && BED_KINDS.includes(f.kind));
+      for (const t of plan.things) if (t.room === room.id && !hasBed && /bed|pillow|duvet|mattress/i.test(t.what)) bad.push(`${w.city.plots[pi].id}.${d} ${room.kind}: ${t.what}`);
+      if ((room.kind === 'bedroom' || room.kind === 'study_bedroom') && !room.sleeps.length) { spare++; if (hasBed) spareBeds++; }
+      if (room.kind === 'box_room' && !room.sleeps.length && hasBed) bad.push(`${w.city.plots[pi].id}.${d}: a bed in an empty box room`);
+    }
+    expect(bad.slice(0, 20)).toEqual([]);
+    expect(spare).toBeGreaterThan(0);
+    expect(spareBeds / spare).toBeGreaterThan(0.9);
+  });
+
+  it('filler suits the household: nothing for children without a child (under 16), nothing for infants without an infant (under 3)', () => {
+    const bad: string[] = [];
+    for (const { plan, w, pi, d } of picks) {
+      const ages = residents(w, pi, d).map((p) => w.pop.age[p]);
+      const has = { child: ages.some((a) => a < 16), infant: ages.some((a) => a < 3), older: ages.some((a) => a >= 65) };
+      for (const t of plan.things) {
+        const tag = FILLER_TAGS[t.what];
+        if (t.owner === undefined && tag && !has[tag]) bad.push(`${w.city.plots[pi].id}.${d}: ${t.what}`);
+        if (/dog food/.test(t.what)) bad.push(`${t.what}: no pets are modelled`);
+      }
+    }
+    expect(bad.slice(0, 20)).toEqual([]);
+  });
+
+  it('an overcrowded tiny room still seats everyone without overlaps (camp beds respect furniture and door swings)', () => {
+    const room = { id: 'r1', kind: 'bedroom' as const, floor: 0, rect: { x: 0, y: 0, w: 2.2, h: 2.7 }, sleeps: [0, 1, 2, 3, 4] };
+    const door = { floor: 0, x: 1.1, y: 0, between: ['r1', 'r0'] as [string, string] };
+    const hall = { id: 'r0', kind: 'hall' as const, floor: 0, rect: { x: 0, y: -1, w: 2.2, h: 1 }, sleeps: [] };
+    const plan = { outline: { x: 0, y: -1, w: 2.2, h: 3.7 }, floors: [0], rooms: [hall, room], doors: [door], kind: 'flat' as const, frontage: 'close' as const };
+    const pop = { age: Uint8Array.from([40, 38, 12, 8, 5]), role: Uint8Array.from([0, 1, 2, 2, 2]) } as unknown as Population;
+    const furn = planFurniture(pop, plan, makeRng(5));
+    const sw = swingIn(room.rect, door)!;
+    for (const p of room.sleeps) expect(furn.filter((f) => BED_KINDS.includes(f.kind) && f.occupants!.includes(p)).length).toBe(1);
+    furn.forEach((f, i) => {
+      expect(inside(f.rect, room.rect), f.kind).toBe(true);
+      expect(overlap(f.rect, sw), `${f.kind} vs door`).toBeLessThanOrEqual(0.01);
+      for (let j = i + 1; j < furn.length; j++) expect(overlap(f.rect, furn[j].rect), `${f.kind} vs ${furn[j].kind}`).toBeLessThanOrEqual(0.01);
+    });
   });
 });
 

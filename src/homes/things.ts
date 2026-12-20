@@ -5,9 +5,10 @@ import { relativesOf } from '../people/family';
 import { personName } from '../people/register';
 import { OCC_INFANT, OCC_PUPIL, OCC_RETIRED, OCC_STUDENT, OCC_WORKER } from '../people/types';
 import type { Population } from '../people/types';
-import type { FloorPlan, Thing } from './types';
+import { BED_KINDS } from './furniture';
+import type { FloorPlan, Furniture, Thing } from './types';
 import {
-  ADULT_ITEMS, AT_HOME_ITEMS, BABY_ITEMS, CHILD_ITEMS, ELDER_ITEMS, RELATIVE_MENTIONS, RETIRED_ITEMS, ROOM_THINGS, SCHOOL_ITEMS,
+  ADULT_ITEMS, AT_HOME_ITEMS, BABY_ITEMS, CHILD_ITEMS, ELDER_ITEMS, FILLER_TAGS, SPARE_THINGS, RELATIVE_MENTIONS, RETIRED_ITEMS, ROOM_THINGS, SCHOOL_ITEMS,
   STUDY_ITEMS, TEEN_ITEMS, WORK_ITEMS, WORK_MENTIONS,
 } from './thingsdata';
 
@@ -46,8 +47,12 @@ function personal(city: City, pop: Population, i: number, rng: Rng): Omit<Thing,
   return out;
 }
 
-export function planThings(city: City, pop: Population, plan: FloorPlan, rng: Rng): Thing[] {
+export function planThings(city: City, pop: Population, plan: FloorPlan, furniture: Furniture[], rng: Rng): Thing[] {
   const out: Thing[] = [];
+  // who lives here decides which filler suits
+  const ages = plan.rooms.flatMap((r) => r.sleeps).map((i) => pop.age[i]);
+  const has = { child: ages.some((a) => a < 16), infant: ages.some((a) => a < 3), older: ages.some((a) => a >= 65) };
+  const bedrooms = new Set(furniture.filter((f) => BED_KINDS.includes(f.kind)).map((f) => f.room));
   for (const room of plan.rooms) {
     const mine: Thing[] = [];
     // each sleeper's first item before anyone's second, so a crowded room never drops a resident
@@ -58,8 +63,15 @@ export function planThings(city: City, pop: Population, plan: FloorPlan, rng: Rn
     const seen = new Set<string>(kept.map((t) => t.what));
     const lo = room.kind === 'hall' || room.kind === 'utility' || room.kind === 'box_room' ? 2 : 4;
     const want = Math.max(kept.length, rng.int(lo, 9));
-    for (const what of shuffled(ROOM_THINGS[room.kind], rng)) {
+    // a bedroom with nobody in it is a spare room if it has a bed, otherwise (like an empty box room) storage
+    const sleepsHere = room.sleeps.length > 0;
+    const pool = room.kind === 'bedroom' || room.kind === 'study_bedroom' || room.kind === 'box_room'
+      ? (sleepsHere ? ROOM_THINGS[room.kind === 'box_room' ? 'bedroom' : room.kind] : bedrooms.has(room.id) ? SPARE_THINGS : ROOM_THINGS.box_room)
+      : ROOM_THINGS[room.kind];
+    for (const what of shuffled(pool, rng)) {
       if (kept.length >= want) break;
+      const tag = FILLER_TAGS[what];
+      if (tag && !has[tag]) continue;
       if (!seen.has(what)) { seen.add(what); kept.push({ room: room.id, what }); }
     }
     out.push(...kept);

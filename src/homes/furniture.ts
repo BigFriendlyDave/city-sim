@@ -123,7 +123,8 @@ export function planFurniture(pop: Population, plan: FloorPlan, rng: Rng): Furni
           beds(room, sleepers, taken, out, rng);
           all(P.wardrobe, P.drawers);
           if (sleepers.some((s) => s.age >= 5) || room.kind === 'study_bedroom') put(P.desk);
-        } else all(P.desk, P.shelves, P.drawers);
+        } else if (room.kind === 'box_room') all(P.shelves, P.desk);
+        else { put(SINGLE, { occupants: [] }); all(P.wardrobe, P.drawers, P.desk); } // a spare room: a guest bed, nobody's
         break;
       case 'bathroom': {
         const w = room.rect.w, h = room.rect.h;
@@ -144,43 +145,36 @@ const SINGLE: Piece = { kind: 'single bed', sizes: [[0.9, 2.0], [0.8, 1.9], [0.7
 const DOUBLE: Piece = { kind: 'double bed', sizes: [[1.5, 2.0], [1.35, 1.9], [1.2, 1.9]] };
 const COT: Piece = { kind: 'cot', sizes: [[0.7, 1.3], [0.6, 1.1]] };
 const SOFA_BED: Piece = { kind: 'sofa bed', sizes: [[2.0, 0.9], [1.8, 0.8], [1.6, 0.8]] };
-const CAMP: Piece = { kind: 'camp bed', sizes: [[0.6, 1.8], [0.55, 1.2], [0.4, 0.8]] };
+const CAMP: Piece = { kind: 'camp bed', sizes: [[0.6, 1.8], [0.55, 1.2]] };
+const SQUEEZE: Piece = { kind: 'camp bed', sizes: [[0.4, 0.8], [0.3, 0.6]] };
 
 /** Every sleeper in the room into exactly one bed item (a bunk or double bed takes more than one). */
 function beds(room: Room, sleepers: Who[], taken: Rect[], out: Furniture[], rng: Rng): void {
   const living = room.kind === 'living' || room.kind === 'kitchen_living';
   const placed: Furniture[] = [];
-  const add = (p: Piece, occupants: number[]): Furniture | null => {
+  const add = (p: Piece, occupants: number[]): boolean => {
     const r = find(room.rect, taken, p.sizes, rng);
-    if (!r) return null;
+    if (!r) return false;
     taken.push(r);
     const f: Furniture = { room: room.id, kind: p.kind, rect: r, occupants };
     placed.push(f); out.push(f);
-    return f;
+    return true;
+  };
+  /** A bed for one person: the wanted piece, a camp bed, a place in a bed already there (a bunk), a tiny camp bed. */
+  const seat = (s: Who, want: Piece): void => {
+    if (add(want, [s.i]) || add(CAMP, [s.i])) return;
+    const host = placed.find((f) => f.kind !== 'cot' && f.kind !== 'double bed' && f.occupants!.length < 3);
+    if (host) { host.occupants!.push(s.i); if (host.kind === 'single bed' || host.kind === 'camp bed') host.kind = 'bunk bed'; return; }
+    if (add(SQUEEZE, [s.i])) return;
+    // not even that fits among the door swings: the smallest bed at the room's origin (only in rooms under a metre across)
+    const r = room.rect;
+    out.push({ room: room.id, kind: 'camp bed', rect: { x: r.x, y: r.y, w: Math.min(0.3, r.w), h: Math.min(0.6, r.h) }, occupants: [s.i] });
+    placed.push(out[out.length - 1]);
   };
   const adults = sleepers.filter((s) => s.age >= 18 && (s.role === ROLE_HEAD || s.role === ROLE_PARTNER));
   const pair = !living && adults.length === 2 && sleepers.length >= 2 ? adults : [];
-  if (pair.length) add(DOUBLE, pair.map((s) => s.i));
-  const rest = sleepers.filter((s) => !pair.includes(s)).sort((a, b) => b.age - a.age || a.i - b.i);
-  for (const s of rest) {
-    const piece = living ? SOFA_BED : s.age <= 2 ? COT : SINGLE;
-    if (add(piece, [s.i]) || add(CAMP, [s.i])) continue;
-    // no floor space left: share a bed that already exists (a bunk), or squeeze one in regardless
-    const host = placed.find((f) => f.kind !== 'cot' && f.kind !== 'double bed' && f.occupants!.length < 3);
-    if (host) { host.occupants!.push(s.i); if (host.kind === 'single bed' || host.kind === 'camp bed') host.kind = 'bunk bed'; continue; }
-    const r = room.rect;
-    const f: Furniture = { room: room.id, kind: 'camp bed', rect: { x: r.x, y: r.y, w: Math.min(0.6, r.w), h: Math.min(1.8, r.h) }, occupants: [s.i] };
-    placed.push(f); out.push(f);
-  }
-  if (pair.length && !placed.some((f) => f.kind === 'double bed')) {
-    // the couple's double bed did not fit: two beds, or a bunk if even that fails
-    for (const s of pair) if (!add(SINGLE, [s.i]) && !add(CAMP, [s.i])) {
-      const host = placed.find((f) => f.kind !== 'cot' && f.occupants!.length < 3);
-      if (host) { host.occupants!.push(s.i); if (host.kind === 'single bed' || host.kind === 'camp bed') host.kind = 'bunk bed'; } else {
-        const r = room.rect;
-        const f: Furniture = { room: room.id, kind: 'camp bed', rect: { x: r.x, y: r.y, w: Math.min(0.6, r.w), h: Math.min(1.8, r.h) }, occupants: [s.i] };
-        placed.push(f); out.push(f);
-      }
-    }
-  }
+  const double = pair.length > 0 && add(DOUBLE, pair.map((s) => s.i));
+  // a couple whose double bed did not fit take two beds
+  const rest = sleepers.filter((s) => !double || !pair.includes(s)).sort((a, b) => b.age - a.age || a.i - b.i);
+  for (const s of rest) seat(s, living ? SOFA_BED : s.age <= 2 ? COT : SINGLE);
 }

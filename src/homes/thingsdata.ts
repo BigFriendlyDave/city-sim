@@ -15,7 +15,7 @@ export const ROOM_THINGS: Record<RoomKind, readonly string[]> = {
   kitchen: [
     'a kettle', 'a toaster with crumbs underneath', 'a tea towel on the oven door', 'a bag of potatoes', 'a loaf in a bread bin',
     'a jar of coffee', 'a fruit bowl', 'a calendar from the garage', 'a pile of washing up', 'a rack of spices', 'a cookbook with a cracked spine',
-    'a biscuit tin', 'a bottle of washing-up liquid', 'a fridge magnet from Spain', 'a wooden spoon in a jug', 'a packet of porridge oats',
+    'a biscuit tin', 'a bottle of washing-up liquid', 'a fridge magnet from Spain', 'a wooden spoon in a jug', 'a pill organiser on the windowsill', 'a packet of porridge oats',
     'a shopping list on the fridge',
   ],
   kitchen_living: [
@@ -41,7 +41,7 @@ export const ROOM_THINGS: Record<RoomKind, readonly string[]> = {
   ],
   hall: [
     'a coat rack crowded with jackets', 'a doormat', 'a pile of shoes', 'an umbrella stand', 'a pile of post', 'a bunch of keys on a hook',
-    'a bike pump', 'a pushchair folded against the wall', 'a pair of rubber boots', 'a scarf on a peg', 'a bag for life',
+    'a bike pump', 'a pushchair folded against the wall', 'a pair of rubber boots', 'a scarf on a peg', 'a bag for life', 'a walking frame by the door',
     'a small mirror', 'a meter cupboard', 'a bag of recycling',
   ],
   dining: [
@@ -52,10 +52,10 @@ export const ROOM_THINGS: Record<RoomKind, readonly string[]> = {
   utility: [
     'a basket of washing', 'a box of detergent', 'an ironing board', 'a mop and bucket', 'a clothes airer', 'a bag of pegs', 'a tin of paint',
     'a toolbox', 'a vacuum cleaner', 'a pile of ironing', 'a stack of old towels', 'a bottle of fabric softener', 'a dustpan and brush',
-    'a spare light bulb', 'a bag of dog food',
+    'a spare light bulb', 'a bag of old curtains',
   ],
   box_room: [
-    'a stack of cardboard boxes', 'a vacuum cleaner', 'a suitcase', 'a box of christmas decorations', 'a pile of old toys', 'a folded camp bed',
+    'a stack of cardboard boxes', 'a vacuum cleaner', 'a suitcase', 'a box of christmas decorations', 'a pile of old toys', 'a folded clothes airer',
     'a bag of wool', 'a sewing machine', 'a box of old records', 'a rolled-up rug', 'a bike with a flat tyre', 'a pile of photo albums',
     'a set of golf clubs', 'a lampshade in a bag', 'a tin of paint',
   ],
@@ -93,3 +93,20 @@ export const WORK_MENTIONS: readonly string[] = [
 export const RELATIVE_MENTIONS: readonly string[] = [
   'a framed photo of {p}', 'a birthday card from {p}', 'a postcard from {p}', 'a letter from {p}', 'a drawing made by {p}', 'a phone number for {p} on the fridge',
 ];
+
+/** Filler for a bedroom nobody sleeps in (it has a spare bed). */
+export const SPARE_THINGS: readonly string[] = [
+  'a spare duvet folded on the end of the bed', 'a pile of cardboard boxes', 'an ironing board', 'a sewing machine under a cover', 'an exercise bike',
+  'a suitcase on top of the wardrobe', 'a clothes airer', 'a basket of ironing', 'a box of christmas decorations', 'a pile of old magazines',
+  'a spare lamp', 'a stack of board games', 'a rolled-up yoga mat', 'a vacuum cleaner', 'a box of paperwork', 'a set of clean towels',
+];
+
+/** Filler that only suits some households: shown only when the household has a child (under 16), an infant (under 3) or an older person (65 or over). */
+export const FILLER_TAGS: Readonly<Record<string, 'child' | 'infant' | 'older'>> = {
+  'a pushchair folded against the wall': 'infant',
+  'a rubber duck': 'child',
+  'a pile of homework': 'child',
+  'a pile of old toys': 'child',
+  'a pill organiser on the windowsill': 'older',
+  'a walking frame by the door': 'older',
+};

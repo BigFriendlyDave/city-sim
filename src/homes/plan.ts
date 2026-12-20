@@ -19,6 +19,6 @@ const dwellingSeed = (city: City, plotIndex: number, dwelling: number, label: st
 export function planHome(city: City, pop: Population, plotIndex: number, dwelling: number): HomePlan {
   const layout = planLayout(city, pop, plotIndex, dwelling);
   const furniture = planFurniture(pop, layout, makeRng(dwellingSeed(city, plotIndex, dwelling, 'home-furniture')));
-  const things = planThings(city, pop, layout, makeRng(dwellingSeed(city, plotIndex, dwelling, 'home-things')));
+  const things = planThings(city, pop, layout, furniture, makeRng(dwellingSeed(city, plotIndex, dwelling, 'home-things')));
   return { ...layout, furniture, things };
 }
