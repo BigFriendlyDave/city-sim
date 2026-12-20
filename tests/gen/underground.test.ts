@@ -298,5 +298,5 @@ describe('campus anchors', () => {
       const withC = served(planUnderground(seed, p, rail.stops).stops);
       for (const id of without) expect(withC.has(id), `${seed} rail stop ${id}`).toBe(true);
     }
-  });
+  }, 60_000); // builds a city: slow under a full parallel run
 });

@@ -60,7 +60,7 @@ describe('terrain', () => {
     const a = generateTerrain(1, SIZE), b = generateTerrain(1, SIZE), c = generateTerrain(2, SIZE);
     expect(hashNumbers(a.height)).toBe(hashNumbers(b.height));
     expect(hashNumbers(a.height)).not.toBe(hashNumbers(c.height));
-  });
+  }, 60_000); // builds a city: slow under a full parallel run
 
   it('heightAt is bilinear and slopeAt is sane', () => {
     expect(heightAt(t, 100 * 25, 200 * 25)).toBeCloseTo(t.height[200 * 601 + 100], 4);

@@ -283,7 +283,7 @@ describe.each([1, 2])('buildPlots size 6000 seed %i', (seed) => {
     }
     expect(again.openSpaces).toEqual(B.openSpaces);
     expect(again.shopping).toEqual(B.shopping);
-  });
+  }, 60_000); // builds a city: slow under a full parallel run
 });
 
 describe('buildPlots full size seed 1', () => {

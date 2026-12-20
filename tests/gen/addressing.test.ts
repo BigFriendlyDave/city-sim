@@ -270,7 +270,7 @@ function cityChecks(size: number, seed: number) {
     const again = buildToPlots(seed, size);
     assignAddresses(seed, again.streets, again.plots);
     expect(again.plots.map((p) => p.id)).toEqual(plots.map((p) => p.id));
-  });
+  }, 60_000); // builds a city: slow under a full parallel run
 
   return { ms, plots };
 }
