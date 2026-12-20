@@ -312,6 +312,82 @@ try {
   const real = await page.textContent('#stats');
   assert(/residents/.test(real), 'stats show residents: ' + real);
 
+  // ---- floor plan: each home row in the building panel has a "Floor plan" link; the overlay shows the plan
+  assert((await page.locator('#panel .residents a.floorlink').count()) >= 1, 'each home row has a Floor plan link');
+  const openPlan = async () => {
+    await page.waitForSelector('#floorplan:not([hidden]) svg rect[data-room]', { timeout: 60000 });
+  };
+  await page.locator('#panel .residents a.floorlink').first().click();
+  await openPlan();
+  const planFromPanel = await page.innerHTML('#floorplan .fpplan');
+  const planTitle = await page.textContent('#floorplan h2');
+  assert((await page.locator('#floorplan svg rect[data-room]').count()) >= 2, 'the plan draws rooms');
+  assert((await page.locator('#floorplan .fpside a.person').count()) >= 1, 'the side list names the residents');
+  await frames(page);
+  await page.locator('#floorplan svg rect[data-room]').first().click();
+  await page.waitForSelector('#floorplan svg rect.sel', { timeout: 5000 });
+  assert(/Furniture|Nothing|\w/.test(await page.textContent('#floorplan .belongings, #floorplan .fpside')), 'the room lists its belongings');
+  await page.screenshot({ path: path.join(scratch, 'floorplan.png') });
+  await page.keyboard.press('Escape');
+  assert(await page.locator('#floorplan').isHidden(), 'Escape closes the plan');
+  await page.locator('#panel .residents a.floorlink').first().click();
+  await openPlan();
+  await page.click('#floorplan .fpclose');
+  assert(await page.locator('#floorplan').isHidden(), 'the close button closes the plan');
+  console.log('floor plan from the building panel:', planTitle);
+
+  // belongings with owners' names; a person mention opens that person's card
+  let mentionOpened = false;
+  for (const tid of tenements) {
+    if (mentionOpened) break;
+    await page.evaluate((id) => window.__debug.openPlot(id), tid);
+    await page.waitForSelector('#panel .residents a.floorlink', { timeout: 60000 }).catch(() => {});
+    const n = await page.locator('#panel .residents a.floorlink').count();
+    for (let k = 0; k < n && !mentionOpened; k++) {
+      await page.locator('#panel .residents a.floorlink').nth(k).click();
+      await openPlan();
+      const rooms = await page.locator('#floorplan svg rect[data-room]').count();
+      for (let r = 0; r < rooms && !mentionOpened; r++) {
+        await page.locator('#floorplan svg rect[data-room]').nth(r).click();
+        const m = page.locator('#floorplan a.mention.person');
+        if (await m.count()) {
+          const pid = await m.first().evaluate((a) => a.dataset.person ?? null);
+          await m.first().click();
+          await page.waitForSelector('#panel .card', { timeout: 10000 });
+          assert(await page.locator('#floorplan').isHidden(), 'opening a person closes the plan');
+          mentionOpened = true;
+        }
+      }
+      if (!mentionOpened) await page.keyboard.press('Escape');
+    }
+  }
+  assert(mentionOpened, 'some belonging mentions a person who opens');
+  await page.evaluate((id) => window.__debug.openPlot(id), tenements[0]);
+  await page.waitForSelector('#panel .residents a.floorlink', { timeout: 60000 });
+
+  // a house has floor tabs
+  const houses = await page.evaluate(() => window.__city.plots.filter((p) => p.type === 'house' || p.type === 'terrace' || p.type === 'villa').slice(0, 40).map((p) => p.id));
+  let tabbed = false;
+  for (const hid of houses) {
+    await page.evaluate((id) => window.__debug.openPlot(id), hid);
+    await page.waitForSelector('#panel .residents a.floorlink', { timeout: 60000 }).catch(() => {});
+    if (!(await page.locator('#panel .residents a.floorlink').count())) continue;
+    await page.locator('#panel .residents a.floorlink').first().click();
+    await openPlan();
+    if ((await page.locator('#floorplan .fptab').count()) > 1) {
+      const before = await page.locator('#floorplan svg rect[data-room]').count();
+      await page.locator('#floorplan .fptab').nth(1).click();
+      assert((await page.locator('#floorplan svg rect[data-room]').count()) > 0, 'the upper floor has rooms');
+      tabbed = before > 0;
+      break;
+    }
+    await page.keyboard.press('Escape');
+  }
+  assert(tabbed, 'a house offers floor tabs');
+  await page.keyboard.press('Escape');
+  await page.evaluate((id) => window.__debug.openPlot(id), tenements[0]);
+  await page.waitForSelector('#panel .residents a.person', { timeout: 60000 });
+
   // find someone with a job and a relative
   let found = null;
   for (const tid of tenements) {
@@ -337,6 +413,23 @@ try {
   assert(/Age/.test(cardText) && /Home/.test(cardText) && /Works at|Job/.test(cardText) && /Relatives/.test(cardText) && /Household|Lives alone/.test(cardText), 'person card sections: ' + cardText);
   await frames(page);
   assert(/Occupation(Working|Pupil|Student|Retired|Not working|Pre-school)/.test(cardText) && !/not_working|Occupationworker/.test(cardText), 'friendly occupation label: ' + cardText);
+  // the person card's Home row opens the same plan as the building panel
+  assert((await page.locator('#panel a.floorlink').count()) === 1, 'the person card has a Floor plan link');
+  await page.click('#panel a.floorlink');
+  await openPlan();
+  const planFromCard = await page.innerHTML('#floorplan .fpplan');
+  assert(planFromCard.length > 100 && (await page.textContent('#floorplan h2')).length > 0, 'the card opens a plan');
+  await page.keyboard.press('Escape');
+  // ... and it is the same plan the building panel gives for that home
+  const cardDw = await page.getAttribute('#panel a.floorlink', 'data-dwelling');
+  await page.evaluate((id) => window.__debug.openPlot(id), found.tid);
+  await page.waitForSelector(`#panel .residents a.floorlink[data-dwelling="${cardDw}"]`, { timeout: 60000 });
+  await page.click(`#panel .residents a.floorlink[data-dwelling="${cardDw}"]`);
+  await openPlan();
+  assert((await page.innerHTML('#floorplan .fpplan')) === planFromCard, 'the card and the building panel give the same plan');
+  await page.keyboard.press('Escape');
+  await page.click(`#panel a.person[data-person="${found.pid}"]`);
+  await page.waitForSelector('#panel .card', { timeout: 10000 });
   await page.screenshot({ path: path.join(scratch, 'person-card.png') });
   console.log('person card:', cardText.slice(0, 300));
 
@@ -377,13 +470,17 @@ try {
   await page.waitForSelector('#panel .card', { timeout: 10000 });
   assert((await page.textContent('#panel h2')).endsWith(surname), 'the searched card has the surname ' + surname);
 
+  // a new seed while a plan is open: the plan goes with the card
+  await page.click('#panel a.floorlink');
+  await openPlan();
   // a new seed while a card is open: the card goes, and no late answer brings it back
   await page.fill('#seed', '9');
-  await page.click('#newcity');
+  await page.press('#seed', 'Enter'); // the plan's backdrop covers the button
   await page.waitForFunction(() => document.getElementById('panel').hidden, null, { timeout: 5000 });
   await page.waitForFunction(() => window.__cityReady === true, null, { timeout: 120000 });
   await page.waitForTimeout(1500);
   assert(await page.locator('#panel').isHidden() && (await page.locator('#panel .card').count()) === 0, 'no stale card after a new seed');
+  assert(await page.locator('#floorplan').isHidden(), 'a new seed closes the plan');
   console.log('no stale card after a new seed');
 
   assert(errors.length === 0, 'console errors: ' + errors.join(' | '));

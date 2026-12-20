@@ -28,6 +28,23 @@
       .results .row:hover, .results .row.active { background: #e3edf7; }
       #stats { position: fixed; left: 12px; bottom: 10px; font-size: 12px; color: #444; background: rgba(255,253,247,.85); padding: 3px 8px; border-radius: 4px; z-index: 5; }
       #panel { position: fixed; right: 12px; top: 12px; width: 280px; max-height: calc(100% - 24px); overflow: auto; background: #fffdf7; border: 1px solid #b9b5a6; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,.2); padding: 10px 14px; font-size: 13px; color: #333; z-index: 5; }
+      #floorplan { position: fixed; inset: 0; background: rgba(0,0,0,.35); display: flex; align-items: center; justify-content: center; z-index: 10; }
+      #floorplan[hidden] { display: none; }
+      #floorplan .fpbox { background: #fffdf7; border: 1px solid #b9b5a6; border-radius: 8px; padding: 10px 14px; max-width: calc(100% - 24px); max-height: calc(100% - 24px); overflow: auto; font-size: 13px; color: #333; }
+      #floorplan .fphead { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
+      #floorplan h2 { font-size: 16px; margin: 0 0 6px; }
+      #floorplan h3 { font-size: 13px; margin: 10px 0 3px; color: #555; }
+      #floorplan .fpclose, #floorplan .fptab { font: inherit; background: #f4f1e6; border: 1px solid #d6d1c0; border-radius: 4px; padding: 2px 8px; cursor: pointer; }
+      #floorplan .fptab.on { background: #e2ebf4; border-color: #5b8fc0; font-weight: 600; }
+      #floorplan .fptabs { display: flex; gap: 4px; margin-bottom: 6px; }
+      #floorplan .fpbody { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; }
+      #floorplan .fpside { width: 260px; }
+      #floorplan .fpplan svg { cursor: pointer; display: block; }
+      #floorplan ul.plain { list-style: none; margin: 0; padding: 0; }
+      #floorplan ul.plain li { margin: 2px 0; }
+      #floorplan .note { color: #777; margin: 4px 0; }
+      #floorplan a { color: #2c5d8f; text-decoration: none; cursor: pointer; }
+      #floorplan a:hover { text-decoration: underline; }
       #panel[hidden], .results[hidden] { display: none; }
       #panel h2 { font-size: 16px; margin: 0 0 6px; }
       #panel ul.units { margin: 0 0 8px; padding-left: 18px; max-height: 160px; overflow: auto; }

@@ -40,3 +40,18 @@ export interface Thing {
 }
 
 export interface HomePlan extends FloorPlan { furniture: Furniture[]; things: Thing[] }
+
+/** What the page needs to draw one home: its plan, its address, who lives there and what its belongings mention. */
+export interface HomeView extends HomePlan {
+  /** The formatted address, with the flat. */
+  label: string;
+  plotId: string;
+  dwelling: number;
+  /** The residents, in register order, so the page can name owners and sleepers (`index` is the register index). */
+  people: { index: number; id: string; name: string; age: number }[];
+  /**
+   * Keyed `${kind}:${index}` for every `mentions` among the things: a person's name with their id and home plot, or a
+   * business's name with its plot.
+   */
+  mentionLabels: Record<string, { label: string; id?: string; plotId?: string }>;
+}

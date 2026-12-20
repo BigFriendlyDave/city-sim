@@ -289,7 +289,7 @@ const ui = createUI(document.getElementById('app')!, {
   search: (q) => index?.search(q) ?? [],
   choose: flyToResult,
   plan: planJourney,
-  people: <T>(query: 'residents' | 'person' | 'staff' | 'neighbours' | 'search', arg: string) => client.people<T>(query, arg),
+  people: <T>(query: 'residents' | 'person' | 'staff' | 'neighbours' | 'search' | 'home', arg: string) => client.people<T>(query, arg),
   searchPeople: async (q) => {
     const c = city;
     if (!c) return [];

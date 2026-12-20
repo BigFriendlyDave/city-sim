@@ -13,7 +13,7 @@ import { DISTRIBUTION_TRADES, INDUSTRIAL_TRADES, OFFICE_TRADES, RETAIL_TRADES } 
 
 export interface PersonCard {
   id: string; name: string; age: number; sex: 'F' | 'M'; role: Role; occupation: Occupation;
-  home: { plotId: string; label: string };
+  home: { plotId: string; label: string; dwelling: number };
   /** `university` is set for a campus building: the university's name (the building alone, e.g. "Main Building", says little). */
   work?: { businessId: string; name: string; trade: string; plotId: string; jobTitle: string; university?: string };
   study?: { name: string; plotId?: string };
@@ -212,17 +212,17 @@ function homeLabel(city: City, pop: Population, i: number): string {
 const sexOf = (pop: Population, i: number): 'F' | 'M' => (pop.sex[i] ? 'M' : 'F');
 
 /** Everyone who lives in a plot, grouped by dwelling in `subUnits` order (a house is one group). */
-export function residentsOfPlot(city: City, pop: Population, plotId: string): { label: string; people: { id: string; name: string; age: number; role: Role }[] }[] {
+export function residentsOfPlot(city: City, pop: Population, plotId: string): { label: string; dwelling: number; people: { id: string; name: string; age: number; role: Role }[] }[] {
   const c = cacheOf(city, pop);
   const pi = c.plotIx.get(plotId);
   if (pi === undefined) return [];
   const plot = city.plots[pi], units = unitLabels(plot);
-  const out: { label: string; people: { id: string; name: string; age: number; role: Role }[] }[] = [];
+  const out: { label: string; dwelling: number; people: { id: string; name: string; age: number; role: Role }[] }[] = [];
   const k0 = pop.homeKey[pi];
   for (let k = k0; k < pop.homeKey[pi + 1]; k++) {
     const people = [];
     for (let i = pop.homeStart[k]; i < pop.homeStart[k + 1]; i++) people.push({ id: personId(city, pop, i), name: personName(pop, i), age: pop.age[i], role: ROLES[pop.role[i]] });
-    out.push({ label: formatAddress(plot, units[k - k0]), people });
+    out.push({ label: formatAddress(plot, units[k - k0]), dwelling: k - k0, people });
   }
   return out;
 }
@@ -249,7 +249,7 @@ export function personCard(city: City, pop: Population, id: string): PersonCard 
   }));
   const card: PersonCard = {
     id, name: personName(pop, i), age: pop.age[i], sex: sexOf(pop, i), role: ROLES[pop.role[i]], occupation: OCCUPATIONS[pop.occupation[i]],
-    home: { plotId: plot.id, label: homeLabel(city, pop, i) }, household, relatives, workmates: 0,
+    home: { plotId: plot.id, label: homeLabel(city, pop, i), dwelling: pop.dwelling[i] }, household, relatives, workmates: 0,
   };
   const w = pop.work[i];
   if (w >= 0) {

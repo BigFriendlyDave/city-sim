@@ -5,11 +5,13 @@ import { businessesOf, plotRows } from './plotinfo';
 import { LIST_COLLAPSE_OVER, mergeResults, occupationLabel, staffLabel, workplaceLabel } from './peoplepanel';
 import type { SearchResult } from './search';
 import type { PersonCard } from '../people/query';
+import type { HomeView } from '../homes/types';
+import { floorSvg, furnitureLabel, ROOM_LABELS } from './floorplan';
 import { journeyRows, type StopInfo } from './transit';
 import { makeStatsLine, TRANSIT_FAILED_NOTE } from './stats';
 import type { Journey } from '../transit/planner';
 
-export type PeopleQuery = 'residents' | 'person' | 'staff' | 'neighbours' | 'search';
+export type PeopleQuery = 'residents' | 'person' | 'staff' | 'neighbours' | 'search' | 'home';
 
 export const SUBUNIT_COLLAPSE_OVER = 6;
 
@@ -139,8 +141,14 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
   let pickedHere = false;
   /** Counts panel renders: an answer for a panel that has since been replaced (or a city that is gone) is dropped. */
   let panelSeq = 0;
+  /** The floor plan overlay (over the map, not inside the narrow panel); `closeHome` hides it and drops any pending answer. */
+  const overlay = el('div', 'floorplan');
+  overlay.hidden = true;
+  let homeSeq = 0;
+  function closeHome(): void { homeSeq++; overlay.hidden = true; overlay.textContent = ''; }
   const clearPanel = (): void => {
     panelSeq++;
+    closeHome();
     panel.textContent = '';
     if (pickedHere) { pickedHere = false; hooks.pickRoute(null); }
   };
@@ -171,7 +179,8 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
   });
 
   bar.append(seed, cityName, btn, searchWrap, journeyBtn);
-  root.append(bar, jbox, stats, panel);
+  root.append(bar, jbox, stats, panel, overlay);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !overlay.hidden) closeHome(); });
 
   const submitSeed = (): void => hooks.newCity(seed.value);
   btn.addEventListener('click', submitSeed);
@@ -188,6 +197,99 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
   };
   const personLink = (id: string, text: string, open: () => void): HTMLAnchorElement => link(text, 'person', open, { person: id });
   const note = (text: string, cls = 'note'): HTMLParagraphElement => { const p = el('p', undefined, cls); p.textContent = text; return p; };
+
+  /** A home's floor plan in the overlay: floor tabs for a house, the rooms, and the belongings of the room picked. */
+  const openHome = (plotId: string, dwelling: number): void => {
+    closeHome();
+    const seq = homeSeq;
+    overlay.hidden = false;
+    const box = el('div', undefined, 'fpbox');
+    const head = el('div', undefined, 'fphead');
+    const title = el('h2');
+    title.textContent = 'Floor plan';
+    const x = el('button', undefined, 'fpclose');
+    x.type = 'button'; x.textContent = '✕'; x.title = 'Close'; x.setAttribute('aria-label', 'Close');
+    x.addEventListener('click', closeHome);
+    head.append(title, x);
+    box.append(head, note('Loading…'));
+    overlay.append(box);
+    hooks.people<HomeView | null>('home', `${plotId}|${dwelling}`).then((view) => {
+      if (seq !== homeSeq) return;
+      box.textContent = '';
+      box.append(head);
+      if (!view) { box.append(note('This home is not available.')); return; }
+      title.textContent = view.label;
+      let floor = view.floors[0], room: string | undefined;
+      const tabs = el('div', undefined, 'fptabs');
+      const body = el('div', undefined, 'fpbody');
+      const plan = el('div', undefined, 'fpplan');
+      const side = el('div', undefined, 'fpside');
+      body.append(plan, side);
+      box.append(tabs, body);
+      const back = (): void => openHome(plotId, dwelling);
+      const roomName = (id: string): string => { const r = view.rooms.find((q) => q.id === id); return r ? ROOM_LABELS[r.kind] : id; };
+      const draw = (): void => {
+        plan.innerHTML = floorSvg(view, floor, { selectedRoom: room });
+        tabs.textContent = '';
+        if (view.floors.length > 1) {
+          for (const f of view.floors) {
+            const b = el('button', undefined, f === floor ? 'fptab on' : 'fptab');
+            b.type = 'button'; b.dataset.floor = String(f);
+            b.textContent = f === 0 ? 'Ground floor' : `Floor ${f}`;
+            b.addEventListener('click', () => { floor = f; room = undefined; draw(); });
+            tabs.append(b);
+          }
+        }
+        side.textContent = '';
+        const hp = el('h3'); hp.textContent = 'Residents';
+        const ul = el('ul', undefined, 'plain residentlist');
+        for (const p of view.people) {
+          const li = el('li');
+          li.append(personLink(p.id, p.name, () => { closeHome(); hooks.focusPlot(plotId); showPerson(p.id, back); }), ` (${p.age})`);
+          const sl = view.rooms.find((r) => r.sleeps.includes(p.index));
+          if (sl) li.append(` — sleeps in the ${roomName(sl.id).toLowerCase()}`);
+          ul.append(li);
+        }
+        side.append(hp, ul);
+        const hr = el('h3');
+        hr.textContent = room ? roomName(room) : 'Rooms';
+        side.append(hr);
+        if (!room) { side.append(note('Click a room to see what is in it.')); return; }
+        const items = view.things.filter((t) => t.room === room);
+        const furn = view.furniture.filter((f) => f.room === room).map((f) => furnitureLabel(f.kind));
+        if (furn.length) side.append(note(`Furniture: ${furn.join(', ')}`));
+        const list = el('ul', undefined, 'plain belongings');
+        for (const t of items) {
+          const li = el('li');
+          const m = t.mentions && view.mentionLabels[`${t.mentions.kind}:${t.mentions.index}`];
+          const at = m ? t.what.indexOf(m.label) : -1;
+          const go = (): void => {
+            if (!m) return;
+            closeHome();
+            if (m.id && m.plotId) { hooks.focusPlot(m.plotId); showPerson(m.id, back); } else if (m.plotId) hooks.openPlot(m.plotId, true);
+          };
+          if (m && at >= 0) li.append(t.what.slice(0, at), link(m.label, m.id ? 'mention person' : 'mention business', go), t.what.slice(at + m.label.length));
+          else { li.append(t.what); if (m) li.append(' — ', link(m.label, m.id ? 'mention person' : 'mention business', go)); }
+          const owner = t.owner === undefined ? undefined : view.people.find((p) => p.index === t.owner);
+          if (owner) li.append(` (${owner.name})`);
+          list.append(li);
+        }
+        if (!items.length) list.append(note('Nothing in particular.'));
+        side.append(list);
+      };
+      plan.addEventListener('click', (e) => {
+        const r = (e.target as Element).closest('[data-room]') as SVGElement | null;
+        if (!r) return;
+        room = r.dataset.room;
+        draw();
+      });
+      draw();
+    }, (e) => {
+      if (seq !== homeSeq || isSuperseded(e)) return;
+      box.textContent = '';
+      box.append(head, note('This home is not available.'));
+    });
+  };
 
   /** A person's card; `back` goes to the view it was opened from. */
   const showPerson = (id: string, back: (() => void) | null): void => {
@@ -222,7 +324,10 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
       };
       row('Age', `${card.age}`);
       row('Occupation', occupationLabel(card.occupation));
-      row('Home', link(card.home.label, 'home', () => hooks.openPlot(card.home.plotId, true), { plot: card.home.plotId }));
+      const homeCell = el('span');
+      homeCell.append(link(card.home.label, 'home', () => hooks.openPlot(card.home.plotId, true), { plot: card.home.plotId }), ' · ',
+        link('Floor plan', 'floorlink', () => openHome(card.home.plotId, card.home.dwelling), { plot: card.home.plotId, dwelling: String(card.home.dwelling) }));
+      row('Home', homeCell);
       if (card.work) {
         const w = card.work;
         const dd = el('span');
@@ -269,7 +374,7 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
     box.append(h, note('Residents loading…'));
     panel.append(box);
     const back = (): void => hooks.openPlot(plot.id, false);
-    hooks.people<{ label: string; people: { id: string; name: string; age: number }[] }[]>('residents', plot.id).then((groups) => {
+    hooks.people<{ label: string; dwelling: number; people: { id: string; name: string; age: number }[] }[]>('residents', plot.id).then((groups) => {
       if (seq !== panelSeq) return;
       box.textContent = '';
       const homes = groups.filter((g) => g.people.length > 0);
@@ -277,7 +382,10 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
       box.append(h);
       const body = el('div');
       for (const g of homes) {
-        if (homes.length > 1 || g.label !== formatAddress(plot)) { const t = el('div', undefined, 'flat'); t.textContent = g.label; body.append(t); }
+        const t = el('div', undefined, 'flat');
+        if (homes.length > 1 || g.label !== formatAddress(plot)) t.append(`${g.label} · `);
+        t.append(link('Floor plan', 'floorlink', () => openHome(plot.id, g.dwelling), { plot: plot.id, dwelling: String(g.dwelling) }));
+        body.append(t);
         const ul = el('ul', undefined, 'plain');
         for (const p of g.people) {
           const li = el('li');
