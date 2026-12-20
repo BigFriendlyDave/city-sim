@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { generateCity } from '../../src/gen/city';
-import { sceneToObject } from '../../src/map/street3d';
+import { disposeObject, sceneToObject } from '../../src/map/street3d';
 import { buildScene } from '../../src/street/scene';
 import type { Scene, SceneBuilding } from '../../src/street/types';
 import { viewpointAt } from '../../src/street/walk';
@@ -155,5 +155,26 @@ describe('sceneToObject', () => {
     console.log(`street3d busy scene: ${busy.buildings.length} buildings, ${meshes} meshes, ${mats.size} distinct materials`);
     expect(mats.size).toBeLessThan(meshes);
     expect(mats.size).toBeLessThan(meshes / 2);
+  });
+  it('disposeObject frees every geometry and material once, so stepping does not fill the GPU', () => {
+    const g = sceneToObject(THREE, busy);
+    const geos = new Set<THREE.BufferGeometry>(), mats = new Set<THREE.Material>();
+    g.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (m.geometry) geos.add(m.geometry);
+      if (m.material) for (const mt of Array.isArray(m.material) ? m.material : [m.material]) mats.add(mt);
+    });
+    let gd = 0, md = 0;
+    for (const x of geos) x.addEventListener('dispose', () => { gd++; });
+    for (const x of mats) x.addEventListener('dispose', () => { md++; });
+    disposeObject(g);
+    expect(geos.size).toBeGreaterThan(10);
+    expect(gd).toBe(geos.size);
+    expect(md).toBe(mats.size);
+  });
+
+  it('a sign\'s text lives on the sign, not on the building', () => {
+    const g = sceneToObject(THREE, busy);
+    for (const b of buildingsOf(g)) expect(b.userData.text).toBeUndefined();
   });
 });

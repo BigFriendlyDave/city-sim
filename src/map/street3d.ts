@@ -239,7 +239,7 @@ function buildingMesh(THREE: Three, mats: ReturnType<typeof materialCache>, bd: 
   }
 
   const mesh: ThreeNs.Mesh = new THREE.Mesh(b.build(THREE), [mats.wall(bd.wall, bd.windows.perStorey), mats.plain(bd.roofColour), mats.plain('#3a2a22')]);
-  mesh.userData = { kind: 'building', plotId: bd.plotId, storeys: bd.storeys, windows: bd.windows, doors: bd.doors, roof: bd.roof, text: bd.sign ?? undefined };
+  mesh.userData = { kind: 'building', plotId: bd.plotId, storeys: bd.storeys, windows: bd.windows, doors: bd.doors, roof: bd.roof, };
   const meshes = [mesh];
 
   if (bd.sign) {
@@ -269,6 +269,7 @@ const MARKER: Record<string, { size: [number, number, number]; colour: string }>
 export function sceneToObject(THREE: Three, scene: Scene): ThreeNs.Group {
   const root = new THREE.Group();
   root.userData = { centre: scene.centre, radius: scene.radius };
+  const spriteMats = new Map<string, ThreeNs.SpriteMaterial>();
   const mats = materialCache(THREE);
   const sq: Square = { x0: scene.centre.x - scene.radius, y0: scene.centre.y - scene.radius, x1: scene.centre.x + scene.radius, y1: scene.centre.y + scene.radius };
 
@@ -338,7 +339,9 @@ export function sceneToObject(THREE: Three, scene: Scene): ThreeNs.Group {
     m.userData = { kind: 'marker', marker: mk.kind, text: mk.text };
     const label = mats.textTex(mk.text);
     if (label) {
-      const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: label }));
+      let sm = spriteMats.get(mk.text);
+      if (!sm) { sm = new THREE.SpriteMaterial({ map: label }); spriteMats.set(mk.text, sm); }
+      const sp = new THREE.Sprite(sm);
       sp.scale.set(4, 1, 1);
       sp.position.set(0, spec.size[1] / 2 + 0.8, 0);
       sp.userData = { kind: 'marker', text: mk.text };
@@ -347,4 +350,24 @@ export function sceneToObject(THREE: Three, scene: Scene): ThreeNs.Group {
     root.add(m);
   }
   return root;
+}
+
+/**
+ * Frees everything `sceneToObject` made: every geometry, material (including material arrays) and texture, each once.
+ * Call it on the old scene before showing a new one, or the GPU fills up a little on every step.
+ */
+export function disposeObject(root: ThreeNs.Object3D): void {
+  const geos = new Set<{ dispose(): void }>(), mats = new Set<ThreeNs.Material>(), texs = new Set<{ dispose(): void }>();
+  root.traverse((o) => {
+    const m = o as ThreeNs.Mesh;
+    if (m.geometry) geos.add(m.geometry);
+    const list = m.material === undefined ? [] : Array.isArray(m.material) ? m.material : [m.material];
+    for (const mat of list) {
+      mats.add(mat);
+      for (const v of Object.values(mat)) if (v && typeof v === 'object' && (v as { isTexture?: boolean }).isTexture) texs.add(v as { dispose(): void });
+    }
+  });
+  for (const g of geos) g.dispose();
+  for (const t of texs) t.dispose();
+  for (const mt of mats) mt.dispose();
 }
