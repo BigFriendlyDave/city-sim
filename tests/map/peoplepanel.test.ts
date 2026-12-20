@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { LIST_COLLAPSE_OVER, mergeResults, plotIdOfPerson, staffLabel } from '../../src/map/peoplepanel';
+import { LIST_COLLAPSE_OVER, OCCUPATION_LABELS, mergeResults, occupationLabel, plotIdOfPerson, staffLabel, workplaceLabel } from '../../src/map/peoplepanel';
+import { OCCUPATIONS } from '../../src/people/types';
 import type { SearchResult } from '../../src/map/search';
 
 const r = (label: string, personId?: string): SearchResult => ({ label, at: { x: 0, y: 0 }, personId });
@@ -21,4 +22,18 @@ describe('peoplepanel helpers', () => {
   });
   it('collapses lists over 12, as flats do', () => { expect(LIST_COLLAPSE_OVER).toBe(12); });
   it('labels a staff count', () => { expect(staffLabel(1)).toBe('1 staff'); expect(staffLabel(1234)).toBe('1,234 staff'); });
+  it('labels every occupation in plain words', () => {
+    expect(occupationLabel('worker')).toBe('Working');
+    expect(occupationLabel('pupil')).toBe('Pupil');
+    expect(occupationLabel('student')).toBe('Student');
+    expect(occupationLabel('retired')).toBe('Retired');
+    expect(occupationLabel('not_working')).toBe('Not working');
+    expect(occupationLabel('infant')).toBe('Pre-school');
+    expect(Object.keys(OCCUPATION_LABELS).sort()).toEqual([...OCCUPATIONS].sort());
+  });
+  it('labels a workplace: the university for a campus building, else the trade', () => {
+    const w = { businessId: 'b', name: 'Main Building', trade: 'university', plotId: 'p', jobTitle: 'lecturer' };
+    expect(workplaceLabel({ ...w, university: 'University of Kelvinbrae' })).toBe('University of Kelvinbrae — Main Building');
+    expect(workplaceLabel({ ...w, name: 'Reid & Co', trade: 'solicitors' })).toBe('Reid & Co (solicitors)');
+  });
 });

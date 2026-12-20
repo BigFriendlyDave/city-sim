@@ -14,14 +14,15 @@ import { DISTRIBUTION_TRADES, INDUSTRIAL_TRADES, OFFICE_TRADES, RETAIL_TRADES } 
 export interface PersonCard {
   id: string; name: string; age: number; sex: 'F' | 'M'; role: Role; occupation: Occupation;
   home: { plotId: string; label: string };
-  work?: { businessId: string; name: string; trade: string; plotId: string; jobTitle: string };
+  /** `university` is set for a campus building: the university's name (the building alone, e.g. "Main Building", says little). */
+  work?: { businessId: string; name: string; trade: string; plotId: string; jobTitle: string; university?: string };
   study?: { name: string; plotId?: string };
   household: { id: string; name: string; role: Role; age: number }[];
   relatives: { id: string; name: string; kind: RelKind; plotId: string; label: string }[];
   workmates: number;
 }
 
-// ---- job titles: junior to senior, picked from the person's index and age
+// ---- job titles: junior to senior; the last is the top post, picked by age rank within the business
 const T = (...t: string[]): string[] => t;
 const RETAIL_DEFAULT = T('sales assistant', 'shop assistant', 'supervisor', 'shop manager');
 const OFFICE_DEFAULT = T('administrator', 'clerk', 'officer', 'office manager');
@@ -86,16 +87,38 @@ fill(INDUSTRIAL_TRADES, WORKS_DEFAULT);
 fill(DISTRIBUTION_TRADES, DIST_DEFAULT);
 for (const t of Object.keys(SPECIFIC)) if (!TITLES[t]) TITLES[t] = SPECIFIC[t];
 
-/** A title for the person (index i, age a) at a business of this trade; older staff are more often senior. */
-export function jobTitle(trade: string, i: number, age: number): string {
+/** Top titles that several staff may hold; every other trade's top title is a single post. */
+const SHARED_TOP = new Set(['consultant', 'professor', 'partner']);
+
+/** 32-bit FNV-1a hash of a string, mixed. */
+function hashId(id: string): number {
+  let h = 0x811c9dc5;
+  for (let k = 0; k < id.length; k++) h = Math.imul(h ^ id.charCodeAt(k), 0x01000193);
+  h = Math.imul(h ^ (h >>> 16), 0x85ebca6b);
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+  return (h ^ (h >>> 16)) >>> 0;
+}
+
+/**
+ * The title of a member of staff at a business of this trade. `rank` is their place by age among the business's
+ * `staff` people (0 = the oldest). The single top post goes to the oldest alone; everyone else gets a title from
+ * the rest of the list, more senior the older they are within the business, varied by a hash of their person id.
+ */
+export function jobTitle(trade: string, personId: string, rank: number, staff: number): string {
   const list = TITLES[trade] ?? RETAIL_DEFAULT;
-  let h = Math.imul(i + 0x9e3779b9, 0x85ebca6b) >>> 0;
-  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35) >>> 0;
-  h = (h ^ (h >>> 16)) >>> 0;
-  const u = h / 4294967296;
-  const s = Math.min(1, Math.max(0, (age - 18) / 45));
+  if (rank === 0) return list[list.length - 1];
+  const pool = SHARED_TOP.has(list[list.length - 1]) ? list.length : list.length - 1;
+  const u = hashId(personId) / 4294967296;
+  const s = staff > 1 ? 1 - rank / (staff - 1) : 0;
   const x = 0.55 * s + 0.45 * u;
-  return list[Math.min(list.length - 1, Math.floor(x * list.length))];
+  return list[Math.min(pool - 1, Math.floor(x * pool))];
+}
+
+/** Age rank of person i among the given staff: how many are older, or as old and earlier in the register. */
+function ageRank(pop: Population, staff: ArrayLike<number>, from: number, to: number, i: number): number {
+  let r = 0;
+  for (let k = from; k < to; k++) { const j = staff[k]; if (pop.age[j] > pop.age[i] || (pop.age[j] === pop.age[i] && j < i)) r++; }
+  return r;
 }
 
 // ---- lazy indexes
@@ -195,6 +218,13 @@ export function residentsOfPlot(city: City, pop: Population, plotId: string): { 
   return out;
 }
 
+/** The name of the university whose campus holds this plot, if any. */
+function universityAt(city: City, c: Cache, plotId: string): string | undefined {
+  const pi = c.plotIx.get(plotId);
+  const campus = pi === undefined ? undefined : city.plots[pi].campus;
+  return campus ? city.universities.find((u) => u.id === campus.universityId)?.name : undefined;
+}
+
 export function personCard(city: City, pop: Population, id: string): PersonCard | null {
   const c = cacheOf(city, pop);
   const i = indexOfId(city, pop, c, id);
@@ -215,17 +245,18 @@ export function personCard(city: City, pop: Population, id: string): PersonCard 
   const w = pop.work[i];
   if (w >= 0) {
     const b = city.businesses[w];
-    card.work = { businessId: b.id, name: b.name, trade: b.trade, plotId: b.plotId, jobTitle: jobTitle(b.trade, i, pop.age[i]) };
-    const s = staffIndex(city, pop, c).start;
+    const { start: s, items } = staffIndex(city, pop, c);
+    const title = jobTitle(b.trade, id, ageRank(pop, items, s[w], s[w + 1], i), s[w + 1] - s[w]);
+    card.work = { businessId: b.id, name: b.name, trade: b.trade, plotId: b.plotId, jobTitle: title };
+    const uni = universityAt(city, c, b.plotId);
+    if (uni) card.work.university = uni;
     card.workmates = s[w + 1] - s[w] - 1;
   }
   const st = pop.study[i];
   if (st >= 0) {
     const b = city.businesses[st];
-    const sp = city.plots[c.plotIx.get(b.plotId)!];
     // a campus building's students study at the university, not the "Main Building"
-    const uni = sp?.campus ? city.universities.find((u) => u.id === sp.campus!.universityId) : undefined;
-    card.study = { name: uni ? uni.name : b.name, plotId: b.plotId };
+    card.study = { name: universityAt(city, c, b.plotId) ?? b.name, plotId: b.plotId };
   }
   return card;
 }
@@ -237,10 +268,15 @@ export function staffList(city: City, pop: Population, businessId: string, limit
   if (b === undefined) return { total: 0, people: [] };
   const { start, items } = staffIndex(city, pop, c);
   const trade = city.businesses[b].trade;
+  const n = start[b + 1] - start[b];
+  // age ranks of the whole staff: oldest first, ties in register order
+  const byAge = Array.from(items.subarray(start[b], start[b + 1])).sort((x, y) => pop.age[y] - pop.age[x] || x - y);
+  const rank = new Map<number, number>();
+  byAge.forEach((i, r) => rank.set(i, r));
   const people = [];
   for (let k = start[b]; k < start[b + 1] && people.length < limit; k++) {
-    const i = items[k];
-    people.push({ id: personId(city, pop, i), name: personName(pop, i), jobTitle: jobTitle(trade, i, pop.age[i]) });
+    const i = items[k], pid = personId(city, pop, i);
+    people.push({ id: pid, name: personName(pop, i), jobTitle: jobTitle(trade, pid, rank.get(i)!, n) });
   }
   return { total: start[b + 1] - start[b], people };
 }

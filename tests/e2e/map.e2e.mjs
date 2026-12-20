@@ -336,6 +336,7 @@ try {
   const cardText = await page.textContent('#panel');
   assert(/Age/.test(cardText) && /Home/.test(cardText) && /Works at|Job/.test(cardText) && /Relatives/.test(cardText) && /Household|Lives alone/.test(cardText), 'person card sections: ' + cardText);
   await frames(page);
+  assert(/Occupation(Working|Pupil|Student|Retired|Not working|Pre-school)/.test(cardText) && !/not_working|Occupationworker/.test(cardText), 'friendly occupation label: ' + cardText);
   await page.screenshot({ path: path.join(scratch, 'person-card.png') });
   console.log('person card:', cardText.slice(0, 300));
 
@@ -361,7 +362,7 @@ try {
   await page.waitForFunction(() => document.querySelector('#panel li.biz'), null, { timeout: 10000 });
   await page.waitForFunction(() => /\d+ staff/.test(document.querySelector('#panel li.biz a.staff')?.textContent ?? ''), null, { timeout: 60000 });
   const bizText = await page.textContent('#panel');
-  assert(bizText.includes(workName.replace(/ \(.*$/, '')), 'the workplace panel lists the business: ' + bizText);
+  assert(bizText.includes(workName.replace(/ \(.*$/, '').replace(/^.* — /, '')), 'the workplace panel lists the business: ' + bizText);
   await page.locator('#panel li.biz a.staff').first().click();
   await page.waitForSelector('#panel ul.stafflist a.person', { timeout: 10000 });
   const staff = await page.$$eval('#panel ul.stafflist a.person', (a) => a.map((x) => x.textContent));

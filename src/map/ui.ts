@@ -2,10 +2,11 @@ import { formatAddress } from '../gen/addressing';
 import { subUnits } from '../gen/units';
 import type { City, Plot } from '../model/types';
 import { businessesOf, plotRows } from './plotinfo';
-import { LIST_COLLAPSE_OVER, mergeResults, staffLabel } from './peoplepanel';
+import { LIST_COLLAPSE_OVER, mergeResults, occupationLabel, staffLabel, workplaceLabel } from './peoplepanel';
 import type { SearchResult } from './search';
 import type { PersonCard } from '../people/query';
 import { journeyRows, type StopInfo } from './transit';
+import { makeStatsLine, TRANSIT_FAILED_NOTE } from './stats';
 import type { Journey } from '../transit/planner';
 
 export type PeopleQuery = 'residents' | 'person' | 'staff' | 'neighbours' | 'search';
@@ -132,6 +133,7 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
   const journeyBtn = el('button', 'journeybtn');
   journeyBtn.textContent = 'Journey';
   const stats = el('div', 'stats');
+  const statsLine = makeStatsLine();
   const panel = el('div', 'panel');
   /** Whether a route row in the panel is picked: replacing or hiding the panel drops the pick. */
   let pickedHere = false;
@@ -219,12 +221,12 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
         dl.append(dt, dd);
       };
       row('Age', `${card.age}`);
-      row('Occupation', card.occupation.replace(/_/g, ' '));
+      row('Occupation', occupationLabel(card.occupation));
       row('Home', link(card.home.label, 'home', () => hooks.openPlot(card.home.plotId, true), { plot: card.home.plotId }));
       if (card.work) {
         const w = card.work;
         const dd = el('span');
-        dd.append(link(`${w.name} (${w.trade})`, 'workplace', () => hooks.openPlot(w.plotId, true), { plot: w.plotId }), ` — ${w.jobTitle}`);
+        dd.append(link(workplaceLabel(w), 'workplace', () => hooks.openPlot(w.plotId, true), { plot: w.plotId }), ` — ${w.jobTitle}`);
         row('Works at', dd);
         row('Colleagues', String(card.workmates));
       }
@@ -354,14 +356,14 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
     showPerson,
     setSeed(text) { seed.value = text; },
     setStats(city) {
-      stats.title = '';
       cityName.textContent = city ? city.name : '';
-      if (!city) { stats.textContent = 'Generating…'; return; }
-      const s = city.stats;
-      stats.textContent = `${Math.round(s.residents).toLocaleString('en-GB')} residents · ${s.dwellings.toLocaleString('en-GB')} dwellings · ${s.plots.toLocaleString('en-GB')} plots · generated in ${(s.genMs / 1000).toFixed(1)} s`;
+      if (!city) { statsLine.reset(); stats.title = ''; stats.textContent = 'Generating…'; return; }
+      stats.textContent = statsLine.text(city.stats);
+      stats.title = statsLine.title();
     },
     setTransitFailed(message) {
-      stats.textContent += ' · timetables unavailable';
+      if (!statsLine.failed()) stats.textContent += TRANSIT_FAILED_NOTE;
+      statsLine.fail(message);
       stats.title = message;
     },
     resetJourney() {

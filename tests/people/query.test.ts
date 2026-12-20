@@ -81,6 +81,27 @@ describe('personCard', () => {
   });
 });
 
+describe('campus workplaces', () => {
+  it('a worker at a university main building sees the university name with the building', () => {
+    const pix = new Map(city.plots.map((p, i) => [p.id, i]));
+    let seen = 0;
+    city.businesses.forEach((b, bi) => {
+      const pl = city.plots[pix.get(b.plotId)!];
+      if (b.kind !== 'university' || pl.campus?.use !== 'main' || seen >= 3) return;
+      const u = city.universities.find((x) => x.id === pl.campus!.universityId)!;
+      const i = staffOf(pop, bi)[0];
+      const card = personCard(city, pop, personId(city, pop, i))!;
+      expect(card.work!.university).toBe(u.name);
+      expect(card.work!.name).toBe(b.name);
+      seen++;
+    });
+    expect(seen).toBeGreaterThan(0);
+    // off campus there is no university
+    const shop = city.businesses.findIndex((b) => b.kind === 'shop');
+    expect(personCard(city, pop, personId(city, pop, staffOf(pop, shop)[0]))!.work!.university).toBeUndefined();
+  });
+});
+
 describe('staffList', () => {
   it('total equals staffOf and the list respects the limit', () => {
     let checked = 0;
@@ -104,9 +125,28 @@ describe('job titles', () => {
     for (const b of city.businesses) expect(TITLES[b.trade]?.length, b.trade).toBeGreaterThan(0);
   });
   it('is deterministic and older staff are managers more often', () => {
-    expect(jobTitle('solicitors', 5, 30)).toBe(jobTitle('solicitors', 5, 30));
-    const mgr = (age: number): number => { let n = 0; for (let i = 0; i < 400; i++) if (/manager|partner|head|senior|chief|principal/i.test(jobTitle('solicitors', i, age))) n++; return n; };
-    expect(mgr(58)).toBeGreaterThan(mgr(22));
+    expect(jobTitle('solicitors', 'x.0.1', 5, 30)).toBe(jobTitle('solicitors', 'x.0.1', 5, 30));
+    const mgr = (rank: number): number => { let n = 0; for (let i = 0; i < 400; i++) if (/manager|partner|head|senior|chief|principal/i.test(jobTitle('solicitors', `p${i}.0.0`, rank, 30))) n++; return n; };
+    expect(mgr(2)).toBeGreaterThan(mgr(27));
+    expect(jobTitle('fire station', 'a.0.0', 0, 20)).toBe('station commander');
+    expect(jobTitle('fire station', 'a.0.0', 0, 1)).toBe('station commander');
+  });
+  it('the single top post goes to the oldest only: one head teacher per school, one station commander per fire station', () => {
+    let schools = 0, stations = 0;
+    city.businesses.forEach((b, bi) => {
+      const top = b.trade === 'primary school' || b.trade === 'secondary school' ? 'head teacher' : b.trade === 'fire station' ? 'station commander' : '';
+      if (!top) return;
+      if (top === 'head teacher') schools++; else stations++;
+      const l = staffList(city, pop, b.id, 100_000);
+      expect(l.people.length).toBe(l.total);
+      expect(l.people.filter((q) => q.jobTitle === top).length, `${b.name} (${l.total} staff)`).toBe(1);
+      const oldest = Math.max(...staffOf(pop, bi).map((i) => pop.age[i]));
+      const head = l.people.find((q) => q.jobTitle === top)!;
+      expect(personCard(city, pop, head.id)!.age).toBe(oldest);
+      expect(personCard(city, pop, head.id)!.work!.jobTitle).toBe(top);
+    });
+    expect(schools).toBeGreaterThan(0);
+    expect(stations).toBeGreaterThan(0);
   });
 });
 

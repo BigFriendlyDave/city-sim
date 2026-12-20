@@ -230,10 +230,18 @@ const plotCentre = (p: Plot): { x: number; y: number } => ({
   y: p.footprint.reduce((a, v) => a + v.y, 0) / p.footprint.length,
 });
 
+/** Plots by id, built once per city (a city has ~150k plots: no linear scans per lookup). */
+const plotMaps = new WeakMap<City, Map<string, Plot>>();
+function plotById(c: City, id: string): Plot | undefined {
+  let m = plotMaps.get(c);
+  if (!m) { m = new Map(c.plots.map((p) => [p.id, p])); plotMaps.set(c, m); }
+  return m.get(id);
+}
+
 /** Fly to a plot; `show` opens its panel too, otherwise the plot is only highlighted (a person card stays open). */
 function goToPlot(plotId: string, fly: boolean, show: boolean) {
   if (!city) return;
-  const p = city.plots.find((q) => q.id === plotId);
+  const p = plotById(city, plotId);
   if (!p) return;
   if (fly) cam.flyTo(plotCentre(p), 0.3);
   if (show) select(p);
@@ -261,7 +269,7 @@ function flyToResult(r: SearchResult) {
     return;
   }
   if (r.plotId !== undefined) {
-    const p = city.plots.find((q) => q.id === r.plotId) ?? null;
+    const p = plotById(city, r.plotId) ?? null;
     cam.flyTo(r.at, 0.3);
     select(p);
     return;
@@ -290,7 +298,7 @@ const ui = createUI(document.getElementById('app')!, {
       if (city !== c) return []; // a new city came while the worker was looking
       const out: SearchResult[] = [];
       for (const f of found.slice(0, 8)) {
-        const p = c.plots.find((x) => x.id === f.plotId);
+        const p = plotById(c, f.plotId);
         if (p) out.push({ label: f.label, at: plotCentre(p), plotId: f.plotId, personId: f.id });
       }
       return out;
