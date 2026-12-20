@@ -1,5 +1,5 @@
 import { GENERATOR_VERSION } from '../model/types';
-import type { City, District, University, OpenSpace, Plot, ShoppingArea, Street, Terrain, Transfer, TransitNetwork } from '../model/types';
+import type { Business, City, District, University, OpenSpace, Plot, ShoppingArea, Street, Terrain, Transfer, TransitNetwork } from '../model/types';
 import { pointAtChainage, polylineLength } from '../core/geom';
 import type { Vec2 } from '../core/geom';
 import { generateTerrain } from './terrain';
@@ -19,6 +19,7 @@ import { chooseCampusSites } from './campus';
 import { buildPlots } from './plots';
 import { assignAddresses } from './addressing';
 import { assignUnits, residentsOf, subUnits, TARGET_RESIDENTS } from './units';
+import { buildBusinesses } from './business';
 import { buildTransfers } from './transfers';
 import { buildTransit } from './transit';
 
@@ -28,7 +29,7 @@ export const DEFAULT_SIZE = 15000;
 
 /** Pipeline stages in execution order (the one source of truth for the ordering). */
 export const STAGES = [
-  'terrain', 'water', 'centre', 'roads', 'rail', 'districts', 'local', 'streets', 'names', 'plots', 'addressing', 'transfers', 'units', 'transit',
+  'terrain', 'water', 'centre', 'roads', 'rail', 'districts', 'local', 'streets', 'names', 'plots', 'addressing', 'transfers', 'units', 'businesses', 'transit',
 ] as const;
 export type StageName = (typeof STAGES)[number];
 
@@ -65,6 +66,8 @@ export interface Pipeline {
   openSpaces: OpenSpace[];
   shopping: ShoppingArea[];
   transfers: Transfer[];
+  /** Named workplaces (businesses stage). */
+  businesses: Business[];
   /** Plots turned into gap sites to make room for footpaths. */
   converted: number;
   transit: TransitNetwork;
@@ -142,7 +145,7 @@ export function runPipeline(seed: number, opts: RunOptions = {}): Partial<Pipeli
       const res = buildPlots(seed, {
         size, terrain: p.t!, roads: p.g!, streets: p.streets!, districts: p.districts!, districtAt: p.districtAt!,
         isWater: p.w!.isWater, corridor: p.rail!.corridor, rail: p.rail!, centre: p.centre!, gridAngle: p.gridAngle!,
-        water: p.w!.bodies, universities: p.universities!,
+        water: p.w!.bodies, universities: p.universities!, cityName: p.cityName,
       });
       p.plots = res.plots; p.openSpaces = res.openSpaces; p.shopping = res.shopping;
     },
@@ -151,6 +154,7 @@ export function runPipeline(seed: number, opts: RunOptions = {}): Partial<Pipeli
       assignUnits(seed, p.plots!, TARGET_RESIDENTS, k * k);
       for (const pl of p.plots!) { const u = subUnits(pl); if (u.length) pl.address.subUnits = u; }
     },
+    businesses: () => { p.businesses = buildBusinesses(seed, p.plots!, p.streets!, p.shopping!, p.cityName!); },
     // Before units: footpaths that must cross plots turn them into gap sites, so totals see that.
     transfers: () => {
       const stats = { converted: 0 };
@@ -179,7 +183,7 @@ function assembleCity(p: Pipeline, t0: number): City {
   return {
     version: GENERATOR_VERSION, seed: p.seed, name: p.cityName, size: p.size, centre: p.centre, terrain: p.t, water: p.w.bodies, waterGraph: p.w.graph,
     roads: { nodes: p.g.nodes, edges: p.g.edges }, rail: { nodes: p.rail.nodes, edges: p.rail.edges, lines: p.rail.lines },
-    districts: p.districts, streets: p.streets, plots: p.plots, openSpaces: p.openSpaces, shopping: p.shopping, transfers: p.transfers, universities: p.universities,
+    districts: p.districts, streets: p.streets, plots: p.plots, openSpaces: p.openSpaces, shopping: p.shopping, transfers: p.transfers, universities: p.universities, businesses: p.businesses,
     transit: null,
     stats: { dwellings, residents: residentsOf(p.plots), businessUnits, plots: p.plots.length, genMs: now() - t0 },
   };

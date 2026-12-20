@@ -3,17 +3,25 @@ import type { Vec2 } from '../core/geom';
 import type { City, TransitNetwork } from '../model/types';
 import { buildJourneyGraph, planJourney } from '../transit/planner';
 import type { Journey, JourneyGraph } from '../transit/planner';
+import { buildPopulation } from '../people/population';
+import { neighbours, personCard, residentsOfPlot, searchPeople, staffList } from '../people/query';
+import type { Population } from '../people/types';
 
 export type GenRequest =
   | { type: 'generate'; seed: number; size: number; jobId: number }
-  | { type: 'plan'; jobId: number; reqId: number; from: Vec2; to: Vec2 };
+  | { type: 'plan'; jobId: number; reqId: number; from: Vec2; to: Vec2 }
+  | { type: 'people'; jobId: number; reqId: number; query: PeopleQuery; arg: string };
+export type PeopleQuery = 'residents' | 'person' | 'staff' | 'neighbours' | 'search';
 export type GenResponse =
   | { type: 'progress'; jobId: number; stage: string; frac: number }
   | { type: 'city'; jobId: number; city: City }
   | { type: 'transit'; jobId: number; transit: TransitNetwork }
   | { type: 'journey'; jobId: number; reqId: number; journey: Journey | null }
-  /** Something threw: a plan (reqId), else generation, the network or the planner's graph. */
-  | { type: 'error'; jobId: number; reqId?: number; message: string };
+  /** The people register is built: the real head count. Queries are answered from now on. */
+  | { type: 'population'; jobId: number; residents: number }
+  | { type: 'peopleAnswer'; jobId: number; reqId: number; answer: unknown }
+  /** Something threw: a plan or people query (reqId), else generation, the network or the planner's graph; `scope: 'people'` is the register. */
+  | { type: 'error'; jobId: number; reqId?: number; scope?: 'people'; message: string };
 
 const scope = self as unknown as {
   postMessage(m: GenResponse): void;
@@ -21,6 +29,11 @@ const scope = self as unknown as {
 };
 
 let graph: JourneyGraph | null = null;
+let theCity: City | null = null;
+let pop: Population | null = null;
+let popBroken = false;
+/** People queries that arrive before the register is built. */
+const queuedPeople: Extract<GenRequest, { type: 'people' }>[] = [];
 /** Plans that arrive before the journey graph is built. */
 const queued: Extract<GenRequest, { type: 'plan' }>[] = [];
 
@@ -35,27 +48,76 @@ const answer = (m: Extract<GenRequest, { type: 'plan' }>): void => {
   }
 };
 
+const answerPeople = (m: Extract<GenRequest, { type: 'people' }>): void => {
+  try {
+    const city = theCity!, p = pop!;
+    let a: unknown;
+    switch (m.query) {
+      case 'residents': a = residentsOfPlot(city, p, m.arg); break;
+      case 'person': a = personCard(city, p, m.arg); break;
+      case 'staff': a = staffList(city, p, m.arg, 200); break;
+      case 'neighbours': a = neighbours(city, p, m.arg); break;
+      case 'search': a = searchPeople(city, p, m.arg, 30); break;
+      default: throw new Error(`unknown people query ${String((m as { query: unknown }).query)}`);
+    }
+    scope.postMessage({ type: 'peopleAnswer', jobId: m.jobId, reqId: m.reqId, answer: a });
+  } catch (e) {
+    scope.postMessage({ type: 'error', jobId: m.jobId, reqId: m.reqId, message: messageOf(e) });
+  }
+};
+
 scope.onmessage = (e) => {
   const m = e.data;
+  if (m.type === 'people') {
+    if (pop) answerPeople(m); else if (!popBroken) queuedPeople.push(m);
+    return;
+  }
   if (m.type === 'plan') {
     if (graph) answer(m); else if (!broken) queued.push(m);
     return;
   }
   if (m.type !== 'generate') return;
-  // the city goes to the map first; its transit network follows, then the planner is ready
+  theCity = null; pop = null; popBroken = false; queuedPeople.length = 0;
+  // the city goes to the map first; its transit network follows, then the planner is ready. The people register
+  // needs only the city, so it is built whether or not the network or the planner's graph fail.
+  let city: City;
   try {
-    const city = generateCity(m.seed, {
+    city = generateCity(m.seed, {
       size: m.size,
       onProgress: (stage, frac) => scope.postMessage({ type: 'progress', jobId: m.jobId, stage, frac }),
       onCity: (c) => scope.postMessage({ type: 'city', jobId: m.jobId, city: c }),
     });
+  } catch (e) {
+    broken = true; popBroken = true;
+    queued.length = 0; queuedPeople.length = 0;
+    scope.postMessage({ type: 'error', jobId: m.jobId, message: messageOf(e) });
+    return;
+  }
+  theCity = city;
+  try {
     scope.postMessage({ type: 'transit', jobId: m.jobId, transit: city.transit! });
     graph = buildJourneyGraph(city);
   } catch (e) {
     broken = true;
     queued.length = 0;
     scope.postMessage({ type: 'error', jobId: m.jobId, message: messageOf(e) });
-    return;
   }
   for (const q of queued.splice(0)) answer(q);
+  // the people register comes last (after a turn, so plans already waiting are answered first)
+  const jobId = m.jobId;
+  setTimeout(() => {
+    if (theCity !== city) return; // a newer city replaced this one
+    let built: Population;
+    try {
+      built = buildPopulation(city);
+    } catch (err) {
+      popBroken = true;
+      queuedPeople.length = 0;
+      scope.postMessage({ type: 'error', jobId, scope: 'people', message: messageOf(err) });
+      return;
+    }
+    pop = built;
+    scope.postMessage({ type: 'population', jobId, residents: built.count });
+    for (const q of queuedPeople.splice(0)) answerPeople(q);
+  }, 0);
 };

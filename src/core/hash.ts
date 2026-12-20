@@ -37,7 +37,7 @@ export function hashNumbers(a: ArrayLike<number>, h: number = FNV_OFFSET): numbe
 
 /**
  * Canonical digest of a city: its name and universities, roads, rail, water bodies (id, kind, name, centreline, width),
- * water graph, districts, streets, plots (id, footprint, type, address, units, campus), open spaces, shopping, transfers, transit (when built), in id
+ * water graph, districts, streets, plots (id, footprint, type, address, units, campus), open spaces, shopping, transfers, businesses, transit (when built), in id
  * order. stats.genMs is excluded. Coordinates are quantised to 1e-3 by hashNumbers.
  */
 export function hashCity(c: City): number {
@@ -106,6 +106,8 @@ export function hashCity(c: City): number {
   for (const o of c.openSpaces) { str(o.id); str(o.kind); str(o.name); for (const p of o.polygon) nums([p.x, p.y]); }
   for (const s of c.shopping) { str(s.id); str(s.kind); str(s.name); nums([s.districtId]); for (const id of s.streetIds) str(id); }
   for (const t of c.transfers) { str(t.id); str(t.kind); nums([t.roadNode, t.railNode ?? -1, t.waterNode ?? -1]); }
+  nums([c.businesses.length]);
+  for (const b of c.businesses) { str(b.id); str(b.name); str(b.trade); str(b.kind); nums([b.unit, b.size]); }
   if (c.transit) {
     const t = c.transit;
     nums([t.routes.length]);

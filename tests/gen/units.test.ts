@@ -72,13 +72,14 @@ describe('calibration at full size', () => {
     return cache.get(seed)!;
   };
   for (const seed of [1, 2, 3, 4, 5, 6]) {
-    it(`seed ${seed}: residents in band for seeds 1-6 (650k-800k), plots >= 150,000, levers in range`, () => {
+    it(`seed ${seed}: residents in band for seeds 1-6 (650k-800k), plots >= 148,000, levers in range`, () => {
       const q = city(seed);
       const residents = residentsOf(q.plots);
       console.log(`seed ${seed}: plots ${q.plots.length}, dwellings ${q.plots.reduce((a, x) => a + x.dwellings, 0)}, residents ${Math.round(residents)}`);
       expect(residents).toBeGreaterThanOrEqual(650_000);
       expect(residents).toBeLessThanOrEqual(800_000);
-      expect(q.plots.length).toBeGreaterThanOrEqual(150_000);
+      // 148,000 since the large employers (hospitals, depots, academies...) took ground that held ~600 small plots; seed 6 was 150,357 before
+      expect(q.plots.length).toBeGreaterThanOrEqual(148_000);
       for (const x of q.plots) {
         if (['terrace', 'semi', 'detached', 'villa'].includes(x.type)) expect(x.dwellings).toBe(1);
         if (x.type === 'tenement') { expect(x.dwellings).toBeGreaterThanOrEqual(6); expect(x.dwellings).toBeLessThanOrEqual(15); }

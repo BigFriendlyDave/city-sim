@@ -109,3 +109,102 @@ describe('CityClient', () => {
     expect(await client.plan({ x: 0, y: 0 }, { x: 1, y: 1 }).then(() => 'ok', (e) => (e as Error).message)).toBe('timetables unavailable: transit stage threw');
   });
 });
+
+describe('CityClient people queries', () => {
+  const setup = async () => {
+    const w = new FakeWorker();
+    const client = new CityClient(() => w);
+    const pops: number[] = [];
+    const city: any = { seed: 1, stats: { residents: 700000 } };
+    const p = client.generate(1, 3000, () => {}, () => {}, () => {}, (n) => pops.push(n));
+    const id = w.posted[0].jobId;
+    w.emit({ type: 'city', jobId: id, city });
+    await p;
+    return { w, client, id, pops, city };
+  };
+
+  it('waits for the population, then resolves with the answer', async () => {
+    const { w, client, id, pops, city } = await setup();
+    const q = client.people<string[]>('search', 'mac');
+    expect(w.posted.length).toBe(1); // nothing sent before the register exists
+    w.emit({ type: 'population', jobId: id, residents: 123456 });
+    expect(pops).toEqual([123456]);
+    expect(city.stats.residents).toBe(123456);
+    const req = w.posted[1];
+    expect(req).toMatchObject({ type: 'people', jobId: id, query: 'search', arg: 'mac' });
+    w.emit({ type: 'peopleAnswer', jobId: id, reqId: req.reqId + 1, answer: ['other'] });
+    w.emit({ type: 'peopleAnswer', jobId: id, reqId: req.reqId, answer: ['x'] });
+    expect(await q).toEqual(['x']);
+    // once built, calls go straight out
+    const q2 = client.people<number>('person', 'a.0.0');
+    const req2 = w.posted[2];
+    expect(req2).toMatchObject({ type: 'people', query: 'person', arg: 'a.0.0' });
+    w.emit({ type: 'peopleAnswer', jobId: id, reqId: req2.reqId, answer: 5 });
+    expect(await q2).toBe(5);
+  });
+
+  it('a new generate rejects pending people calls with "superseded"', async () => {
+    const workers: FakeWorker[] = [];
+    const client = new CityClient(() => { const w = new FakeWorker(); workers.push(w); return w; });
+    const pops: number[] = [];
+    const city1: any = { seed: 1, stats: { residents: 700000 } };
+    const p = client.generate(1, 3000, () => {}, () => {}, () => {}, (n) => pops.push(n));
+    workers[0].emit({ type: 'city', jobId: workers[0].posted[0].jobId, city: city1 });
+    await p;
+    const waiting = client.people('residents', 'x').then(() => 'resolved', (e) => (e as Error).message);
+    client.generate(2, 3000);
+    expect(await waiting).toBe('superseded');
+    // and a late population from the dead worker changes nothing
+    workers[0].emit({ type: 'population', jobId: workers[0].posted[0].jobId, residents: 1 });
+    expect(pops).toEqual([]);
+    expect(city1.stats.residents).toBe(700000);
+  });
+
+  it('a transit or planner failure after the city does not stop people queries', async () => {
+    const { w, client, id } = await setup();
+    const q = client.people<string>('person', 'a').then((x) => x, (e) => (e as Error).message);
+    w.emit({ type: 'error', jobId: id, message: 'transit stage threw' });
+    w.emit({ type: 'population', jobId: id, residents: 5 });
+    const req = w.posted[1];
+    expect(req).toMatchObject({ type: 'people', query: 'person' });
+    w.emit({ type: 'peopleAnswer', jobId: id, reqId: req.reqId, answer: 'card' });
+    expect(await q).toBe('card');
+    expect(await client.plan({ x: 0, y: 0 }, { x: 1, y: 1 }).then(() => 'ok', (e) => (e as Error).message)).toBe('timetables unavailable: transit stage threw');
+  });
+
+  it('a failure of the city itself rejects people calls', async () => {
+    const w = new FakeWorker();
+    const client = new CityClient(() => w);
+    const p = client.generate(1, 3000).then(() => 'ok', (e) => (e as Error).message);
+    const q = client.people('person', 'a').then(() => 'ok', (e) => (e as Error).message);
+    w.emit({ type: 'error', jobId: w.posted[0].jobId, message: 'city threw' });
+    expect(await p).toBe('city threw');
+    expect(await q).toBe('city threw');
+    expect(await client.people('person', 'b').then(() => 'ok', (e) => (e as Error).message)).toBe('no city');
+  });
+
+  it('a population failure rejects queued and later people calls', async () => {
+    const { w, client, id } = await setup();
+    const q = client.people('person', 'a').then(() => 'ok', (e) => (e as Error).message);
+    w.emit({ type: 'error', jobId: id, scope: 'people', message: 'register threw' });
+    expect(await q).toBe('population unavailable: register threw');
+    expect(await client.people('person', 'b').then(() => 'ok', (e) => (e as Error).message)).toBe('population unavailable: register threw');
+    // the plan path is not affected
+    const j = client.plan({ x: 0, y: 0 }, { x: 1, y: 1 });
+    w.emit({ type: 'journey', jobId: id, reqId: w.posted[w.posted.length - 1].reqId, journey: null });
+    expect(await j).toBeNull();
+  });
+
+  it('one failed query rejects only that query', async () => {
+    const { w, client, id } = await setup();
+    w.emit({ type: 'population', jobId: id, residents: 1 });
+    const q = client.people('person', 'a').then(() => 'ok', (e) => (e as Error).message);
+    w.emit({ type: 'error', jobId: id, reqId: w.posted[1].reqId, message: 'bad query' });
+    expect(await q).toBe('bad query');
+  });
+
+  it('without a city, people rejects', async () => {
+    const client = new CityClient(() => new FakeWorker());
+    await expect(client.people('person', 'a')).rejects.toThrow('no city');
+  });
+});

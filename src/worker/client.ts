@@ -1,6 +1,7 @@
 import type { Vec2 } from '../core/geom';
 import type { City, TransitNetwork } from '../model/types';
 import type { Journey } from '../transit/planner';
+import type { PeopleQuery } from './genWorker';
 
 export interface WorkerLike {
   postMessage(msg: unknown): void;
@@ -10,6 +11,7 @@ export interface WorkerLike {
 }
 
 interface Pending { resolve: (j: Journey | null) => void; reject: (e: unknown) => void }
+interface PendingPeople { resolve: (a: any) => void; reject: (e: unknown) => void; query: PeopleQuery; arg: string }
 
 interface Job {
   worker: WorkerLike;
@@ -19,6 +21,14 @@ interface Job {
   resolve: (c: City) => void;
   reject: (e: unknown) => void;
   plans: Map<number, Pending>;
+  /** The city itself, once it has arrived (its head count is updated when the register is built). */
+  city?: City;
+  /** People queries by request id; those in `waiting` have not been sent yet (the register is not built). */
+  people: Map<number, PendingPeople>;
+  waiting: number[];
+  populated?: boolean;
+  /** Set once the register failed: every people query is rejected with it. */
+  peopleFailed?: Error;
   /** Set once the worker reports that the network or the planner failed: every plan is then rejected with it. */
   failed?: Error;
 }
@@ -42,6 +52,9 @@ export class CityClient {
     if (!job.cityDone) job.reject(err);
     for (const p of job.plans.values()) p.reject(err);
     job.plans.clear();
+    for (const p of job.people.values()) p.reject(err);
+    job.people.clear();
+    job.waiting.length = 0;
   }
 
   generate(
@@ -50,28 +63,50 @@ export class CityClient {
     onProgress: (stage: string, frac: number) => void = () => {},
     onTransit: (t: TransitNetwork) => void = () => {},
     onTransitError: (message: string) => void = () => {},
+    onPopulation: (residents: number) => void = () => {},
   ): Promise<City> {
     if (this.job) this.end(this.job, new Error('superseded'));
     const jobId = this.nextId++;
     const worker = this.makeWorker();
     return new Promise<City>((resolve, reject) => {
-      const job: Job = { worker, jobId, cityDone: false, resolve, reject, plans: new Map() };
+      const job: Job = { worker, jobId, cityDone: false, resolve, reject, plans: new Map(), people: new Map(), waiting: [] };
       this.job = job;
       worker.onmessage = (e) => {
         const m = e.data;
         if (!m || m.jobId !== jobId) return;
         if (m.type === 'progress') onProgress(m.stage, m.frac);
-        else if (m.type === 'city') { job.cityDone = true; resolve(m.city as City); }
+        else if (m.type === 'city') { job.cityDone = true; job.city = m.city as City; resolve(m.city as City); }
         else if (m.type === 'transit') onTransit(m.transit as TransitNetwork);
-        else if (m.type === 'journey') {
+        else if (m.type === 'population') {
+          job.populated = true;
+          if (job.city?.stats) job.city.stats.residents = m.residents as number;
+          onPopulation(m.residents as number);
+          for (const reqId of job.waiting.splice(0)) {
+            const p = job.people.get(reqId);
+            if (p) worker.postMessage({ type: 'people', jobId, reqId, query: p.query, arg: p.arg });
+          }
+        } else if (m.type === 'peopleAnswer') {
+          const p = job.people.get(m.reqId);
+          if (p) { job.people.delete(m.reqId); p.resolve(m.answer); }
+        } else if (m.type === 'journey') {
           const p = job.plans.get(m.reqId);
           if (p) { job.plans.delete(m.reqId); p.resolve(m.journey as Journey | null); }
         } else if (m.type === 'error') {
           const msg = String(m.message);
           if (m.reqId !== undefined) {
-            // one plan failed; the worker carries on
+            // one plan or people query failed; the worker carries on
             const p = job.plans.get(m.reqId);
             if (p) { job.plans.delete(m.reqId); p.reject(new Error(msg)); }
+            const q = job.people.get(m.reqId);
+            if (q) { job.people.delete(m.reqId); q.reject(new Error(msg)); }
+          } else if (m.scope === 'people') {
+            // the register failed: the map and the planner are unaffected, only people queries are rejected
+            if (!job.peopleFailed) {
+              job.peopleFailed = new Error(`population unavailable: ${msg}`);
+              for (const q of job.people.values()) q.reject(job.peopleFailed);
+              job.people.clear();
+              job.waiting.length = 0;
+            }
           } else if (!job.cityDone) this.end(job, new Error(msg));
           else if (!job.failed) {
             // the network or the planner's graph failed after the map: no plan can be answered
@@ -96,6 +131,22 @@ export class CityClient {
     return new Promise<Journey | null>((resolve, reject) => {
       job.plans.set(reqId, { resolve, reject });
       job.worker.postMessage({ type: 'plan', jobId: job.jobId, reqId, from, to });
+    });
+  }
+
+  /**
+   * Ask the people register (`residents` of a plot id, `person` card, `staff` of a business id, `neighbours`, `search`).
+   * Held back until the register is built; rejected when the city is replaced or the register failed.
+   */
+  people<T>(query: PeopleQuery, arg: string): Promise<T> {
+    const job = this.job;
+    if (!job) return Promise.reject(new Error('no city'));
+    if (job.peopleFailed) return Promise.reject(job.peopleFailed);
+    const reqId = this.nextReq++;
+    return new Promise<T>((resolve, reject) => {
+      job.people.set(reqId, { resolve, reject, query, arg });
+      if (job.populated) job.worker.postMessage({ type: 'people', jobId: job.jobId, reqId, query, arg });
+      else job.waiting.push(reqId);
     });
   }
 }

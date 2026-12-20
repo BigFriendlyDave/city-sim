@@ -10,6 +10,7 @@ export const COLORS = {
   neutral: '#d9d6cc',
   campus: '#cdbfe0',
   campusText: '#5a4880',
+  civic: '#e3b5b0',
   tintHousing: [232, 196, 140],
   tintBusiness: [140, 165, 210],
   rail: '#555',
@@ -83,4 +84,6 @@ export const TINT_FADE_Z = 5;
 export const NEUTRAL_TYPES = new Set(['gap_site', 'car_park']);
 /** University buildings and halls: drawn in COLORS.campus. */
 export const CAMPUS_TYPES = new Set(['university', 'halls']);
+/** Large employers (hospital, council, police, fire, depots): drawn in COLORS.civic. */
+export const CIVIC_TYPES = new Set(['hospital', 'council', 'police', 'fire_station', 'bus_depot', 'rail_depot']);
 export const SHOP_TYPES = new Set(['shop', 'shop_with_flats', 'shopping_centre']);

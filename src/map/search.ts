@@ -6,7 +6,7 @@ import { subUnits } from '../gen/units';
 import type { City, Plot, TransitMode, TransitNetwork, TransitStop } from '../model/types';
 import { districtCentroid } from './labels';
 
-export interface SearchResult { label: string; at: Vec2; plotId?: string; streetId?: string; districtId?: number; stationId?: number; stopId?: string }
+export interface SearchResult { label: string; at: Vec2; personId?: string; plotId?: string; streetId?: string; districtId?: number; stationId?: number; stopId?: string }
 
 interface Entry { key: string; label: string; at: Vec2; plot?: Plot; streetId?: string; districtId?: number; stationId?: number; stopId?: string; universityId?: string }
 
@@ -146,6 +146,15 @@ export class SearchIndex {
       out.push({ key: `${a.number} ${street}`, label, at, plot: p });
       if (a.name) out.push({ key: norm(`${a.name} ${a.number} ${a.street}`), label, at, plot: p });
       if (a.numberTo !== undefined) out.push({ key: `${a.numberTo} ${street}`, label, at, plot: p });
+    }
+    // each business by its name, at its building (a building's own name is already indexed above)
+    const plotById = new Map<string, Plot>();
+    for (const p of city.plots) plotById.set(p.id, p);
+    for (const b of city.businesses) {
+      const p = plotById.get(b.plotId);
+      const k = norm(b.name);
+      if (!p || !k || b.name === p.address.name || p.type === 'station') continue;
+      out.push({ key: k, label: `${b.name} (${b.trade}), ${formatAddress(p)}`, at: plotCentre(p), plot: p });
     }
     out.push(...this.extra);
     out.sort(cmpEntry);

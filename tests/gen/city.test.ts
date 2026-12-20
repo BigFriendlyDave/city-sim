@@ -52,6 +52,9 @@ describe('generateCity', () => {
     mutate('campus departments', () => { cp.campus!.departments.push('x'); }, () => { cp.campus!.departments.pop(); });
     const hp = c.plots.find((q) => q.campus?.use === 'halls')!;
     mutate('campus beds', () => { hp.campus!.beds += 1; }, () => { hp.campus!.beds -= 1; });
+    const bz = c.businesses[0];
+    mutate('business name', () => { bz.name += 'x'; }, () => { bz.name = bz.name.slice(0, -1); });
+    mutate('business size', () => { bz.size += 1; }, () => { bz.size -= 1; });
   }, 60_000); // builds a city: slow under a full parallel run
 
   it('reports stages in order and ends with done, 1', () => {
@@ -71,8 +74,8 @@ describe('generateCity', () => {
     // re-recorded when universities became street-naming landmarks (street names and ids change, so plots follow), and
     // again when universities joined the plots (campus buildings and halls; the digest now covers the city name,
     // universities and each plot's campus record), and again when Anderson and Boyd left the building surnames and
-    // edge halls kept to housing and centre districts (campus names and hall positions)
-    for (const [seed, size, h] of [[1, 4000, 631932974], [1, 6000, 190339021], [4, 6000, 1859165742]]) {
+    // edge halls kept to housing and centre districts (campus names and hall positions), and again when the large employers and academies joined the plots (generator version 11), and again when named businesses joined the city (the digest now covers them)
+    for (const [seed, size, h] of [[1, 4000, 872176889], [1, 6000, 2533751257], [4, 6000, 929750487]]) {
       expect(hashCity({ ...generateCity(seed, { size }), version: 3, transit: null }), `${seed}@${size}`).toBe(h);
     }
   }, 600_000);
@@ -91,8 +94,8 @@ describe('generateCity', () => {
     expect(c.transit).not.toBeNull();
   }, 120_000);
 
-  it('generator version is 10', () => {
-    expect(GENERATOR_VERSION).toBe(10);
+  it('generator version is 11', () => {
+    expect(GENERATOR_VERSION).toBe(11);
   });
 
   it('full size seed 1 finishes within 12 s (logs stage timings) with at least 150,000 plots', () => {
