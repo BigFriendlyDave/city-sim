@@ -1,7 +1,8 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { generateCity } from '../../src/gen/city';
 import { buildPopulation, relativesOf } from '../../src/people/population';
-import { staffOf } from '../../src/people/work';
+import { ACADEMY_PLACES, PRIMARY_PLACES, staffOf } from '../../src/people/work';
+import { sizeRange } from '../../src/gen/business';
 import { OCCUPATIONS, ROLES } from '../../src/people/types';
 import type { Population } from '../../src/people/types';
 import type { Business, City, Plot } from '../../src/model/types';
@@ -9,18 +10,7 @@ import type { Business, City, Plot } from '../../src/model/types';
 const OCC = (o: string): number => OCCUPATIONS.indexOf(o as never);
 const ROLE_STUDENT = ROLES.indexOf('student');
 
-// Task 2's size ranges (tests/gen/business.test.ts).
-const RANGE: Record<string, [number, number]> = {
-  shop: [2, 10], office: [8, 80], industrial: [15, 120], warehouse: [10, 80], shopping: [4, 30], station: [3, 40],
-  church: [1, 4], hospital: [1500, 3500], police: [50, 150], fire: [25, 60], depot: [150, 400],
-};
-const CAMPUS_RANGE: Record<string, [number, number]> = { main: [200, 400], department: [60, 200], library: [25, 60], union: [15, 40], sports: [10, 30], halls: [5, 15] };
-function rangeOf(b: Business, p: Plot): [number, number] {
-  if (b.kind === 'school') return /Academy$/.test(b.name) ? [70, 120] : [20, 40];
-  if (b.kind === 'council') return b.name === 'City Chambers' ? [600, 1000] : [40, 150];
-  if (b.kind === 'university') return CAMPUS_RANGE[p.campus!.use];
-  return RANGE[b.kind];
-}
+const rangeOf = (b: Business, p: Plot): readonly [number, number] => sizeRange(b, p);
 
 interface Built { city: City; pop: Population; ms: number }
 const built = new Map<string, Built>();
@@ -180,6 +170,15 @@ function checkStudy(c: City, p: Population): void {
   expect(homeStudents).toBeGreaterThan(0);
 }
 
+/** Pupils per school business: [primary rolls, academy rolls]. */
+function rolls(c: City, p: Population): [number[], number[]] {
+  const roll = new Int32Array(c.businesses.length);
+  for (let i = 0; i < p.count; i++) if (p.occupation[i] === OCC('pupil') && p.study[i] >= 0) roll[p.study[i]]++;
+  const prim: number[] = [], acad: number[] = [];
+  c.businesses.forEach((b, bi) => { if (b.kind === 'school') (/Academy$/.test(b.name) ? acad : prim).push(roll[bi]); });
+  return [prim, acad];
+}
+
 function commutes(c: City, p: Population): Float64Array {
   const pix = plotIndex(c);
   const at = c.businesses.map((b) => centre(c.plots[pix.get(b.plotId)!]));
@@ -214,6 +213,11 @@ for (const key of ['1@15000', '2@3000']) {
       checkStudy(city, pop);
     }, 60_000);
 
+    it('every pupil aged 5+ has a school', () => {
+      const { pop } = built.get(key)!;
+      for (let i = 0; i < pop.count; i++) if (pop.occupation[i] === OCC('pupil') && pop.age[i] >= 5) expect(pop.study[i], `pupil ${i}`).toBeGreaterThanOrEqual(0);
+    });
+
     it('Review Focus 3: workplaces in docks and business parks are staffed', () => {
       const { city, pop } = built.get(key)!;
       const far = new Set(city.districts.filter((d) => d.type === 'docks' || d.type === 'business_park').map((d) => d.id));
@@ -240,6 +244,14 @@ describe('full size only', () => {
     let over = 0;
     for (const v of d) if (v > 5000) over++;
     expect(over / d.length).toBeGreaterThanOrEqual(0.15);
+  });
+
+  it('school rolls stay within places: primaries <= 600, academies <= 1500', () => {
+    const { city, pop } = built.get('1@15000')!;
+    expect(PRIMARY_PLACES).toBe(600); expect(ACADEMY_PLACES).toBe(1500);
+    const [prim, acad] = rolls(city, pop);
+    expect(Math.max(...prim)).toBeLessThanOrEqual(600);
+    expect(Math.max(...acad)).toBeLessThanOrEqual(1500);
   });
 
   it('hall residents are the only students in halls; no hall resident is anything but a student', () => {

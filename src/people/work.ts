@@ -44,6 +44,56 @@ function nearestOf(xs: Float64Array, ys: Float64Array, ids: Int32Array, x: numbe
   return best;
 }
 
+/** Places at every primary and every academy (a school is raised to fit only when the city has no room left). */
+export const PRIMARY_PLACES = 600, ACADEMY_PLACES = 1500;
+
+/**
+ * Pupils aged lo..hi to the nearest school with room, falling through to the next nearest. Homes are taken
+ * farthest-from-a-school first (they have the fewest choices), ties by plot index; a home's pupils in member order.
+ */
+function pupilsToSchools(pop: Population, pc: { x: Float64Array; y: Float64Array }, S: { xs: Float64Array; ys: Float64Array; ids: Int32Array }, lo: number, hi: number, places: number): void {
+  const ns = S.ids.length;
+  if (ns === 0) return;
+  // pupils grouped by plot (people are stored in plot order)
+  const plots: number[] = [], start: number[] = [], who: number[] = [];
+  for (let i = 0; i < pop.count; i++) {
+    if (pop.occupation[i] !== OCC_PUPIL || pop.age[i] < lo || pop.age[i] > hi) continue;
+    if (plots.length === 0 || plots[plots.length - 1] !== pop.plot[i]) { plots.push(pop.plot[i]); start.push(who.length); }
+    who.push(i);
+  }
+  start.push(who.length);
+  const np = plots.length;
+  const near = new Float64Array(np);
+  for (let k = 0; k < np; k++) {
+    const x = pc.x[plots[k]], y = pc.y[plots[k]];
+    let bd = Infinity;
+    for (let s = 0; s < ns; s++) { const dx = S.xs[s] - x, dy = S.ys[s] - y, d = dx * dx + dy * dy; if (d < bd) bd = d; }
+    near[k] = bd;
+  }
+  const order = Array.from({ length: np }, (_, k) => k).sort((a, b) => near[b] - near[a] || plots[a] - plots[b]);
+  const cap = new Int32Array(ns).fill(places);
+  const dist = new Float64Array(ns);
+  for (const k of order) {
+    const x = pc.x[plots[k]], y = pc.y[plots[k]];
+    for (let s = 0; s < ns; s++) { const dx = S.xs[s] - x, dy = S.ys[s] - y; dist[s] = dx * dx + dy * dy; }
+    let s = -1;
+    for (let j = start[k]; j < start[k + 1]; j++) {
+      // the nearest school with room (first index on ties); with no room anywhere, the nearest school takes one more
+      if (s < 0 || cap[s] === 0) {
+        let any = -1, ad = Infinity, bd = Infinity;
+        s = -1;
+        for (let t = 0; t < ns; t++) {
+          if (dist[t] < ad) { ad = dist[t]; any = t; }
+          if (cap[t] > 0 && dist[t] < bd) { bd = dist[t]; s = t; }
+        }
+        if (s < 0) { s = any; cap[s]++; }
+      }
+      pop.study[who[j]] = S.ids[s];
+      cap[s]--;
+    }
+  }
+}
+
 export function assignWork(city: City, pop: Population, seed: number): void {
   const r = makeRng(deriveSeed(seed, 'work'));
   const biz = city.businesses, nb = biz.length;
@@ -82,7 +132,6 @@ export function assignWork(city: City, pop: Population, seed: number): void {
   const U = { xs: Float64Array.from(coreX), ys: Float64Array.from(coreY), ids: Int32Array.from(coreB) };
 
   const n = pop.count;
-  const nearPrim = new Int32Array(city.plots.length).fill(-1), nearAcad = new Int32Array(city.plots.length).fill(-1);
   let workers = 0;
   for (let i = 0; i < n; i++) {
     const pi = pop.plot[i], a = pop.age[i], occ = pop.occupation[i];
@@ -92,17 +141,7 @@ export function assignWork(city: City, pop: Population, seed: number): void {
       pop.study[i] = mainOf.get(plot.campus?.universityId ?? '') ?? -1;
       continue;
     }
-    if (occ === OCC_PUPIL) {
-      if (a < 5) continue;
-      if (a <= 11) {
-        if (nearPrim[pi] < 0 && P.ids.length) nearPrim[pi] = nearestOf(P.xs, P.ys, P.ids, pc.x[pi], pc.y[pi]);
-        pop.study[i] = nearPrim[pi];
-      } else {
-        if (nearAcad[pi] < 0 && A.ids.length) nearAcad[pi] = nearestOf(A.xs, A.ys, A.ids, pc.x[pi], pc.y[pi]);
-        pop.study[i] = nearAcad[pi];
-      }
-      continue;
-    }
+    if (occ === OCC_PUPIL) continue; // schools are assigned below, with capacities
     if (occ !== OCC_WORKER) continue;
     if (a <= 24 && U.ids.length && r.chance(studyChance(a, pop.role[i]))) {
       pop.occupation[i] = OCC_STUDENT;
@@ -113,6 +152,9 @@ export function assignWork(city: City, pop: Population, seed: number): void {
     if (r.chance(jobChance(a))) workers++;
     else pop.occupation[i] = OCC_NOT_WORKING;
   }
+
+  pupilsToSchools(pop, pc, P, 5, 11, PRIMARY_PLACES);
+  pupilsToSchools(pop, pc, A, 12, 17, ACADEMY_PLACES);
 
   // ---- staff targets: lo/hi bounds per business, sizes scaled so the total is the worker count
   const lo = new Int32Array(nb), hi = new Int32Array(nb);
