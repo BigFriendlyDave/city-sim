@@ -186,4 +186,50 @@ describe('sceneToObject', () => {
     expect(top).toBeGreaterThan(7 + 0.5);
     expect(top).toBeLessThanOrEqual(7 + 4 + 1e-6);
   });
+
+  it('shop signs read left to right from outside, whichever way the front edge runs round the footprint (seed 4 at 4000)', () => {
+    const city = generateCity(4, { size: 4000 });
+    const shops = city.plots.filter((p) => p.type === 'shop' || p.type === 'shop_with_flats');
+    let ccw = 0, cw = 0, signs = 0;
+    for (let k = 0; k < shops.length && signs < 60; k += Math.max(1, Math.floor(shops.length / 120))) {
+      const vp = viewpointAt(city, shops[k].footprint[0]);
+      if (!vp) continue;
+      const sc = buildScene(city, vp);
+      const g = sceneToObject(THREE, sc);
+      for (const bd of sc.buildings) {
+        if (!bd.sign) continue;
+        const sign = g.children.find((o) => o.userData.kind === 'marker' && o.userData.plotId === bd.plotId) as THREE.Mesh | undefined;
+        expect(sign).toBeDefined();
+        const pos = sign!.geometry.getAttribute('position'), uv = sign!.geometry.getAttribute('uv');
+        let p0: THREE.Vector3 | null = null, p1: THREE.Vector3 | null = null;
+        for (let i = 0; i < uv.count; i++) {
+          const v = new THREE.Vector3(pos.getX(i), pos.getY(i), pos.getZ(i));
+          if (uv.getX(i) === 0 && uv.getY(i) === 0) p0 = v;
+          if (uv.getX(i) === 1 && uv.getY(i) === 0) p1 = v;
+        }
+        const alongU = p1!.clone().sub(p0!);
+        // the outside of the front wall, from the footprint: perpendicular to edge 0-1, away from the centroid
+        const F = bd.footprint;
+        const cx = F.reduce((a, q) => a + q.x, 0) / F.length, cy = F.reduce((a, q) => a + q.y, 0) / F.length;
+        const ex = F[1].x - F[0].x, ey = F[1].y - F[0].y;
+        let nx = ey, ny = -ex;
+        if (nx * ((F[0].x + F[1].x) / 2 - cx) + ny * ((F[0].y + F[1].y) / 2 - cy) < 0) { nx = -nx; ny = -ny; }
+        if (ex * (cy - F[0].y) - ey * (cx - F[0].x) > 0) ccw++; else cw++;
+        const outward = new THREE.Vector3(nx, 0, ny).normalize();
+        // a viewer outside, facing the wall, has this on the right
+        const right = outward.clone().negate().cross(new THREE.Vector3(0, 1, 0));
+        expect(alongU.normalize().dot(right)).toBeGreaterThan(0.9);
+        // and the sign stands on the outside of the wall
+        const centre = p0!.clone().add(p1!).multiplyScalar(0.5);
+        const wallMid = new THREE.Vector3((F[0].x + F[1].x) / 2, centre.y, (F[0].y + F[1].y) / 2);
+        expect(centre.sub(wallMid).dot(outward)).toBeGreaterThan(0);
+        signs++;
+      }
+      disposeObject(g);
+    }
+    console.log(`signs checked: ${signs} (front edge runs ccw ${ccw}, cw ${cw})`);
+    expect(signs).toBeGreaterThanOrEqual(10);
+    expect(ccw).toBeGreaterThan(0);
+    expect(cw).toBeGreaterThan(0);
+  }, 120_000);
 });

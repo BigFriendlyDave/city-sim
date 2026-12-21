@@ -4,6 +4,7 @@ import { datan2, dcos, dsin } from '../core/dmath';
 import { SpatialGrid } from '../core/spatial';
 import { heightAt } from '../gen/terrain';
 import type { City, GEdge, Plot } from '../model/types';
+import { deckHeight } from './deck';
 import type { PlaceLabel, Step, Viewpoint } from './types';
 
 export const EYE_HEIGHT = 1.7;
@@ -55,10 +56,7 @@ function ctxOf(city: City): Ctx {
 }
 
 function deckZ(city: City, e: GEdge, pos: Vec2): number {
-  if (e.bridge) {
-    const a = e.pts[0], b = e.pts[e.pts.length - 1];
-    return Math.max(heightAt(city.terrain, a.x, a.y), heightAt(city.terrain, b.x, b.y)) + EYE_HEIGHT;
-  }
+  if (e.bridge) return deckHeight(city, e.pts) + EYE_HEIGHT;
   return heightAt(city.terrain, pos.x, pos.y) + EYE_HEIGHT;
 }
 
@@ -156,31 +154,74 @@ export function stepsFrom(city: City, vp: Viewpoint): Step[] {
   return steps;
 }
 
-/** The street name and the house numbers on each side (plots of that street within 30 m). */
-export function placeLabel(city: City, vp: Viewpoint): PlaceLabel {
+const COS_45 = 0.7071067811865476;
+
+/** Direction of increasing house numbers (along the street line, outward from the centre) at the point of the street nearest `p`. */
+function numberingDir(line: Vec2[], p: Vec2): Vec2 | null {
+  let best: Vec2 | null = null, bd = Infinity;
+  for (let i = 1; i < line.length; i++) {
+    const a = line[i - 1], b = line[i];
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const l2 = dx * dx + dy * dy;
+    if (l2 === 0) continue;
+    const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2));
+    const d2 = (p.x - a.x - dx * t) ** 2 + (p.y - a.y - dy * t) ** 2;
+    if (d2 < bd) { bd = d2; const l = Math.sqrt(l2); best = { x: dx / l, y: dy / l }; }
+  }
+  return best;
+}
+
+/**
+ * The plots of the viewpoint's street within 30 m, split into the two sides of the street as the viewer sees them.
+ * "Facing along the street" is the heading when it is within 45 degrees of the street's tangent either way; otherwise
+ * (a viewpoint that faces a building across the street) it is the direction of increasing house numbers, so the
+ * sides never depend on which building is being looked at.
+ */
+export function labelPlots(city: City, vp: Viewpoint): { street: string | null; left: Plot[]; right: Plot[] } {
   const ctx = ctxOf(city);
   const info = ctx.edges.get(vp.edgeId);
   const sid = info?.e.streetId;
-  if (!info || sid === undefined) return { street: null, left: null, right: null };
+  const none = { street: null, left: [] as Plot[], right: [] as Plot[] };
+  if (!info || sid === undefined) return none;
   const street = ctx.streetName.get(sid) ?? null;
   if (!ctx.plotGrid) {
     const g = new SpatialGrid<Plot>(city.size, CELL);
     for (const pl of city.plots) g.insert(pl, bbox(pl.footprint));
     ctx.plotGrid = g;
   }
-  // left of travel in y-south coordinates is (dy, -dx) of the heading, as in geom.projectToPolyline
-  const dx = dcos(vp.heading), dy = dsin(vp.heading);
+  const t = pointAtChainage(info.e.pts, vp.s).dir;
+  const hx = dcos(vp.heading), hy = dsin(vp.heading);
+  const along = hx * t.x + hy * t.y;
+  let dx: number, dy: number;
+  if (Math.abs(along) >= COS_45) { const k = along > 0 ? 1 : -1; dx = t.x * k; dy = t.y * k; }
+  else {
+    const st = city.streets.find((q) => q.id === sid);
+    const nd = st ? numberingDir(st.line, vp.pos) : null;
+    dx = nd ? nd.x : t.x; dy = nd ? nd.y : t.y;
+  }
+  // left of travel in y-south coordinates is (dy, -dx) of the direction of travel, as in geom.projectToPolyline
   const r = LABEL_RADIUS;
-  const lo = { left: Infinity, right: Infinity }, hi = { left: -Infinity, right: -Infinity };
+  const left: Plot[] = [], right: Plot[] = [];
   for (const pl of ctx.plotGrid.query({ minX: vp.pos.x - r, minY: vp.pos.y - r, maxX: vp.pos.x + r, maxY: vp.pos.y + r })) {
     if (pl.streetId !== sid || pl.address.number === undefined) continue;
     const m = frontMid(pl);
     if (dist(m, vp.pos) > r) continue;
-    const side = (m.x - vp.pos.x) * dy - (m.y - vp.pos.y) * dx >= 0 ? 'left' : 'right';
-    const a = pl.address.number, b = pl.address.numberTo ?? a;
-    lo[side] = Math.min(lo[side], a, b);
-    hi[side] = Math.max(hi[side], a, b);
+    (((m.x - vp.pos.x) * dy - (m.y - vp.pos.y) * dx >= 0 ? left : right)).push(pl);
   }
-  const range = (k: 'left' | 'right'): string | null => (lo[k] === Infinity ? null : lo[k] === hi[k] ? `${lo[k]}` : `${lo[k]}–${hi[k]}`);
-  return { street, left: range('left'), right: range('right') };
+  return { street, left, right };
+}
+
+/** The street name and the house numbers on each side (plots of that street within 30 m). */
+export function placeLabel(city: City, vp: Viewpoint): PlaceLabel {
+  const { street, left, right } = labelPlots(city, vp);
+  const range = (list: Plot[]): string | null => {
+    let lo = Infinity, hi = -Infinity;
+    for (const pl of list) {
+      const a = pl.address.number!, b = pl.address.numberTo ?? a;
+      lo = Math.min(lo, a, b);
+      hi = Math.max(hi, a, b);
+    }
+    return lo === Infinity ? null : lo === hi ? `${lo}` : `${lo}–${hi}`;
+  };
+  return { street, left: range(left), right: range(right) };
 }

@@ -173,8 +173,17 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
       const d = debugRoot();
       if (d) d.streetView = { vp: cur, plotIds, h: heading, pitch, frames, arrows: arrowInfo, setLook };
     };
+    /** The street label for the way the camera faces; rebuilt when it turns round, so left and right swap. */
+    let labelHeading = heading;
+    const writeLabel = (): void => {
+      labelHeading = heading;
+      const pl = placeLabel(city, { ...cur, heading });
+      const sides = [pl.left ? `left ${pl.left}` : '', pl.right ? `right ${pl.right}` : ''].filter((x) => x !== '').join(' · ');
+      labelEl.textContent = `${pl.street ?? 'Unnamed road'}${sides ? ` — ${sides}` : ''}`;
+    };
     const setLook = (h: number, p: number): void => {
       heading = h;
+      if (angleBetween(heading, labelHeading) > Math.PI / 2) writeLabel();
       pitch = Math.max(-MAX_PITCH, Math.min(MAX_PITCH, p));
       schedule();
     };
@@ -213,9 +222,7 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
         scene3.add(m);
         return m;
       });
-      const pl = placeLabel(city, cur);
-      const sides = [pl.left ? `left ${pl.left}` : '', pl.right ? `right ${pl.right}` : ''].filter((x) => x !== '').join(' · ');
-      labelEl.textContent = `${pl.street ?? 'Unnamed road'}${sides ? ` — ${sides}` : ''}`;
+      writeLabel();
       publish();
       schedule();
     };

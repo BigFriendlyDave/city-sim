@@ -4,6 +4,7 @@ import type { Vec2 } from '../../src/core/geom';
 import { generateCity } from '../../src/gen/city';
 import { heightAt } from '../../src/gen/terrain';
 import type { City, GEdge } from '../../src/model/types';
+import { deckHeight } from '../../src/street/deck';
 import { placeLabel, stepsFrom, viewpointAt, viewpointFacing } from '../../src/street/walk';
 import type { Viewpoint } from '../../src/street/types';
 
@@ -148,13 +149,14 @@ describe.each([0, 1])('street walk (city %i)', (k) => {
     }
   });
 
-  it('eye height: bridge deck is the higher end, elsewhere the ground, plus 1.7 m', () => {
+  it('eye height: bridge deck (the higher end, raised to clear any water) or the ground, plus 1.7 m', () => {
     const c = city();
     const bridges = c.roads.edges.filter((e) => e.bridge && len(e) > 4).slice(0, 10);
     for (const e of bridges) {
       const a = e.pts[0], b = e.pts[e.pts.length - 1];
       const v = at(e, len(e) / 2, c);
-      expect(v.z).toBeCloseTo(Math.max(heightAt(c.terrain, a.x, a.y), heightAt(c.terrain, b.x, b.y)) + 1.7, 9);
+      expect(v.z).toBeCloseTo(deckHeight(c, e.pts) + 1.7, 9);
+      expect(v.z).toBeGreaterThanOrEqual(Math.max(heightAt(c.terrain, a.x, a.y), heightAt(c.terrain, b.x, b.y)) + 1.7 - 1e-9);
     }
     const flat = c.roads.edges.filter((e) => !e.bridge && len(e) > 20).slice(0, 20);
     for (const e of flat) {

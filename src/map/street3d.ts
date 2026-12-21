@@ -247,8 +247,10 @@ function buildingMesh(THREE: Three, mats: ReturnType<typeof materialCache>, bd: 
   if (bd.sign) {
     const m = mid(F[0], F[1]);
     const w = Math.min(flen * 0.8, 6);
-    const ux = (fdx / flen) * (w / 2);
-    const uy = (fdy / flen) * (w / 2);
+    // text runs left to right as seen from outside, facing the wall: along the viewer's right, (front.y, -front.x) in map
+    // coordinates (the front edge may run either way round the footprint)
+    const ux = front.y * (w / 2);
+    const uy = -front.x * (w / 2);
     const ox = front.x * 0.06;
     const oy = front.y * 0.06;
     const y0 = top0 + DOOR_H + 0.2;

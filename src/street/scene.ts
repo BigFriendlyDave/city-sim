@@ -1,14 +1,19 @@
-import { bbox, dist } from '../core/geom';
+import { bbox, dist, pointInPolygon } from '../core/geom';
 import type { BBox, Vec2 } from '../core/geom';
 import { SpatialGrid } from '../core/spatial';
 import { heightAt } from '../gen/terrain';
 import type { City, GEdge, Plot, RailEdge, RailNode, RoadClass, TransitMode, WaterBody } from '../model/types';
+import { CUT_BELOW_BANK, deckHeight, waterInfo } from './deck';
 import { lookOf } from './looks';
 import type { Scene, SceneBuilding, SceneLine, SceneMarker, SceneRoad, SceneWater } from './types';
 
 export const SCENE_RADIUS = 250;
 const GROUND_STEP = 10;
 const CELL = 100;
+/** Roads and lines get a point at least this often, so their height follows rising ground. */
+const ROAD_STEP = 5;
+/** Ground inside water is cut this far below the water surface. */
+const BED = 0.5;
 /** Pavement width per side by road class (m). */
 const PAVEMENT: Record<RoadClass, number> = { motorway: 0, main: 2.5, local: 2, lane: 1.2, footpath: 0 };
 
@@ -22,6 +27,8 @@ interface Ctx {
   railNodeById: Map<number, RailNode>;
   /** rail/underground station entrance by rail node id */
   entrance: Map<number, Vec2>;
+  /** water level per centreline vertex by body id */
+  levels: Map<string, number[]>;
 }
 const cache = new WeakMap<City, Ctx>();
 const boxOf = (pts: Vec2[]): BBox => bbox(pts);
@@ -47,16 +54,14 @@ function ctxOf(city: City): Ctx {
     const r = roadNodes.get(t.roadNode);
     if (r) entrance.set(t.railNode, r);
   }
-  c = { plots, roads, rail, water: city.water.map((body) => ({ body, box: boxOf(body.polygon) })), streetName, roadNodes, railNodeById, entrance };
+  const levels = new Map<string, number[]>();
+  for (const wi of waterInfo(city)) levels.set(wi.body.id, wi.levels);
+  c = { plots, roads, rail, water: city.water.map((body) => ({ body, box: boxOf(body.polygon) })), streetName, roadNodes, railNodeById, entrance, levels };
   cache.set(city, c);
   return c;
 }
 
 const ground = (city: City, p: Vec2): number => heightAt(city.terrain, p.x, p.y);
-/** Deck height of a bridge: the higher of the two end heights. */
-function deck(city: City, pts: Vec2[]): number {
-  return Math.max(ground(city, pts[0]), ground(city, pts[pts.length - 1]));
-}
 const overlaps = (a: BBox, b: BBox): boolean => a.minX <= b.maxX && a.maxX >= b.minX && a.minY <= b.maxY && a.maxY >= b.minY;
 const centroid = (f: Vec2[]): Vec2 => {
   let x = 0, y = 0;
@@ -65,19 +70,37 @@ const centroid = (f: Vec2[]): Vec2 => {
 };
 
 /**
- * Water surface level for a body, near the scene centre. Rivers carry a level per centreline vertex: take the nearest
- * vertex. Canals, docks and tributaries have none: take the terrain height at the nearest centreline vertex (they are
- * cut level into the ground there), so a bridge deck (higher of its ends) is never below it.
+ * Water surface level for a body in this scene: at or below its lowest bank inside the square. Take the lowest vertex
+ * level (see deck.ts) over the centreline inside the square, or the nearest vertex's if none is inside, and the lowest
+ * clipped-polygon corner (less CUT_BELOW_BANK unless it is a river, which keeps its own level).
  */
-function waterLevel(city: City, w: WaterBody, at: Vec2): number {
-  let bi = 0, bd = Infinity;
+function waterLevel(city: City, w: WaterBody, levels: number[], clipped: Vec2[], box: BBox, at: Vec2): number {
   const line = w.centreline.length > 0 ? w.centreline : w.polygon;
+  let lvl = Infinity, inside = false, bi = 0, bd = Infinity;
   for (let i = 0; i < line.length; i++) {
-    const d = dist(line[i], at);
+    const p = line[i];
+    if (p.x >= box.minX && p.x <= box.maxX && p.y >= box.minY && p.y <= box.maxY) { inside = true; lvl = Math.min(lvl, levels[i]); }
+    const d = dist(p, at);
     if (d < bd) { bd = d; bi = i; }
   }
-  if (w.level && w.level[bi] !== undefined) return w.level[bi];
-  return ground(city, line[bi]);
+  if (!inside) lvl = levels[bi];
+  if (w.kind === 'river' && w.level?.[bi] !== undefined) lvl = Math.min(lvl, w.level[bi]);
+  let bank = Infinity;
+  for (const q of clipped) bank = Math.min(bank, ground(city, q));
+  return Math.min(lvl, bank - (w.kind === 'river' ? 0 : CUT_BELOW_BANK));
+}
+
+/** `pts` with extra points so no two neighbours are more than `maxStep` apart wherever the segment meets `box`. Original vertices are kept. */
+function resample(pts: Vec2[], box: BBox, maxStep: number): Vec2[] {
+  const out: Vec2[] = [pts[0]];
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i];
+    const near = Math.max(a.x, b.x) >= box.minX && Math.min(a.x, b.x) <= box.maxX && Math.max(a.y, b.y) >= box.minY && Math.min(a.y, b.y) <= box.maxY;
+    const k = near ? Math.ceil(dist(a, b) / maxStep) : 1;
+    for (let j = 1; j < k; j++) out.push({ x: a.x + ((b.x - a.x) * j) / k, y: a.y + ((b.y - a.y) * j) / k });
+    out.push(b);
+  }
+  return out;
 }
 
 /** Sutherland-Hodgman: a polygon (convex or not) clipped to an axis-aligned box. */
@@ -131,6 +154,39 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
   const z = new Float32Array(n * n);
   for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) z[j * n + i] = heightAt(city.terrain, box.minX + i * GROUND_STEP, box.minY + j * GROUND_STEP);
 
+  // water: each body's level, and the ground inside it cut below that so the water is seen
+  const water: SceneWater[] = [];
+  for (const { body, box: wb } of ctx.water) {
+    if (!overlaps(wb, box)) continue;
+    // clipped to the scene square: a whole river is kilometres long, and its single level is only right near here
+    const polygon = clipToBox(body.polygon, box);
+    if (polygon.length < 3) continue;
+    const level = waterLevel(city, body, ctx.levels.get(body.id)!, polygon, box, c);
+    water.push({ id: body.id, polygon, level });
+    const pb = boxOf(polygon);
+    const i0 = Math.max(0, Math.floor((pb.minX - box.minX) / GROUND_STEP)), i1 = Math.min(n - 1, Math.ceil((pb.maxX - box.minX) / GROUND_STEP));
+    const j0 = Math.max(0, Math.floor((pb.minY - box.minY) / GROUND_STEP)), j1 = Math.min(n - 1, Math.ceil((pb.maxY - box.minY) / GROUND_STEP));
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const k = j * n + i;
+      if (z[k] > level - BED && pointInPolygon({ x: box.minX + i * GROUND_STEP, y: box.minY + j * GROUND_STEP }, polygon)) z[k] = level - BED;
+    }
+  }
+
+  /** Height for a road or line point: the true ground, and never under the drawn ground mesh (its triangles and the bilinear surface). */
+  const surface = (p: Vec2): number => {
+    let h = ground(city, p);
+    const fx = (p.x - box.minX) / GROUND_STEP, fy = (p.y - box.minY) / GROUND_STEP;
+    if (fx < 0 || fy < 0 || fx > n - 1 || fy > n - 1) return h;
+    const i = Math.min(n - 2, Math.floor(fx)), j = Math.min(n - 2, Math.floor(fy));
+    const u = fx - i, v = fy - j;
+    const z00 = z[j * n + i], z10 = z[j * n + i + 1], z01 = z[(j + 1) * n + i], z11 = z[(j + 1) * n + i + 1];
+    const bil = z00 + u * (z10 - z00) + v * (z01 - z00) + u * v * (z11 - z10 - z01 + z00);
+    const tri = u >= v ? z00 + u * (z10 - z00) + v * (z11 - z10) : z00 + u * (z11 - z01) + v * (z01 - z00);
+    if (bil > h) h = bil;
+    if (tri > h) h = tri;
+    return h;
+  };
+
   // buildings
   const buildings: SceneBuilding[] = [];
   for (const pl of ctx.plots.query(box)) {
@@ -155,9 +211,10 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     const eb = boxOf(e.pts);
     if (!overlaps(eb, box)) continue;
     const name = e.streetId !== undefined ? ctx.streetName.get(e.streetId) ?? null : null;
-    const dk = e.bridge ? deck(city, e.pts) : 0;
-    const zs = e.pts.map((p) => (e.bridge ? dk : ground(city, p)));
-    roads.push({ pts: e.pts, z: zs, width: e.width, pavement: PAVEMENT[e.cls], bridge: e.bridge, name });
+    const pts = e.bridge ? e.pts : resample(e.pts, box, ROAD_STEP);
+    const dk = e.bridge ? deckHeight(city, e.pts) : 0;
+    const zs = pts.map((p) => (e.bridge ? dk : surface(p)));
+    roads.push({ pts, z: zs, width: e.width, pavement: PAVEMENT[e.cls], bridge: e.bridge, name });
     if (name === null) continue;
     for (const nid of e.a === e.b ? [e.a] : [e.a, e.b]) {
       const p = ctx.roadNodes.get(nid);
@@ -172,14 +229,20 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
   const lines: SceneLine[] = [];
   for (const e of [...ctx.rail.query(box)].sort((a, b) => a.id - b.id)) {
     if (e.tunnel || !overlaps(boxOf(e.pts), box)) continue;
-    const dk = e.bridge ? deck(city, e.pts) : 0;
-    for (const run of clipRuns(e.pts, c, radius)) lines.push({ kind: 'rail', pts: run, z: run.map((p) => (e.bridge ? dk : ground(city, p))) });
+    const dk = e.bridge ? deckHeight(city, e.pts) : 0;
+    for (const run of clipRuns(e.pts, c, radius)) {
+      const pts = e.bridge ? run : resample(run, box, ROAD_STEP);
+      lines.push({ kind: 'rail', pts, z: pts.map((p) => (e.bridge ? dk : surface(p))) });
+    }
   }
   const transit = city.transit;
   if (transit) {
     for (const r of transit.routes) {
       if (r.mode !== 'tram') continue;
-      for (const run of clipRuns(r.track, c, radius)) lines.push({ kind: 'tram', pts: run, z: run.map((p) => ground(city, p)) });
+      for (const run of clipRuns(r.track, c, radius)) {
+        const pts = resample(run, box, ROAD_STEP);
+        lines.push({ kind: 'tram', pts, z: pts.map((p) => surface(p)) });
+      }
     }
   }
 
@@ -205,15 +268,6 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
       if (!at || dist(at, c) > radius) continue;
       markers.push({ kind, at: { x: at.x, y: at.y }, z: ground(city, at), text: s.name });
     }
-  }
-
-  // water
-  const water: SceneWater[] = [];
-  for (const { body, box: wb } of ctx.water) {
-    if (!overlaps(wb, box)) continue;
-    // clipped to the scene square: a whole river is kilometres long, and its single level is only right near here
-    const polygon = clipToBox(body.polygon, box);
-    if (polygon.length >= 3) water.push({ id: body.id, polygon, level: waterLevel(city, body, c) });
   }
 
   return { centre: { x: c.x, y: c.y }, radius, ground: { x0: box.minX, y0: box.minY, step: GROUND_STEP, n, z }, buildings, roads, lines, water, markers };
