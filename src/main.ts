@@ -12,6 +12,8 @@ import { createUI } from './map/ui';
 import { plotIdOfPerson } from './map/peoplepanel';
 import { drawJourney, drawRoute, makeStopPicker, nearerPick, stopInfo } from './map/transit';
 import type { Journey } from './transit/planner';
+import { showNotice } from './map/notice';
+import type { Viewpoint } from './street/types';
 
 declare global {
   interface Window { __cityReady?: boolean; __city?: City; __cam?: Camera; __tiles?: TileCache; __debug?: { sampleAddress(): string; pickedRoute(): string | null; stopLabels(): string[]; openPlot(id: string): void } }
@@ -58,6 +60,10 @@ let selectedStation: { stop: TransitStop | null; node?: RailNode; at: { x: numbe
 /** The route picked from a stop's panel, drawn across the map until the panel closes. */
 let pickedRoute: TransitRoute | null = null;
 let drawnOnce = false;
+/** The Street view button is armed: the next map click picks where to drop in. */
+let armed = false;
+/** The open street view, if any. */
+let street: { close(): void } | null = null;
 /** The journey on the map, and the number of the latest plan request (older answers are dropped). */
 let journey: Journey | null = null;
 let planSeq = 0;
@@ -203,6 +209,7 @@ function selectStop(s: TransitStop) {
 const endPointer = (e: PointerEvent) => {
   if (e.type === 'pointerup' && down && !down.multi && down.moved < 4 && pointers.size === 1 && pick) {
     const w = cam.toWorld(e.clientX, e.clientY);
+    if (armed) { disarm(); enterStreet((m) => m.viewpointAt(city!, w)); pointers.delete(e.pointerId); down = null; return; }
     // a station or stop marker sits over whatever plot is underneath, so it wins; between the two, the nearer
     const z = cam.zoomLevel(dpr);
     const hit = nearerPick(w, pickStop?.(w, cam.mpp, z) ?? null, pickStation?.(w, cam.mpp, z) ?? null);
@@ -221,6 +228,33 @@ canvas.addEventListener('wheel', (e) => {
   cam.zoomAt(Math.exp(-dy * 0.0015), e.clientX, e.clientY);
   dirty = true;
 }, { passive: false });
+
+// ---- street view (its code and three.js load on first use, in their own chunks) ----
+function disarm() {
+  armed = false;
+  canvas.classList.remove('armed');
+  ui.setStreetArmed(false);
+}
+async function enterStreet(find: (walk: typeof import('./street/walk')) => Viewpoint | null) {
+  const c = city;
+  if (!c) return;
+  const walk = await import('./street/walk');
+  if (city !== c) return;
+  const vp = find(walk);
+  if (!vp) { showNotice('No street near here'); return; }
+  const mod = await import('./map/streetview');
+  if (city !== c) return;
+  street?.close();
+  document.getElementById('notice')?.setAttribute('hidden', '');
+  street = mod.openStreetView(c, vp, (at) => {
+    street = null;
+    if (city !== c) return; // a new city came: nothing to centre
+    cam.cx = at.x; cam.cy = at.y;
+    if (cam.mpp > 1) cam.mpp = 0.5;
+    dirty = true;
+  });
+}
+window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && armed) disarm(); });
 
 // ---- generation ----
 const client = new CityClient(() => new Worker(new URL('./worker/genWorker.ts', import.meta.url), { type: 'module' }) as unknown as WorkerLike);
@@ -306,6 +340,17 @@ const ui = createUI(document.getElementById('app')!, {
   },
   openPlot: (id, fly) => goToPlot(id, fly, true),
   focusPlot: (id) => goToPlot(id, true, false),
+  armStreetView: () => {
+    if (street) return false; // already in street view: nothing to arm
+    armed = !armed;
+    canvas.classList.toggle('armed', armed);
+    if (armed) { void import('./map/streetview'); void import('./street/walk'); } // warm the chunks
+    return armed;
+  },
+  streetViewPlot: (id) => {
+    const p = city && plotById(city, id);
+    if (p) enterStreet((w) => w.viewpointFacing(city!, p));
+  },
   pickRoute: (id) => {
     pickedRoute = (id && city?.transit?.routes.find((r) => r.id === id)) || null;
     dirty = true;
@@ -362,7 +407,9 @@ function start(input: string, refit: boolean) {
   fillEl.style.width = '0';
   window.__cityReady = false;
   drawnOnce = false;
+  const open = street; street = null; disarm();
   cache = null; city = null; pick = null; pickStation = null; pickStop = null; index = null; journey = null; planSeq++; selected = null; selectedStation = null; pickedRoute = null; stopNames = [];
+  open?.close(); // after city is null: its onClose finds the old city gone
   dirty = true;
   client.generate(seedFromInput(text), size, (stage, frac) => {
     stageEl.textContent = `Generating city: ${stage}`;

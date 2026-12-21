@@ -509,6 +509,151 @@ try {
   assert(await page.locator('#floorplan').isHidden(), 'a new seed closes the plan');
   console.log('no stale card after a new seed');
 
+  // ---- street view: drop in from the toolbar and from a building panel, look, step, no street, Map, new seed
+  await page.goto(`${base}?seed=4&size=4000`);
+  await page.waitForFunction(() => window.__cityReady === true, null, { timeout: 120000 });
+  assert((await page.locator('#streetbtn').count()) === 1, 'the toolbar has a Street view button');
+  const svTarget = await page.evaluate(() => {
+    const c = window.__city, mid = c.size / 2;
+    let best = null;
+    for (const e of c.roads.edges) {
+      if (e.bridge || e.streetId === undefined || e.pts.length < 2) continue;
+      const m = e.pts[Math.floor(e.pts.length / 2)];
+      const d = Math.hypot(m.x - mid, m.y - mid);
+      if (!best || d < best.d) best = { d, x: m.x, y: m.y, id: e.id };
+    }
+    return best;
+  });
+  assert(svTarget !== null, 'a street near the middle');
+  const svClickAt = async (x, y) => {
+    await page.evaluate(([cx, cy]) => { window.__cam.cx = cx; window.__cam.cy = cy; window.__cam.mpp = 0.5; }, [x, y]);
+    await frames(page);
+    const s = await page.evaluate(([wx, wy]) => window.__cam.toScreen(wx, wy), [x, y]);
+    await page.mouse.click(s.x, s.y);
+  };
+  const svVp = () => page.evaluate(() => window.__debug.streetView && { ...window.__debug.streetView.vp });
+  await page.click('#streetbtn');
+  await svClickAt(svTarget.x, svTarget.y);
+  await page.waitForSelector('#streetview canvas', { timeout: 60000 });
+  await page.waitForFunction(() => window.__debug.streetView?.frames > 0, null, { timeout: 60000 });
+  const vp0 = await svVp();
+  assert(vp0 && Math.hypot(vp0.pos.x - svTarget.x, vp0.pos.y - svTarget.y) < 150, 'street view opens near the click');
+  const label0 = await page.textContent('#streetview .svlabel');
+  const streetName0 = await page.evaluate((id) => {
+    const c = window.__city, e = c.roads.edges.find((q) => q.id === id);
+    return c.streets.find((s) => s.id === e.streetId)?.name ?? '';
+  }, vp0.edgeId);
+  assert(streetName0 !== '' && label0.includes(streetName0), `the label names the street: "${label0}" vs "${streetName0}"`);
+  // looking: dragging right turns right (adds to the heading); tilt is clamped
+  const look0 = await page.evaluate(() => ({ h: window.__debug.streetView.h, pitch: window.__debug.streetView.pitch }));
+  await page.mouse.move(600, 400);
+  await page.mouse.down();
+  await page.mouse.move(700, 400, { steps: 4 });
+  await page.mouse.move(700, 100, { steps: 4 });
+  await page.mouse.up();
+  const look1 = await page.evaluate(() => ({ h: window.__debug.streetView.h, pitch: window.__debug.streetView.pitch }));
+  assert(look1.h > look0.h, 'dragging right adds to the heading');
+  assert(look1.pitch > 0 && look1.pitch <= Math.PI / 3 + 1e-9, 'dragging up looks up, clamped to 60 degrees');
+  await page.keyboard.press('ArrowLeft');
+  await frames(page);
+  assert((await page.evaluate(() => window.__debug.streetView.h)) < look1.h, 'the left arrow key turns left');
+  // arrows on the road: one per step, at least two; click one to step
+  const arrows0 = await page.evaluate(() => window.__debug.streetView.arrows());
+  assert(arrows0.length >= 2, 'at least two step arrows, got ' + arrows0.length);
+  await page.evaluate((h) => window.__debug.streetView.setLook(h, -0.3), arrows0[0].heading);
+  await page.waitForFunction((n) => window.__debug.streetView.frames > n, await page.evaluate(() => window.__debug.streetView.frames), { timeout: 5000 });
+  const a0 = (await page.evaluate(() => window.__debug.streetView.arrows()))[0];
+  assert(a0.x > 0 && a0.x < 1280 && a0.y > 0 && a0.y < 800, `the arrow is on screen: ${a0.x},${a0.y}`);
+  await page.screenshot({ path: path.join(scratch, 'streetview.png') });
+  const vpBefore = await svVp();
+  const f0 = await page.evaluate(() => window.__debug.streetView.frames);
+  const t0 = Date.now();
+  await page.mouse.click(a0.x, a0.y);
+  await page.waitForFunction((n) => window.__debug.streetView.frames > n, f0, { timeout: 10000 });
+  const stepMs = Date.now() - t0;
+  const after = await svVp();
+  assert(after.edgeId !== vpBefore.edgeId || Math.abs(after.s - vpBefore.s) > 5, 'clicking an arrow steps');
+  assert(Math.hypot(after.pos.x - vpBefore.pos.x, after.pos.y - vpBefore.pos.y) < 15, 'a step is about 10 m');
+  console.log(`street view step: click to new frame in ${stepMs} ms`);
+  assert(stepMs < 1000, `a step takes under 1 s (was ${stepMs} ms)`);
+  await frames(page);
+  await page.screenshot({ path: path.join(scratch, 'streetview2.png') });
+  // the up key steps too
+  const f1 = await page.evaluate(() => window.__debug.streetView.frames);
+  await page.keyboard.press('ArrowUp');
+  await page.waitForFunction((n) => window.__debug.streetView.frames > n, f1, { timeout: 10000 });
+  const afterUp = await svVp();
+  assert(afterUp.edgeId !== after.edgeId || Math.abs(afterUp.s - after.s) > 5, 'the up key steps');
+  // Map closes and centres the map near the last viewpoint
+  await page.click('#streetview .svmap');
+  assert((await page.locator('#streetview').count()) === 0, 'Map closes street view');
+  const centred = await page.evaluate(() => ({ x: window.__cam.cx, y: window.__cam.cy }));
+  assert(Math.hypot(centred.x - afterUp.pos.x, centred.y - afterUp.pos.y) < 20, 'the map is centred on the last viewpoint');
+  assert((await page.evaluate(() => window.__debug.streetView)) === undefined, 'the debug hook goes with the view');
+
+  // the building panel's link drops in facing that building
+  const sPlot = await page.evaluate(() => window.__city.plots.filter((p) => p.type === 'tenement')[5].id);
+  await page.evaluate((id) => window.__debug.openPlot(id), sPlot);
+  await page.waitForSelector('#panel a.streetlink', { timeout: 10000 });
+  await page.click('#panel a.streetlink');
+  await page.waitForFunction(() => window.__debug.streetView?.frames > 0, null, { timeout: 60000 });
+  assert((await page.evaluate(() => window.__debug.streetView.plotIds)).includes(sPlot), 'the plot is among the drawn buildings');
+  await page.keyboard.press('Escape');
+  assert((await page.locator('#streetview').count()) === 0, 'Escape closes street view');
+
+  // no street near: the middle of the river far from any road says so and stays on the map
+  const wet = await page.evaluate(() => {
+    const c = window.__city;
+    const segd = (p, a, b) => {
+      const dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy;
+      let t = l2 === 0 ? 0 : ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2;
+      t = Math.max(0, Math.min(1, t));
+      return Math.hypot(p.x - a.x - dx * t, p.y - a.y - dy * t);
+    };
+    const far = (p) => {
+      for (const e of c.roads.edges) for (let i = 1; i < e.pts.length; i++) if (segd(p, e.pts[i - 1], e.pts[i]) < 160) return false;
+      return true;
+    };
+    for (const w of c.water) for (const p of w.centreline) if (p.x > 0 && p.y > 0 && p.x < c.size && p.y < c.size && far(p)) return { x: p.x, y: p.y, what: 'river' };
+    for (const p of [{ x: 5, y: 5 }, { x: c.size - 5, y: 5 }, { x: 5, y: c.size - 5 }, { x: c.size - 5, y: c.size - 5 }]) if (far(p)) return { ...p, what: 'corner' };
+    return null;
+  });
+  assert(wet !== null, 'a point far from any road');
+  console.log('no-street click on the ' + wet.what);
+  await page.click('#streetbtn');
+  await svClickAt(wet.x, wet.y);
+  await page.waitForFunction(() => document.getElementById('notice')?.textContent === 'No street near here', null, { timeout: 10000 });
+  assert((await page.locator('#streetview').count()) === 0, 'no street view without a street');
+
+  // a new seed closes it
+  await page.click('#streetbtn');
+  await svClickAt(svTarget.x, svTarget.y);
+  await page.waitForFunction(() => window.__debug.streetView?.frames > 0, null, { timeout: 60000 });
+  await page.fill('#seed', '9');
+  await page.press('#seed', 'Enter');
+  await page.waitForFunction(() => document.getElementById('streetview') === null, null, { timeout: 10000 });
+  await page.waitForFunction(() => window.__cityReady === true, null, { timeout: 120000 });
+  assert((await page.evaluate(() => window.__debug.streetView)) === undefined, 'a new seed closes street view');
+  console.log('street view OK');
+
+  // no WebGL: the page says so and stays on the map
+  const ctx2 = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const page2 = await ctx2.newPage();
+  await page2.addInitScript(() => {
+    const g = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (t, ...r) { return /webgl/.test(String(t)) ? null : g.call(this, t, ...r); };
+  });
+  await page2.goto(`${base}?seed=4&size=4000`);
+  await page2.waitForFunction(() => window.__cityReady === true, null, { timeout: 120000 });
+  await page2.click('#streetbtn');
+  const s2 = await page2.evaluate(([x, y]) => { window.__cam.cx = x; window.__cam.cy = y; window.__cam.mpp = 0.5; return { x: 640, y: 400 }; }, [svTarget.x, svTarget.y]);
+  await page2.waitForTimeout(300);
+  await page2.mouse.click(s2.x, s2.y);
+  await page2.waitForFunction(() => document.getElementById('notice')?.textContent === 'Street view needs WebGL', null, { timeout: 30000 });
+  assert((await page2.locator('#streetview').count()) === 0, 'no street view without WebGL');
+  await ctx2.close();
+  console.log('no-WebGL message OK');
+
   assert(errors.length === 0, 'console errors: ' + errors.join(' | '));
   console.log('e2e OK');
 } finally {
