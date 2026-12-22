@@ -35,6 +35,10 @@ export interface UIHooks {
   armStreetView(): boolean;
   /** A building panel's Street view link. */
   streetViewPlot(plotId: string): void;
+  /** The toolbar's Case button: open or close the case panel. */
+  toggleCase(): void;
+  /** A building panel has an empty box for the case (both null when that panel is gone). */
+  casePlot(plot: Plot | null, box: HTMLElement | null): void;
 }
 
 export interface UI {
@@ -53,6 +57,16 @@ export interface UI {
   setTransitFailed(message: string): void;
   /** Show the Street view button as armed (or not). */
   setStreetArmed(on: boolean): void;
+  /** A searched home's floor plan, with the clue things marked. */
+  showSearch(search: HomeSearch): void;
+}
+
+export interface HomeSearch {
+  plotId: string;
+  dwelling: number;
+  view: Omit<HomeView, 'things'> & { things: (HomeView['things'][number] & { clue?: string })[] };
+  held(clue: string): boolean;
+  hold(clue: string): void;
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, id?: string, cls?: string): HTMLElementTagNameMap[K] {
@@ -159,6 +173,7 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
   const clearPanel = (): void => {
     panelSeq++;
     closeHome();
+    hooks.casePlot(null, null);
     panel.textContent = '';
     if (pickedHere) { pickedHere = false; hooks.pickRoute(null); }
   };
@@ -188,7 +203,11 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
     if (!jbox.hidden) (jbox.querySelector('#from') as HTMLInputElement).focus();
   });
 
-  bar.append(seed, cityName, btn, searchWrap, journeyBtn, streetBtn);
+  const caseBtn = el('button', 'casebtn');
+  caseBtn.textContent = 'Case';
+  caseBtn.addEventListener('click', () => hooks.toggleCase());
+
+  bar.append(seed, cityName, btn, searchWrap, journeyBtn, streetBtn, caseBtn);
   root.append(bar, jbox, stats, panel, overlay);
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !overlay.hidden) closeHome(); });
   // a click on the backdrop (outside the plan's box) closes it too
@@ -211,7 +230,7 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
   const note = (text: string, cls = 'note'): HTMLParagraphElement => { const p = el('p', undefined, cls); p.textContent = text; return p; };
 
   /** A home's floor plan in the overlay: floor tabs for a house, the rooms, and the belongings of the room picked. */
-  const openHome = (plotId: string, dwelling: number): void => {
+  const openHome = (plotId: string, dwelling: number, search?: HomeSearch): void => {
     closeHome();
     const seq = homeSeq;
     overlay.hidden = false;
@@ -225,20 +244,40 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
     head.append(title, x);
     box.append(head, note('Loading…'));
     overlay.append(box);
-    hooks.people<HomeView | null>('home', `${plotId}|${dwelling}`).then((view) => {
+    const found: Promise<HomeSearch['view'] | null> = search ? Promise.resolve(search.view) : hooks.people<HomeView | null>('home', `${plotId}|${dwelling}`);
+    found.then((view) => {
       if (seq !== homeSeq) return;
       box.textContent = '';
       box.append(head);
       if (!view) { box.append(note('This home is not available.')); return; }
       title.textContent = view.label;
       let floor = view.floors[0], room: string | undefined;
+      const clues = search ? search.view.things.filter((t) => t.clue !== undefined) : [];
+      if (clues.length) {
+        room = clues[0].room;
+        floor = view.rooms.find((r) => r.id === room)?.floor ?? floor;
+      }
+      /** A clue thing: its tag, and a button to note it. */
+      const clueItem = (t: HomeSearch['view']['things'][number]): Node[] => {
+        const id = t.clue!;
+        const tag = el('span', undefined, 'cluetag');
+        tag.textContent = 'clue';
+        const b = el('button', undefined, 'cluebtn');
+        b.type = 'button';
+        b.dataset.clue = id;
+        b.textContent = t.what;
+        if (search!.held(id)) b.classList.add('held');
+        b.title = search!.held(id) ? 'In your notebook' : 'Note this clue';
+        b.addEventListener('click', () => { search!.hold(id); draw(); });
+        return [tag, document.createTextNode(' '), b];
+      };
       const tabs = el('div', undefined, 'fptabs');
       const body = el('div', undefined, 'fpbody');
       const plan = el('div', undefined, 'fpplan');
       const side = el('div', undefined, 'fpside');
       body.append(plan, side);
       box.append(tabs, body);
-      const back = (): void => openHome(plotId, dwelling);
+      const back = (): void => openHome(plotId, dwelling, search);
       const labels = roomLabels(view);
       const roomName = (id: string): string => labels[id] ?? id;
       const draw = (): void => {
@@ -254,6 +293,17 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
           }
         }
         side.textContent = '';
+        if (search) {
+          const hc = el('h3'); hc.textContent = 'Clues';
+          side.append(hc);
+          if (!clues.length) side.append(note('Nothing here that points anywhere.'));
+          else {
+            side.append(note('Click a clue to note it.'));
+            const ul = el('ul', undefined, 'plain cluelist');
+            for (const t of clues) { const li = el('li'); li.append(...clueItem(t)); if (search.held(t.clue!)) li.append(' ✓'); ul.append(li); }
+            side.append(ul);
+          }
+        }
         const hp = el('h3'); hp.textContent = 'Residents';
         const ul = el('ul', undefined, 'plain residentlist');
         for (const p of view.people) {
@@ -274,6 +324,7 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
         const list = el('ul', undefined, 'plain belongings');
         for (const t of items) {
           const li = el('li');
+          const clue = search ? (t as HomeSearch['view']['things'][number]).clue : undefined;
           const m = t.mentions && view.mentionLabels[`${t.mentions.kind}:${t.mentions.index}`];
           const at = m ? t.what.indexOf(m.label) : -1;
           const go = (): void => {
@@ -281,7 +332,8 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
             closeHome();
             if (m.id && m.plotId) { hooks.focusPlot(m.plotId); showPerson(m.id, back); } else if (m.plotId) hooks.openPlot(m.plotId, true);
           };
-          if (m && at >= 0) li.append(t.what.slice(0, at), link(m.label, m.id ? 'mention person' : 'mention business', go), t.what.slice(at + m.label.length));
+          if (clue !== undefined) li.append(...clueItem(t));
+          else if (m && at >= 0) li.append(t.what.slice(0, at), link(m.label, m.id ? 'mention person' : 'mention business', go), t.what.slice(at + m.label.length));
           else { li.append(t.what); if (m) li.append(' — ', link(m.label, m.id ? 'mention person' : 'mention business', go)); }
           const owner = t.owner === undefined ? undefined : view.people.find((p) => p.index === t.owner);
           if (owner) li.append(` (${owner.name})`);
@@ -475,6 +527,7 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
 
   return {
     showPerson,
+    showSearch(search) { openHome(search.plotId, search.dwelling, search); },
     setSeed(text) { seed.value = text; },
     setStats(city) {
       cityName.textContent = city ? city.name : '';
@@ -557,14 +610,16 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
       panel.append(h);
       const sv = el('p', undefined, 'svrow');
       sv.append(link('Street view', 'streetlink', () => hooks.streetViewPlot(plot.id)));
-      panel.append(sv);
+      const caseBox = el('div', 'caseplot');
+      panel.append(sv, caseBox);
+      hooks.casePlot(plot, caseBox);
       const units = subUnits(plot);
       if (units.length > 0) {
         const lines = units.map((u) => formatAddress(plot, u));
         const list = el('ul', undefined, 'units');
         for (const l of lines) { const li = el('li'); li.textContent = l; list.append(li); }
         if (lines.length > SUBUNIT_COLLAPSE_OVER) {
-          const d = el('details');
+          const d = el('details', undefined, 'units');
           const sum = el('summary');
           sum.textContent = `${lines.length} flats`;
           d.append(sum, list);

@@ -1,6 +1,7 @@
 import type { Vec2 } from '../core/geom';
 import type { City, TransitNetwork } from '../model/types';
 import type { Journey } from '../transit/planner';
+import type { GameAction } from '../game/protocol';
 import type { PeopleQuery } from './genWorker';
 
 export interface WorkerLike {
@@ -11,7 +12,8 @@ export interface WorkerLike {
 }
 
 interface Pending { resolve: (j: Journey | null) => void; reject: (e: unknown) => void }
-interface PendingPeople { resolve: (a: any) => void; reject: (e: unknown) => void; query: PeopleQuery; arg: string }
+/** A people query or game action: `body` is the message but for the ids. */
+interface PendingPeople { resolve: (a: any) => void; reject: (e: unknown) => void; body: { type: 'people'; query: PeopleQuery; arg: string } | { type: 'game'; action: GameAction } }
 
 interface Job {
   worker: WorkerLike;
@@ -23,7 +25,7 @@ interface Job {
   plans: Map<number, Pending>;
   /** The city itself, once it has arrived (its head count is updated when the register is built). */
   city?: City;
-  /** People queries by request id; those in `waiting` have not been sent yet (the register is not built). */
+  /** People queries and game actions by request id; those in `waiting` have not been sent yet (the register is not built). */
   people: Map<number, PendingPeople>;
   waiting: number[];
   populated?: boolean;
@@ -83,9 +85,9 @@ export class CityClient {
           onPopulation(m.residents as number);
           for (const reqId of job.waiting.splice(0)) {
             const p = job.people.get(reqId);
-            if (p) worker.postMessage({ type: 'people', jobId, reqId, query: p.query, arg: p.arg });
+            if (p) worker.postMessage({ ...p.body, jobId, reqId });
           }
-        } else if (m.type === 'peopleAnswer') {
+        } else if (m.type === 'peopleAnswer' || m.type === 'gameAnswer') {
           const p = job.people.get(m.reqId);
           if (p) { job.people.delete(m.reqId); p.resolve(m.answer); }
         } else if (m.type === 'journey') {
@@ -94,7 +96,7 @@ export class CityClient {
         } else if (m.type === 'error') {
           const msg = String(m.message);
           if (m.reqId !== undefined) {
-            // one plan or people query failed; the worker carries on
+            // one plan, people query or game action failed; the worker carries on
             const p = job.plans.get(m.reqId);
             if (p) { job.plans.delete(m.reqId); p.reject(new Error(msg)); }
             const q = job.people.get(m.reqId);
@@ -140,13 +142,25 @@ export class CityClient {
    * Held back until the register is built; rejected when the city is replaced or the register failed.
    */
   people<T>(query: PeopleQuery, arg: string): Promise<T> {
+    return this.ask<T>({ type: 'people', query, arg });
+  }
+
+  /**
+   * One action of a case (see `game/protocol`), held back and rejected as people queries are. Also rejected if no
+   * `newCase` has been answered for this city.
+   */
+  game<T>(action: GameAction): Promise<T> {
+    return this.ask<T>({ type: 'game', action });
+  }
+
+  private ask<T>(body: PendingPeople['body']): Promise<T> {
     const job = this.job;
     if (!job) return Promise.reject(new Error('no city'));
     if (job.peopleFailed) return Promise.reject(job.peopleFailed);
     const reqId = this.nextReq++;
     return new Promise<T>((resolve, reject) => {
-      job.people.set(reqId, { resolve, reject, query, arg });
-      if (job.populated) job.worker.postMessage({ type: 'people', jobId: job.jobId, reqId, query, arg });
+      job.people.set(reqId, { resolve, reject, body });
+      if (job.populated) job.worker.postMessage({ ...body, jobId: job.jobId, reqId });
       else job.waiting.push(reqId);
     });
   }

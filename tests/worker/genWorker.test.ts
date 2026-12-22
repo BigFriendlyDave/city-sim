@@ -84,3 +84,40 @@ describe('genWorker people register', () => {
     expect(pops.map((m) => m.jobId)).toEqual([2]);
   }, 60_000);
 });
+
+describe('genWorker case', () => {
+  const answer = (reqId: number): any => sent.find((m) => m.type === 'gameAnswer' && m.reqId === reqId)?.answer;
+  const failure = (reqId: number): string | undefined => sent.find((m) => m.type === 'error' && m.reqId === reqId)?.message;
+  const game = (jobId: number, reqId: number, action: any): void => send({ type: 'game', jobId, reqId, action });
+
+  it('refuses actions before newCase, then answers every action; a new city drops the case', () => {
+    send({ type: 'generate', seed: 2, size: 3000, jobId: 1 });
+    game(1, 1, { kind: 'who', plotId: 'x', t: 600, held: [] }); // before the register exists
+    game(1, 2, { kind: 'newCase', caseSeed: 0 });
+    vi.runAllTimers();
+    expect(failure(1)).toMatch(/no case/);
+    const file = answer(2);
+    expect(file).toMatchObject({ caseSeed: 0, startsAt: 540, endsAt: 9 * 1440 + 23 * 60 });
+    const { id, plotId } = file.start;
+    game(1, 3, { kind: 'who', plotId, t: 1440 + 20 * 60, held: [] });
+    expect(answer(3).homes.length).toBeGreaterThan(0);
+    game(1, 4, { kind: 'talk', personId: id, held: [] });
+    expect(answer(4)).toMatchObject({ from: { id, plotId }, confirms: [] });
+    const dwelling = Number(id.split('.').at(-2));
+    game(1, 5, { kind: 'search', plotId, dwelling, identified: [id] });
+    expect(answer(5).clues.length).toBeGreaterThan(0);
+    const city = sent.find((m) => m.type === 'city').city;
+    game(1, 6, { kind: 'staff', businessId: city.businesses[0].id, held: [] });
+    expect(Array.isArray(answer(6).people)).toBe(true);
+    game(1, 7, { kind: 'accuse', personId: id, chain: [id], confirmedClues: [] });
+    expect(answer(7).won).toBe(false);
+    // no answer says who is in the ring
+    for (const n of [2, 3, 4, 5, 6, 7]) expect(JSON.stringify(answer(n))).not.toMatch(/"(level|tie|ties|members|boss|decoy)"/);
+
+    send({ type: 'generate', seed: 3, size: 3000, jobId: 2 });
+    vi.runAllTimers();
+    game(2, 8, { kind: 'talk', personId: id, held: [] });
+    expect(failure(8)).toMatch(/no case/);
+  }, 60_000);
+});
+

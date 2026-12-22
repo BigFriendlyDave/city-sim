@@ -204,6 +204,11 @@ export function plotIndex(city: City, pop: Population, plotId: string): number {
   return cacheOf(city, pop).plotIx.get(plotId) ?? -1;
 }
 
+/** A person's index from their id, or -1. */
+export function personIndex(city: City, pop: Population, id: string): number {
+  return indexOfId(city, pop, cacheOf(city, pop), id);
+}
+
 /** The address of person i's home, with the flat. */
 function homeLabel(city: City, pop: Population, i: number): string {
   return dwellingLabel(city.plots[pop.plot[i]], pop.dwelling[i]);

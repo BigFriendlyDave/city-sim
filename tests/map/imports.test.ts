@@ -26,3 +26,29 @@ describe('src/map and src/street imports', () => {
     expect(bad).toEqual([]);
   });
 });
+
+// The ring stays in the worker: the page's code may name the case's modules and the register only as types.
+const HIDDEN = /^(game\/(ring|evidence|routine|play)|people\/(register|query)|homes\/.*)$/;
+describe('the page cannot reach a case', () => {
+  const src = path.resolve(__dirname, '../../src');
+  const under = (d: string): string[] => (existsSync(path.join(src, d)) ? readdirSync(path.join(src, d)).filter((n) => n.endsWith('.ts')).map((n) => `${d}/${n}`) : []);
+  it('no value import of the ring, evidence, routines, register, people/query or homes in src/map, main.ts or game/state.ts', () => {
+    const files = [...under('map'), 'main.ts', 'game/state.ts'];
+    expect(files).toContain('game/state.ts');
+    const bad: string[] = [];
+    for (const f of files) {
+      const text = readFileSync(path.join(src, f), 'utf8');
+      const specs = [
+        ...[...text.matchAll(/^\s*(?:import|export)\s+(type\s+)?[^;]*?from\s+['"]([^'"]+)['"]/gms)].filter((m) => !m[1]).map((m) => m[2]),
+        ...[...text.matchAll(/(?:import\(|require\()\s*['"]([^'"]+)['"]/g)].map((m) => m[1]),
+        ...[...text.matchAll(/^\s*import\s+['"]([^'"]+)['"]/gm)].map((m) => m[1]),
+      ];
+      // resolved against the file, so that './ring' from game/ is caught too
+      for (const spec of specs) {
+        const target = path.posix.join(path.posix.dirname(f), spec).replace(/\.ts$/, '');
+        if (spec.startsWith('.') && HIDDEN.test(target)) bad.push(`${f}: ${spec}`);
+      }
+    }
+    expect(bad).toEqual([]);
+  });
+});

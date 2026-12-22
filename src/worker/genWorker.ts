@@ -7,11 +7,17 @@ import { buildPopulation } from '../people/population';
 import { neighbours, personCard, residentsOfPlot, searchPeople, staffList } from '../people/query';
 import type { Population } from '../people/types';
 import { homeView, parseHomeArg } from '../homes/query';
+import { caseFile, play } from '../game/play';
+import type { GameAction } from '../game/protocol';
+import { buildRing } from '../game/ring';
+import type { Ring } from '../game/types';
 
 export type GenRequest =
   | { type: 'generate'; seed: number; size: number; jobId: number }
   | { type: 'plan'; jobId: number; reqId: number; from: Vec2; to: Vec2 }
-  | { type: 'people'; jobId: number; reqId: number; query: PeopleQuery; arg: string };
+  | { type: 'people'; jobId: number; reqId: number; query: PeopleQuery; arg: string }
+  /** One action of a case; `newCase` comes first. */
+  | { type: 'game'; jobId: number; reqId: number; action: GameAction };
 export type PeopleQuery = 'residents' | 'person' | 'staff' | 'neighbours' | 'search' | 'home';
 export type GenResponse =
   | { type: 'progress'; jobId: number; stage: string; frac: number }
@@ -21,7 +27,8 @@ export type GenResponse =
   /** The people register is built: the real head count. Queries are answered from now on. */
   | { type: 'population'; jobId: number; residents: number }
   | { type: 'peopleAnswer'; jobId: number; reqId: number; answer: unknown }
-  /** Something threw: a plan or people query (reqId), else generation, the network or the planner's graph; `scope: 'people'` is the register. */
+  | { type: 'gameAnswer'; jobId: number; reqId: number; answer: unknown }
+  /** Something threw: a plan, people query or game action (reqId), else generation, the network or the planner's graph; `scope: 'people'` is the register. */
   | { type: 'error'; jobId: number; reqId?: number; scope?: 'people'; message: string };
 
 const scope = self as unknown as {
@@ -33,8 +40,10 @@ let graph: JourneyGraph | null = null;
 let theCity: City | null = null;
 let pop: Population | null = null;
 let popBroken = false;
-/** People queries that arrive before the register is built. */
-const queuedPeople: Extract<GenRequest, { type: 'people' }>[] = [];
+/** The ring of the case in play. It never leaves the worker. */
+let ring: Ring | null = null;
+/** People queries and game actions that arrive before the register is built. */
+const queuedPeople: Extract<GenRequest, { type: 'people' | 'game' }>[] = [];
 /** Plans that arrive before the journey graph is built. */
 const queued: Extract<GenRequest, { type: 'plan' }>[] = [];
 
@@ -68,10 +77,36 @@ const answerPeople = (m: Extract<GenRequest, { type: 'people' }>): void => {
   }
 };
 
+const answerGame = (m: Extract<GenRequest, { type: 'game' }>): void => {
+  try {
+    const city = theCity!, p = pop!;
+    let a: unknown;
+    if (m.action.kind === 'newCase') {
+      ring = null;
+      ring = buildRing(city, p, m.action.caseSeed);
+      a = caseFile(city, p, ring);
+    } else {
+      if (!ring) throw new Error('no case has been started');
+      // the ring's secret: for development and the end-to-end test on this machine, never the live page
+      if (m.action.kind === 'debugRing' && !(import.meta.env.DEV || ['127.0.0.1', 'localhost'].includes(globalThis.location?.hostname))) {
+        throw new Error('not available');
+      }
+      a = play(city, p, ring, m.action);
+    }
+    scope.postMessage({ type: 'gameAnswer', jobId: m.jobId, reqId: m.reqId, answer: a });
+  } catch (e) {
+    scope.postMessage({ type: 'error', jobId: m.jobId, reqId: m.reqId, message: messageOf(e) });
+  }
+};
+
+const answerQueued = (m: Extract<GenRequest, { type: 'people' | 'game' }>): void => {
+  if (m.type === 'people') answerPeople(m); else answerGame(m);
+};
+
 scope.onmessage = (e) => {
   const m = e.data;
-  if (m.type === 'people') {
-    if (pop) answerPeople(m); else if (!popBroken) queuedPeople.push(m);
+  if (m.type === 'people' || m.type === 'game') {
+    if (pop) answerQueued(m); else if (!popBroken) queuedPeople.push(m);
     return;
   }
   if (m.type === 'plan') {
@@ -79,7 +114,7 @@ scope.onmessage = (e) => {
     return;
   }
   if (m.type !== 'generate') return;
-  theCity = null; pop = null; popBroken = false; queuedPeople.length = 0;
+  theCity = null; pop = null; ring = null; popBroken = false; queuedPeople.length = 0;
   // the city goes to the map first; its transit network follows, then the planner is ready. The people register
   // needs only the city, so it is built whether or not the network or the planner's graph fail.
   let city: City;
@@ -120,6 +155,6 @@ scope.onmessage = (e) => {
     }
     pop = built;
     scope.postMessage({ type: 'population', jobId, residents: built.count });
-    for (const q of queuedPeople.splice(0)) answerPeople(q);
+    for (const q of queuedPeople.splice(0)) answerQueued(q);
   }, 0);
 };
