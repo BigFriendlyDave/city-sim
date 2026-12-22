@@ -1,5 +1,5 @@
 import type { Vec2 } from '../core/geom';
-import type { AnswerOf, CaseFile, ClueNote, GameAction, Named, SearchAnswer, StaffAnswer, TalkAnswer, Verdict, WhoAnswer } from './protocol';
+import type { Act, AnswerOf, CaseFile, ClueNote, GameAction, Named, SearchAnswer, StaffAnswer, TalkAnswer, Verdict, WhoAnswer } from './protocol';
 
 // The player's side of a case: the clock, the place and the notebook, as pure functions of the state and the worker's
 // answers. Nothing here knows the ring; a tie is proven only from what the player has been shown.
@@ -14,7 +14,7 @@ export interface HeldClue extends ClueNote {
 }
 
 export interface CaseState {
-  v: 1;
+  v: 2;
   citySeed: number;
   size: number;
   file: CaseFile;
@@ -27,6 +27,8 @@ export interface CaseState {
   clues: Record<string, HeldClue>;
   /** What people have said, oldest first. */
   log: { t: number; from: Named; text: string }[];
+  /** Every talk, search and staff list so far, oldest first: the worker works out from these how the ring takes it. */
+  acts: Act[];
   over: 'won' | 'lost' | null;
 }
 
@@ -41,8 +43,8 @@ const WRONG = 3 * DAY;
 export function newState(file: CaseFile, citySeed: number, size: number): CaseState {
   const { id, name, plotId } = file.start;
   return {
-    v: 1, citySeed, size, file, t: file.startsAt, plotId, at: null,
-    people: { [id]: { name, plotId, how: 'case' } }, clues: {}, log: [], over: null,
+    v: 2, citySeed, size, file, t: file.startsAt, plotId, at: null,
+    people: { [id]: { name, plotId, how: 'case' } }, clues: {}, log: [], acts: [], over: null,
   };
 }
 
@@ -97,16 +99,24 @@ export function hold(s: CaseState, c: ClueNote): CaseState {
   return c.about ? learn(s, c.about, 'clue') : s;
 }
 
+/** Note something done, at the time it began. */
+function did(s: CaseState, kind: Act['kind'], target: string): CaseState {
+  return { ...s, acts: [...s.acts, { t: s.t, kind, target }] };
+}
+
 /** Take in the worker's answer to an action: what was learned, and the time it took. A refused action changes nothing. */
 export function record<A extends Exclude<GameAction, { kind: 'newCase' }>>(s: CaseState, action: A, answer: AnswerOf<A>): CaseState {
   if (!canAct(s).ok) return s;
   const kind: GameAction['kind'] = action.kind;
   switch (kind) {
     case 'who': return pin(s, (answer as WhoAnswer).identified, 'visit');
-    case 'staff': return advance(pin(s, (answer as StaffAnswer).identified, 'records'), STAFF);
+    case 'staff': {
+      const out = did(s, 'staff', (action as Extract<GameAction, { kind: 'staff' }>).businessId);
+      return advance(pin(out, (answer as StaffAnswer).identified, 'records'), STAFF);
+    }
     case 'talk': {
       const a = answer as TalkAnswer;
-      let out: CaseState = { ...s, log: [...s.log, { t: s.t, from: a.from, text: a.text }] };
+      let out: CaseState = { ...did(s, 'talk', (action as Extract<GameAction, { kind: 'talk' }>).personId), log: [...s.log, { t: s.t, from: a.from, text: a.text }] };
       if (a.names) out = learn(out, a.names, 'testimony');
       for (const id of a.confirms) if (out.clues[id]) out = { ...out, clues: { ...out.clues, [id]: { ...out.clues[id], confirmed: true } } };
       return advance(out, TALK);
@@ -114,7 +124,8 @@ export function record<A extends Exclude<GameAction, { kind: 'newCase' }>>(s: Ca
     case 'search': {
       const a = answer as SearchAnswer;
       if ('refused' in a) return s;
-      return advance(a.clues.reduce(hold, s), SEARCH);
+      const { plotId, dwelling } = action as Extract<GameAction, { kind: 'search' }>;
+      return advance(a.clues.reduce(hold, did(s, 'search', `${plotId}|${dwelling}`)), SEARCH);
     }
     case 'accuse': return (answer as Verdict).won ? { ...s, over: 'won' } : advance(s, WRONG);
     default: return s;
@@ -166,7 +177,7 @@ const dictOf = (c: Check): Check => (x) => isObject(x) && Object.values(x).every
 
 const person = { id: str, name: str, plotId: str };
 const isState = shape({
-  v: oneOf(1), citySeed: num, size: num, t: int, plotId: str, at: orNull(shape({ x: num, y: num })),
+  v: oneOf(2), citySeed: num, size: num, t: int, plotId: str, at: orNull(shape({ x: num, y: num })),
   file: shape({ caseSeed: num, startsAt: int, endsAt: int, start: shape({ ...person, label: str }) }),
   people: dictOf(shape({ name: str, plotId: str, how: oneOf('case', 'testimony', 'clue', 'records', 'visit') })),
   clues: dictOf(shape({
@@ -174,6 +185,7 @@ const isState = shape({
     address: orNull(shape({ plotId: str, dwelling: int, label: str })), target: orNull(str), confirmed: bool,
   })),
   log: listOf(shape({ t: int, from: shape(person), text: str })),
+  acts: listOf(shape({ t: int, kind: oneOf('talk', 'search', 'staff', 'premises'), target: str })),
   over: oneOf(null, 'won', 'lost'),
 });
 

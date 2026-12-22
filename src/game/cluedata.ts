@@ -55,3 +55,11 @@ export const BUILDING_LINES: readonly string[] = [
 export const NEAR_LINES: readonly string[] = [
   '{p} lives near me. Comes and goes at all hours.', '{p} lives near here and has had some strange callers.',
 ];
+
+// How the street feels about the detective, from unnoticed to marked: all the player is ever told of the ring's alarm.
+export const MOOD_LINES: readonly string[] = [
+  'Nobody seems to have noticed you.',
+  'Word is getting round.',
+  'Doors are closing.',
+  'The whole street knows who you are.',
+];

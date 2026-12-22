@@ -185,7 +185,7 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
 
   /** Ask who is in, noting whom that shows a held clue to mean. */
   async function askWho(v: PlotView): Promise<WhoAnswer> {
-    const action = { kind: 'who', plotId: v.plotId, t: s!.t, held: Object.keys(s!.clues) } as const;
+    const action = { kind: 'who', plotId: v.plotId, t: s!.t, held: Object.keys(s!.clues), acts: s!.acts } as const;
     const answer = await deps.game(action);
     if (!dead) {
       commit(record(s!, action, answer));
@@ -268,7 +268,7 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
       // who first: it pins partial clues, and only those in may be spoken to
       const who = await askWho(v);
       if (![...who.homes, ...who.works].some((g) => g.people.some((p) => p.id === id))) { message = 'They have gone out.'; return; }
-      const action = { kind: 'talk', personId: id, held: Object.keys(s!.clues) } as const;
+      const action = { kind: 'talk', personId: id, held: Object.keys(s!.clues), t: s!.t, acts: s!.acts } as const;
       const answer = await deps.game(action);
       if (dead) return;
       commit(record(s!, action, answer));
@@ -278,7 +278,7 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
 
   function search(v: PlotView, dwelling: number): void {
     act(async () => {
-      const action = { kind: 'search', plotId: v.plotId, dwelling, identified: Object.keys(s!.people) } as const;
+      const action = { kind: 'search', plotId: v.plotId, dwelling, identified: Object.keys(s!.people), t: s!.t, acts: s!.acts } as const;
       const answer = await deps.game(action);
       if (dead) return;
       if ('refused' in answer) { message = answer.refused; return; }
@@ -301,7 +301,7 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
 
   function staffList(v: PlotView, businessId: string): void {
     act(async () => {
-      const action = { kind: 'staff', businessId, held: Object.keys(s!.clues) } as const;
+      const action = { kind: 'staff', businessId, held: Object.keys(s!.clues), t: s!.t, acts: s!.acts } as const;
       const answer = await deps.game(action);
       if (dead) return;
       commit(record(s!, action, answer));
@@ -487,7 +487,7 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
       if (!chain) { message = `You have no proven chain to ${st.people[id].name} yet.`; return; }
       const action = {
         kind: 'accuse', personId: id, chain,
-        confirmedClues: Object.values(st.clues).filter((c) => c.confirmed).map((c) => c.id),
+        confirmedClues: Object.values(st.clues).filter((c) => c.confirmed).map((c) => c.id), acts: st.acts,
       } as const;
       const answer = await deps.game(action);
       if (dead) return;

@@ -9,11 +9,11 @@ const start = (): CaseState => newState(file, 7, 4000);
 const note = (id: string, owner: string, about: string | null): ClueNote =>
   ({ id, what: `clue ${id}`, owner: who(owner), about: about === null ? null : who(about), firm: about === null ? 'Firm' : null, address: null });
 const searched = (s: CaseState, ...clues: ClueNote[]): CaseState =>
-  record(s, { kind: 'search', plotId: 'p', dwelling: 0, identified: [] }, { clues } as never);
+  record(s, { kind: 'search', plotId: 'p', dwelling: 0, identified: [], t: s.t, acts: s.acts }, { clues } as never);
 const talked = (s: CaseState, from: string, confirms: string[], names: string | null = null): CaseState =>
-  record(s, { kind: 'talk', personId: from, held: [] }, { from: who(from), text: 'Aye.', confirms, names: names === null ? null : who(names) });
+  record(s, { kind: 'talk', personId: from, held: [], t: s.t, acts: s.acts }, { from: who(from), text: 'Aye.', mood: '', confirms, names: names === null ? null : who(names) });
 const staff = (s: CaseState, clueId: string, person: string): CaseState =>
-  record(s, { kind: 'staff', businessId: 'b', held: [] }, { total: 1, people: [], identified: [{ clueId, person: who(person) }] });
+  record(s, { kind: 'staff', businessId: 'b', held: [], t: s.t, acts: s.acts }, { total: 1, people: [], mood: '', identified: [{ clueId, person: who(person) }] });
 
 describe('the clock', () => {
   it('starts on day 1 at 09:00 with the case-file person in the notebook', () => {
@@ -63,7 +63,7 @@ describe('the clock', () => {
   it('loses the case when a wrong accusation runs past the end', () => {
     const s = advance(start(), END - 540 - 2 * DAY - 60); // 22:00, two days short
     expect(s.over).toBeNull();
-    expect(record(s, { kind: 'accuse', personId: 'a', chain: [], confirmedClues: [] }, { won: false, reason: '' }).over).toBe('lost');
+    expect(record(s, { kind: 'accuse', personId: 'a', chain: [], confirmedClues: [], acts: [] }, { won: false, reason: '' }).over).toBe('lost');
   });
 
   it('charges each action its time', () => {
@@ -71,8 +71,8 @@ describe('the clock', () => {
     expect(talked(s, 'a', []).t).toBe(540 + 20);
     expect(searched(s).t).toBe(540 + 60);
     expect(staff(s, 'none', 'z').t).toBe(540 + 30);
-    expect(record(s, { kind: 'who', plotId: 'p', t: 540, held: [] }, { homes: [], works: [], identified: [] }).t).toBe(540);
-    expect(record(s, { kind: 'accuse', personId: 'a', chain: [], confirmedClues: [] }, { won: false, reason: '' }).t).toBe(540 + 3 * DAY);
+    expect(record(s, { kind: 'who', plotId: 'p', t: 540, held: [], acts: [] }, { homes: [], works: [], identified: [], mood: '' }).t).toBe(540);
+    expect(record(s, { kind: 'accuse', personId: 'a', chain: [], confirmedClues: [], acts: [] }, { won: false, reason: '' }).t).toBe(540 + 3 * DAY);
   });
 });
 
@@ -106,6 +106,34 @@ describe('the notebook', () => {
   });
 });
 
+describe('the action history', () => {
+  it('appends each talk, search and staff list, at the time it began', () => {
+    expect(start()).toMatchObject({ v: 2, acts: [] });
+    let s = talked(start(), 'x', []);
+    s = record(s, { kind: 'search', plotId: 'p', dwelling: 2, identified: [], t: s.t, acts: s.acts }, { clues: [], mood: '' } as never);
+    s = staff(s, 'none', 'z');
+    expect(s.acts).toEqual([{ t: 540, kind: 'talk', target: 'x' }, { t: 560, kind: 'search', target: 'p|2' }, { t: 620, kind: 'staff', target: 'b' }]);
+  });
+
+  it('appends nothing for a refused search, a look, an accusation or an action at night', () => {
+    const s = start();
+    expect(record(s, { kind: 'search', plotId: 'p', dwelling: 0, identified: [], t: s.t, acts: [] }, { refused: 'no', mood: '' }).acts).toEqual([]);
+    expect(record(s, { kind: 'who', plotId: 'p', t: 540, held: [], acts: [] }, { homes: [], works: [], identified: [], mood: '' }).acts).toEqual([]);
+    expect(record(s, { kind: 'accuse', personId: 'a', chain: [], confirmedClues: [], acts: [] }, { won: false, reason: '' }).acts).toEqual([]);
+    expect(talked({ ...s, t: DAY }, 'x', []).acts).toEqual([]);
+  });
+
+  it('saves and loads a long one, and refuses a version 1 save', () => {
+    let s = start();
+    for (let k = 0; k < 300; k++) s = talked({ ...s, t: 540 }, `p${k}`, []);
+    expect(s.acts.length).toBe(300);
+    expect(load(save(s), 7, 4000)).toEqual(s);
+    const { acts, ...old } = start();
+    expect(acts).toEqual([]);
+    expect(load(JSON.stringify({ ...old, v: 1 }), 7, 4000)).toBeNull();
+  });
+});
+
 describe('saving', () => {
   const played = (): CaseState => {
     let s = travel(start(), 'plot b', { x: 10.5, y: -3 }, 17);
@@ -124,9 +152,10 @@ describe('saving', () => {
     for (const bad of ['', 'nonsense', 'null', '[]', '{}', json.slice(0, -5)]) expect(load(bad, 7, 4000)).toBeNull();
     const s = played();
     const broken: unknown[] = [
-      { ...s, v: 2 }, { ...s, t: '1' }, { ...s, at: {} }, { ...s, over: 'maybe' }, { ...s, file: { ...s.file, start: null } },
+      { ...s, v: 1 }, { ...s, v: 3 }, { ...s, t: '1' }, { ...s, at: {} }, { ...s, over: 'maybe' }, { ...s, file: { ...s.file, start: null } },
       { ...s, people: { a: { name: 'x' } } }, { ...s, clues: { other: s.clues.c1 } }, { ...s, clues: { c1: { ...s.clues.c1, owner: null } } },
-      { ...s, log: {} },
+      { ...s, log: {} }, { ...s, acts: undefined }, { ...s, acts: {} }, { ...s, acts: [{ t: 540, kind: 'accuse', target: 'a' }] },
+      { ...s, acts: [{ t: '540', kind: 'talk', target: 'a' }] }, { ...s, acts: [{ t: 540, kind: 'talk' }] },
     ];
     for (const x of broken) expect(load(JSON.stringify(x), 7, 4000), JSON.stringify(x).slice(0, 80)).toBeNull();
   });

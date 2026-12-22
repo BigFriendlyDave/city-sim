@@ -3,9 +3,11 @@ import { homeView } from '../homes/query';
 import { dwellingLabel, personIndex, plotIndex, staffList } from '../people/query';
 import { personId, personName } from '../people/register';
 import type { Population } from '../people/types';
+import { MOOD_LINES } from './cluedata';
 import { cluesAt, clueNames, hasCause, identify, talk, tieOfClue, type ClueName } from './evidence';
+import { heatAt, moodStep } from './heat';
 import type {
-  CaseFile, ClueNote, DebugRing, GameAction, Identified, Named, SearchAnswer, StaffAnswer, TalkAnswer, Verdict, WhoAnswer,
+  Act, CaseFile, ClueNote, DebugRing, GameAction, Identified, Named, SearchAnswer, StaffAnswer, TalkAnswer, Verdict, WhoAnswer,
 } from './protocol';
 import { usuallyIn, whereIs } from './routine';
 import type { Ring } from './types';
@@ -62,7 +64,7 @@ function worksOf(city: City, pop: Population): Works {
   return c;
 }
 
-function who(city: City, pop: Population, ring: Ring, plotId: string, t: number, held: string[]): WhoAnswer {
+function who(city: City, pop: Population, ring: Ring, plotId: string, t: number, held: string[]): Omit<WhoAnswer, 'mood'> {
   const pi = plotIndex(city, pop, plotId);
   if (pi < 0) throw new Error(`no such plot ${plotId}`);
   // those seen in each dwelling, and at work for each name of firm
@@ -95,7 +97,7 @@ function who(city: City, pop: Population, ring: Ring, plotId: string, t: number,
 }
 
 /** The whole list, however long: a member past a cut-off could never be picked out. */
-function staff(city: City, pop: Population, ring: Ring, businessId: string, held: string[]): StaffAnswer {
+function staff(city: City, pop: Population, ring: Ring, businessId: string, held: string[]): Omit<StaffAnswer, 'mood'> {
   const list = staffList(city, pop, businessId, pop.count);
   const name = city.businesses.find((b) => b.id === businessId)?.name;
   const shown = list.people.map((p) => personIndex(city, pop, p.id));
@@ -104,7 +106,7 @@ function staff(city: City, pop: Population, ring: Ring, businessId: string, held
   return { ...list, identified: identified(city, pop, ring, held, shownFor) };
 }
 
-function say(city: City, pop: Population, ring: Ring, id: string, held: string[]): TalkAnswer {
+function say(city: City, pop: Population, ring: Ring, id: string, held: string[]): Omit<TalkAnswer, 'mood'> {
   const i = personIndex(city, pop, id);
   if (i < 0) throw new Error(`no such person ${id}`);
   const t = talk(city, pop, ring, i, held);
@@ -115,7 +117,10 @@ function say(city: City, pop: Population, ring: Ring, id: string, held: string[]
   };
 }
 
-function search(city: City, pop: Population, ring: Ring, plotId: string, dwelling: number, known: string[]): SearchAnswer {
+/** A search answer but for the mood. */
+type Found = SearchAnswer extends infer A ? (A extends unknown ? Omit<A, 'mood'> : never) : never;
+
+function search(city: City, pop: Population, ring: Ring, plotId: string, dwelling: number, known: string[]): Found {
   const view = homeView(city, pop, plotId, dwelling);
   if (!view) return { refused: 'There is no such home.' };
   const pi = plotIndex(city, pop, plotId);
@@ -168,11 +173,13 @@ function debugRing(city: City, pop: Population, ring: Ring): DebugRing {
 
 /** Answer any action but `newCase`, which the worker handles by building the ring. */
 export function play(city: City, pop: Population, ring: Ring, a: Exclude<GameAction, { kind: 'newCase' }>): unknown {
+  // from the history up to last night alone, so it says nothing of the action being answered
+  const mood = (at: { t: number; acts: Act[] }): string => MOOD_LINES[moodStep(heatAt(city, pop, ring, at.acts, at.t))];
   switch (a.kind) {
-    case 'who': return who(city, pop, ring, a.plotId, a.t, a.held);
-    case 'talk': return say(city, pop, ring, a.personId, a.held);
-    case 'search': return search(city, pop, ring, a.plotId, a.dwelling, a.identified);
-    case 'staff': return staff(city, pop, ring, a.businessId, a.held);
+    case 'who': return { ...who(city, pop, ring, a.plotId, a.t, a.held), mood: mood(a) };
+    case 'talk': return { ...say(city, pop, ring, a.personId, a.held), mood: mood(a) };
+    case 'search': return { ...search(city, pop, ring, a.plotId, a.dwelling, a.identified), mood: mood(a) };
+    case 'staff': return { ...staff(city, pop, ring, a.businessId, a.held), mood: mood(a) };
     case 'debugRing': return debugRing(city, pop, ring);
     case 'accuse': return accuse(city, pop, ring, a.personId, a.chain, a.confirmedClues);
     default: throw new Error(`unknown game action ${String((a as { kind: unknown }).kind)}`);
