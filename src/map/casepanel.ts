@@ -17,7 +17,7 @@ import type { HomeSearch } from './ui';
 export interface CaseDeps {
   game<A extends GameAction>(action: A): Promise<AnswerOf<A>>;
   plan(from: Vec2, to: Vec2): Promise<Journey | null>;
-  residents(plotId: string): Promise<{ label: string; dwelling: number; people: unknown[] }[]>;
+  residents(plotId: string): Promise<{ label: string; dwelling: number; people: { id: string }[] }[]>;
   openPlot(plotId: string): void;
   showPerson(id: string): void;
   showSearch(search: HomeSearch): void;
@@ -70,7 +70,7 @@ const note = (text: string, cls = 'note'): HTMLParagraphElement => el('p', { cls
 interface PlotView {
   plotId: string;
   journey?: Journey | null | 'planning';
-  homes?: { label: string; dwelling: number }[];
+  homes?: { label: string; dwelling: number; people: { id: string }[] }[];
   who?: WhoAnswer;
   staff: Record<string, StaffAnswer>;
   said?: TalkAnswer;
@@ -95,6 +95,10 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
   let abandoning = false;
   let accused = '';
   let saidOpen = false;
+  /** The saved case's ring is not the one this city now gives: the save is dropped and only a new case is offered. */
+  let stale: number | null = null;
+  /** A saved case is not shown until the worker has confirmed that it still matches. */
+  let checking = false;
   /** Settles once the worker holds the ring of the saved case: no action goes before it. */
   let ready: Promise<unknown> = Promise.resolve();
 
@@ -103,8 +107,18 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
     s = text === null ? null : load(text, city.seed, size);
   } catch { /* no storage: the case lasts as long as the page */ }
   if (s) {
-    ready = deps.game({ kind: 'newCase', caseSeed: s.file.caseSeed });
-    ready.catch(fail);
+    const saved = s.file;
+    checking = true;
+    ready = deps.game({ kind: 'newCase', caseSeed: saved.caseSeed }).then((file) => {
+      checking = false;
+      if (dead) return;
+      if (file.start.id === saved.start.id) { render(); return; }
+      s = null;
+      stale = saved.caseSeed;
+      try { localStorage.removeItem(key); } catch { /* as above */ }
+      render();
+    });
+    ready.catch((e) => { checking = false; fail(e); });
   }
 
   function fail(e: unknown): void {
@@ -176,6 +190,7 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
       const file = await deps.game({ kind: 'newCase', caseSeed });
       if (dead) return;
       commit(newState(file, city.seed, size));
+      stale = null;
       view = null;
       accused = '';
       deps.drawRoute(null);
@@ -301,13 +316,21 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
 
   function renderBox(): void {
     if (!box) return;
+    // rebuilding must not move the reader: the building panel is what scrolls
+    const host = box.parentElement, top = host?.scrollTop ?? 0;
+    fillBox(box);
+    if (host) host.scrollTop = top;
+  }
+
+  function fillBox(box: HTMLElement): void {
     box.textContent = '';
-    if (panel.hidden || !s || !plot || !view) return;
+    box.classList.remove('homes');
+    if (panel.hidden || checking || !s || !plot || !view) return;
     const v = view;
     box.append(el('h3', { text: 'Case' }));
     const can = canAct(s);
     if (!can.ok) box.append(note(can.reason, 'note warn'));
-    if (message && where === 'box') box.append(note(message, 'note warn'));
+    if (message && where === 'box' && (can.ok || message !== can.reason)) box.append(note(message, 'note warn'));
 
     if (v.plotId !== s.plotId) {
       box.append(button('Go here', () => goHere(v), { cls: 'gobtn', disabled: !can.ok }));
@@ -324,23 +347,25 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
 
     box.append(note('You are here.'));
     box.append(button('Who’s in', () => act(async () => { await askWho(v); }), { cls: 'whobtn', disabled: !can.ok }));
-    if (v.who) box.append(whoList(v, v.who));
     if (v.said) {
-      box.append(el('p', { cls: 'said' }, `${v.said.from.name}: ${v.said.text}`));
-      if (v.said.confirms.length) box.append(note('That confirms what you hold.'));
+      const said = el('div', { cls: 'said' }, el('p', {}, `${v.said.from.name}: ${v.said.text}`));
+      if (v.said.confirms.length) said.append(note('That confirms what you hold.'));
+      box.append(said);
     }
+    if (v.who) box.append(whoList(v, v.who));
 
     loadHomes(v);
     if (v.homes?.length) {
+      box.classList.add('homes'); // these rows stand in for the panel's own list of flats
       box.append(el('h3', { text: 'Homes' }));
-      // the page can tell only the building; the worker judges the home itself
-      const cause = Object.values(s.people).some((p) => p.plotId === v.plotId);
-      if (!cause) box.append(note('You have no cause to search here: nobody you know of lives in this building.'));
+      const known = s.people;
+      const cause = v.homes.map((h) => h.people.some((p) => known[p.id]));
+      if (cause.includes(false)) box.append(note('You have no cause to search a home unless someone you know of lives in it.'));
       const ul = el('ul');
-      for (const h of v.homes) {
+      v.homes.forEach((h, i) => {
         ul.append(el('li', {}, `${h.label} `, button('Search', () => search(v, h.dwelling),
-          { cls: 'search', disabled: !can.ok || !cause, data: { dwelling: String(h.dwelling), label: h.label } })));
-      }
+          { cls: 'search', disabled: !can.ok || !cause[i], data: { dwelling: String(h.dwelling), label: h.label } })));
+      });
       box.append(ul);
     }
 
@@ -464,11 +489,17 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
     const scroll = panel.scrollTop;
     panel.textContent = '';
     panel.append(el('h2', { text: 'The case' }));
-    if (!s) {
+    if (!s && stale !== null) {
+      const next = stale + 1;
+      panel.append(el('p', { id: 'casemsg', cls: 'warn', text: 'This case no longer matches the city; start a new case.' }),
+        button('New case', () => startCase(next), { id: 'casenew' }));
+      return;
+    }
+    if (!s || checking) {
       panel.append(note(message || 'Opening the case file…', message ? 'note warn' : 'note'));
       return;
     }
-    const left = Math.max(0, dayOf(s.file.endsAt) - dayOf(s.t));
+    const left = s.over === 'lost' ? 0 : Math.max(0, dayOf(s.file.endsAt) - dayOf(s.t) + 1);
     panel.append(el('p', { id: 'casetime', text: `Day ${dayOf(s.t)}, ${timeOfDay(s.t)} — ${left} ${left === 1 ? 'day' : 'days'} left` }));
     panel.append(el('p', { id: 'caseplace' }, 'You are at ', plotLink(s.plotId)));
     const f = s.file.start;
@@ -479,7 +510,8 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
     const now = s;
     panel.append(el('div', { cls: 'row' },
       button('Wait until morning', () => void run(async () => {
-        commit(waitUntilMorning(s!));
+        if (!s) return;
+        commit(waitUntilMorning(s));
         await refreshWho();
       }, 'panel'), { id: 'casewait', disabled: s.over !== null }),
       button(abandoning ? 'Abandon this case?' : 'New case', () => {
@@ -495,7 +527,7 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
       panel.hidden = !panel.hidden;
       if (panel.hidden) deps.drawRoute(null);
       render();
-      if (!panel.hidden && !s) startCase(0);
+      if (!panel.hidden && !s && stale === null) startCase(0);
     },
     renderPlot(p, b) {
       plot = p;

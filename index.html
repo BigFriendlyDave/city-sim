@@ -79,7 +79,9 @@
       #casetime { font-weight: 600; }
       #caseplot { border-bottom: 1px solid #e3dfd0; padding-bottom: 8px; margin-bottom: 8px; }
       #caseplot:empty { display: none; }
-      #caseplot .stafflist, #caseplot .wholist { max-height: 200px; overflow: auto; }
+      #caseplot .stafflist { max-height: 200px; overflow: auto; }
+      #caseplot .said { position: sticky; top: -10px; background: #fffdf7; padding: 2px 0; }
+      #caseplot.homes ~ .units { display: none; }
       #floorplan .cluetag { font-size: 11px; font-weight: 600; background: #d2461e; color: #fff; border-radius: 3px; padding: 0 4px; }
       #floorplan .cluebtn { font: inherit; text-align: left; background: #fbeee4; border: 1px solid #d2461e; border-radius: 4px; padding: 1px 6px; cursor: pointer; }
       #floorplan .cluebtn.held { background: #f4f1e6; border-color: #d6d1c0; cursor: default; }

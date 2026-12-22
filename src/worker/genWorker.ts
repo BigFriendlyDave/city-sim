@@ -87,6 +87,10 @@ const answerGame = (m: Extract<GenRequest, { type: 'game' }>): void => {
       a = caseFile(city, p, ring);
     } else {
       if (!ring) throw new Error('no case has been started');
+      // the ring's secret: for development and the end-to-end test on this machine, never the live page
+      if (m.action.kind === 'debugRing' && !(import.meta.env.DEV || ['127.0.0.1', 'localhost'].includes(globalThis.location?.hostname))) {
+        throw new Error('not available');
+      }
       a = play(city, p, ring, m.action);
     }
     scope.postMessage({ type: 'gameAnswer', jobId: m.jobId, reqId: m.reqId, answer: a });

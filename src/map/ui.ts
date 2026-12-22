@@ -619,7 +619,7 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
         const list = el('ul', undefined, 'units');
         for (const l of lines) { const li = el('li'); li.textContent = l; list.append(li); }
         if (lines.length > SUBUNIT_COLLAPSE_OVER) {
-          const d = el('details');
+          const d = el('details', undefined, 'units');
           const sum = el('summary');
           sum.textContent = `${lines.length} flats`;
           d.append(sum, list);

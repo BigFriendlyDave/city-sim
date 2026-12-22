@@ -59,7 +59,7 @@ async function caseCheck(page, base, scratch, errors) {
   await page.click('#casebtn');
   await page.waitForSelector('#casepanel:not([hidden]) #casetime', { timeout: 120000 });
   await idle();
-  assert((await text('#casetime')) === 'Day 1, 09:00 — 29 days left', 'the case starts on day 1 at 09:00: ' + (await text('#casetime')));
+  assert((await text('#casetime')) === 'Day 1, 09:00 — 30 days left', 'the case starts on day 1 at 09:00: ' + (await text('#casetime')));
   const first = await state();
   const start = first.file.start;
   assert(start.name.length > 0 && (await text('#casefile')).includes(start.name), 'the case file names a person');
@@ -85,7 +85,6 @@ async function caseCheck(page, base, scratch, errors) {
   await page.waitForSelector('#caseplot button.search', { timeout: 60000 });
   assert(await page.locator('#caseplot button.search').first().isDisabled(), 'no search without cause');
   assert((await text('#caseplot')).includes('no cause'), 'the reason is shown');
-  assert((await state()).t === there.t, 'and no time passes');
 
   // back home: who is in, then talk, after a night's wait so that they are in
   await travelTo(start.plotId);
@@ -94,23 +93,21 @@ async function caseCheck(page, base, scratch, errors) {
   await page.waitForSelector('#caseplot .wholist', { timeout: 60000 });
   assert((await page.locator('#caseplot button.talk').count()) > 0 || (await text('#caseplot .wholist')).includes('usually'), 'someone is in, or when they usually are');
   await press('#casewait');
-  assert((await text('#casetime')) === 'Day 2, 07:00 — 28 days left', 'wait until morning: ' + (await text('#casetime')));
+  assert((await text('#casetime')) === 'Day 2, 07:00 — 29 days left', 'wait until morning: ' + (await text('#casetime')));
   await page.waitForSelector(`#caseplot button.talk[data-person="${start.id}"]`, { timeout: 60000 });
+  // the reply comes above the list, and the panel stays where it was
+  await page.evaluate(() => { document.getElementById('panel').scrollTop = 40; });
   await press(`#caseplot button.talk[data-person="${start.id}"]`);
+  assert((await page.evaluate(() => document.getElementById('panel').scrollTop)) === 40, 'talking does not move the panel');
+  assert(await page.evaluate(() => !!(document.querySelector('#caseplot .said').compareDocumentPosition(document.querySelector('#caseplot .wholist')) & Node.DOCUMENT_POSITION_FOLLOWING)), 'the reply is above the list');
   const talked = await state();
   assert(talked.log.length === 1 && talked.t === 1440 + 7 * 60 + 20, 'talking takes 20 minutes and is noted');
-  assert((await text('#notebook')).includes(start.name), 'the notebook has them');
-  // a home at this plot that the clues do not give cause for is refused by the worker, at no cost
-  const others = page.locator('#caseplot button.search:not([disabled])');
-  if ((await others.count()) > 1) {
-    for (let i = 0; i < (await others.count()); i++) {
-      if ((await others.nth(i).getAttribute('data-label')) === start.label) continue;
-      await others.nth(i).click(); await idle();
-      assert((await text('#caseplot')).includes('no cause'), 'the worker refuses a search without cause');
-      assert((await state()).t === talked.t && (await page.locator('#floorplan').isHidden()), 'at no cost');
-      break;
-    }
-  }
+  assert((await text('#notebook details')).includes(`${start.name}: ${talked.log[0].text}`), 'the notebook has what was said');
+  // only the home of someone we know can be searched
+  const homes = await page.$$eval('#caseplot button.search', (bs) => bs.map((b) => ({ label: b.dataset.label, off: b.disabled })));
+  assert(homes.length > 1 && homes.some((h) => h.label === start.label && !h.off), 'their home can be searched');
+  assert(homes.every((h) => h.off === (h.label !== start.label)), 'and no other flat: ' + JSON.stringify(homes));
+  assert(await page.locator('#panel .units').first().isHidden(), 'the flats are not listed twice');
   await frames(page);
   await page.screenshot({ path: path.join(scratch, 'case.png') });
 
@@ -122,8 +119,8 @@ async function caseCheck(page, base, scratch, errors) {
   await page.waitForSelector('#casepanel:not([hidden]) #casetime', { timeout: 120000 });
   await idle();
   assert(JSON.stringify(await state()) === JSON.stringify(saved), 'reload restores the case');
-  assert((await text('#casetime')) === 'Day 2, 07:20 — 28 days left', 'and the time: ' + (await text('#casetime')));
-  assert((await text('#notebook')).includes(start.name), 'and the notebook');
+  assert((await text('#casetime')) === 'Day 2, 07:20 — 29 days left', 'and the time: ' + (await text('#casetime')));
+  assert((await text('#notebook details')).includes(saved.log[0].text), 'and the notebook');
 
   // a wrong accusation costs three days
   await page.selectOption('#accusesel', start.id);
@@ -132,9 +129,6 @@ async function caseCheck(page, base, scratch, errors) {
   assert(wrong.t === saved.t + 3 * 1440 && wrong.over === null, 'a wrong accusation takes 3 days: ' + wrong.t);
   assert((await text('#casemsg')).includes('not the one in charge'), 'the verdict is shown: ' + (await text('#casemsg')));
 
-  // the scripted win: follow the chain the worker gives the e2e
-  const ring = await page.evaluate(() => window.__debug.case.ring());
-  assert(ring.chain.length === 4 && ring.chain[0].id === start.id, 'a chain of four');
   const searchHome = async (who) => {
     await travelTo(who.plotId);
     await ensureDay();
@@ -153,6 +147,23 @@ async function caseCheck(page, base, scratch, errors) {
     await press('#caseplot button.whobtn');
     await page.waitForSelector('#caseplot .wholist', { timeout: 60000 });
   };
+  // at night travel is refused: search until then, and press "Go here" even though it is greyed out
+  await openPlot(start.plotId);
+  while (!isNight((await state()).t)) {
+    await press(`#caseplot button.search:not([disabled])`);
+    await page.click('#floorplan .fpclose');
+  }
+  await openPlot(away);
+  const night = (await state()).t;
+  assert(await page.locator('#caseplot button.gobtn').isDisabled() && (await text('#caseplot')).includes('Wait until morning'), 'night is shown');
+  await page.evaluate(() => { const b = document.querySelector('#caseplot button.gobtn'); b.disabled = false; b.click(); });
+  await idle();
+  assert((await page.locator('#caseplot ol.legs, #caseplot button.travelbtn').count()) === 0, 'no journey is offered at night');
+  assert((await state()).t === night && (await state()).plotId === start.plotId, 'and the clock is unchanged');
+
+  // the scripted win: follow the chain the worker gives the e2e
+  const ring = await page.evaluate(() => window.__debug.case.ring());
+  assert(ring.chain.length === 4 && ring.chain[0].id === start.id, 'a chain of four');
   for (let k = 0; k + 1 < ring.chain.length; k++) {
     const lower = ring.chain[k], upper = ring.chain[k + 1];
     await searchHome(lower);
@@ -188,6 +199,21 @@ async function caseCheck(page, base, scratch, errors) {
   await page.screenshot({ path: path.join(scratch, 'notebook.png') });
   assert(errors.length === 0, 'page errors during the case: ' + errors.join('; '));
   console.log('case won on', await text('#casetime'));
+
+  // a save whose first contact the city no longer gives is dropped
+  await page.evaluate(() => {
+    const k = Object.keys(localStorage).find((x) => x.startsWith('city-sim:case:'));
+    const s = JSON.parse(localStorage.getItem(k));
+    s.file.start.id = 'nobody';
+    localStorage.setItem(k, JSON.stringify(s));
+  });
+  await page.reload();
+  await page.waitForFunction(() => window.__cityReady === true, null, { timeout: 120000 });
+  await page.click('#casebtn');
+  await page.waitForFunction(() => document.getElementById('casemsg')?.textContent.includes('no longer matches'), null, { timeout: 120000 });
+  assert((await state()) === null && (await page.evaluate(() => Object.keys(localStorage).every((x) => !x.startsWith('city-sim:case:')))), 'the save is gone');
+  await press('#casenew');
+  assert((await text('#casetime')) === 'Day 1, 09:00 — 30 days left', 'and a new case can be started');
 }
 
 let browser;

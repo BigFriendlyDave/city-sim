@@ -507,8 +507,8 @@ window.__debug = {
   },
 };
 
-// the ring can be read only by tests and in development: the page otherwise never holds it
-if (import.meta.env.DEV || params.has('e2e')) {
+// the ring can be read only in development and by tests on this machine: never on the live page
+if (import.meta.env.DEV || (params.has('e2e') && ['127.0.0.1', 'localhost'].includes(location.hostname))) {
   window.__debug.case = { state: () => caseNow?.state() ?? null, ring: () => client.game({ kind: 'debugRing' }) };
 }
 
