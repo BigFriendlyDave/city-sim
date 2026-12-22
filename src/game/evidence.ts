@@ -53,6 +53,14 @@ export function tieOfClue(ring: Ring, id: string): number {
   return findClue(ring, id)?.tie ?? -1;
 }
 
+/** What a clue names, or null for an unknown id. */
+export function clueNames(city: City, pop: Population, ring: Ring, id: string): ClueName | null {
+  const found = findClue(ring, id);
+  if (!found) return null;
+  const { lower, upper } = ring.ties[found.tie];
+  return found.way === 'down' ? { kind: 'person', index: lower } : indirect(city, pop, upper);
+}
+
 /** A fixed uint32 for one question in one case. */
 const roll = (city: City, ring: Ring, label: string): number =>
   deriveSeed((deriveSeed(city.seed, 'evidence') ^ Math.imul(ring.caseSeed + 1, 0x9e3779b1)) >>> 0, label);

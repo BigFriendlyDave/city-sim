@@ -3,7 +3,7 @@ import { homeView } from '../homes/query';
 import { dwellingLabel, personIndex, plotIndex, staffList } from '../people/query';
 import { personId, personName } from '../people/register';
 import type { Population } from '../people/types';
-import { cluesAt, hasCause, identify, talk, tieOfClue } from './evidence';
+import { cluesAt, clueNames, hasCause, identify, talk, tieOfClue, type ClueName } from './evidence';
 import type {
   CaseFile, ClueNote, GameAction, Identified, Named, SearchAnswer, StaffAnswer, TalkAnswer, Verdict, WhoAnswer,
 } from './protocol';
@@ -29,12 +29,17 @@ export function caseFile(city: City, pop: Population, ring: Ring): CaseFile {
   };
 }
 
-/** Which held clues the people shown in one answer (and only they) let the player pin on someone. */
-function identified(city: City, pop: Population, ring: Ring, held: string[], shown: number[]): Identified[] {
+/**
+ * Which held clues this answer lets the player pin on someone. `shownFor` gives the people it showed that could answer
+ * a clue of that kind: each kind is settled only in its own way, and only by those in the answer.
+ */
+function identified(city: City, pop: Population, ring: Ring, held: string[], shownFor: (names: ClueName) => number[]): Identified[] {
   const out: Identified[] = [];
   for (const clueId of held) {
+    const names = clueNames(city, pop, ring, clueId);
+    if (!names) continue;
+    const shown = shownFor(names);
     const i = identify(pop, ring, clueId, shown);
-    // a full name is identified without being seen, but this answer may only speak of those in it
     if (i !== null && shown.includes(i)) out.push({ clueId, person: named(city, pop, i) });
   }
   return out;
@@ -60,13 +65,15 @@ function worksOf(city: City, pop: Population): Works {
 function who(city: City, pop: Population, ring: Ring, plotId: string, t: number, held: string[]): WhoAnswer {
   const pi = plotIndex(city, pop, plotId);
   if (pi < 0) throw new Error(`no such plot ${plotId}`);
-  const shown: number[] = [];
-  const listed = (i: number): { id: string; name: string } => { shown.push(i); return { id: personId(city, pop, i), name: personName(pop, i) }; };
+  // those seen in each dwelling, and at work for each name of firm
+  const inHome: number[][] = [], atFirm = new Map<string, number[]>();
+  const listed = (i: number, shown: number[]): { id: string; name: string } => { shown.push(i); return { id: personId(city, pop, i), name: personName(pop, i) }; };
   const homes: WhoAnswer['homes'] = [];
   for (let k = pop.homeKey[pi]; k < pop.homeKey[pi + 1]; k++) {
-    const people: { id: string; name: string }[] = [], lines = new Set<string>();
+    const people: { id: string; name: string }[] = [], lines = new Set<string>(), shown: number[] = [];
+    inHome.push(shown);
     for (let i = pop.homeStart[k]; i < pop.homeStart[k + 1]; i++) {
-      if (whereIs(city, pop, i, t) === 'home') people.push(listed(i));
+      if (whereIs(city, pop, i, t) === 'home') people.push(listed(i, shown));
       else lines.add(usuallyIn(pop, i, 'home'));
     }
     const dwelling = k - pop.homeKey[pi];
@@ -74,17 +81,27 @@ function who(city: City, pop: Population, ring: Ring, plotId: string, t: number,
   }
   const { staff, atPlot } = worksOf(city, pop);
   const works = (atPlot.get(plotId) ?? []).map((b) => {
-    const people = staff[b].filter((i) => whereIs(city, pop, i, t) === 'work').map(listed);
+    const name = city.businesses[b].name;
+    let shown = atFirm.get(name);
+    if (!shown) atFirm.set(name, (shown = []));
+    const people = staff[b].filter((i) => whereIs(city, pop, i, t) === 'work').map((i) => listed(i, shown));
     const lines = people.length ? [] : [...new Set(staff[b].map((i) => usuallyIn(pop, i, 'work')).filter((l) => l !== 'never'))];
-    return { businessId: city.businesses[b].id, name: city.businesses[b].name, people, usuallyIn: lines };
+    return { businessId: city.businesses[b].id, name, people, usuallyIn: lines };
   });
-  return { homes, works, identified: identified(city, pop, ring, held, shown) };
+  const shownFor = (n: ClueName): number[] =>
+    n.kind === 'firm' ? atFirm.get(city.businesses[n.business].name) ?? []
+      : n.kind === 'address' && n.plotIndex === pi ? inHome[n.dwelling] ?? [] : [];
+  return { homes, works, identified: identified(city, pop, ring, held, shownFor) };
 }
 
 /** The whole list, however long: a member past a cut-off could never be picked out. */
 function staff(city: City, pop: Population, ring: Ring, businessId: string, held: string[]): StaffAnswer {
   const list = staffList(city, pop, businessId, pop.count);
-  return { ...list, identified: identified(city, pop, ring, held, list.people.map((p) => personIndex(city, pop, p.id))) };
+  const name = city.businesses.find((b) => b.id === businessId)?.name;
+  const shown = list.people.map((p) => personIndex(city, pop, p.id));
+  // a firm clue gives only the firm's name: the list of any business so called will do
+  const shownFor = (n: ClueName): number[] => (n.kind === 'firm' && city.businesses[n.business].name === name ? shown : []);
+  return { ...list, identified: identified(city, pop, ring, held, shownFor) };
 }
 
 function say(city: City, pop: Population, ring: Ring, id: string, held: string[]): TalkAnswer {

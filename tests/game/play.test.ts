@@ -1,14 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { cluesAt } from '../../src/game/evidence';
+import type { Vec2 } from '../../src/core/geom';
+import { cluesAt, tieOfClue } from '../../src/game/evidence';
 import { caseFile, play } from '../../src/game/play';
 import type { AnswerOf, GameAction, SearchAnswer, StaffAnswer, WhoAnswer } from '../../src/game/protocol';
 import { buildRing } from '../../src/game/ring';
 import { whereIs } from '../../src/game/routine';
-import { advance, canAct, chainTo, newState, provenTies, record, travel, waitUntilMorning, type CaseState } from '../../src/game/state';
+import { advance, canAct, chainTo, load, newState, provenTies, record, save, travel, waitUntilMorning, type CaseState } from '../../src/game/state';
 import type { Ring } from '../../src/game/types';
 import { generateCity } from '../../src/gen/city';
 import { personIndex, plotIndex } from '../../src/people/query';
 import { buildPopulation } from '../../src/people/population';
+import { buildJourneyGraph, planJourney } from '../../src/transit/planner';
 import { personId } from '../../src/people/register';
 
 const SEED = 2, SIZE = 3000;
@@ -27,62 +29,89 @@ const when = (i: number, where: 'home' | 'work'): number => {
   throw new Error('never');
 };
 
-/** Plays a case as the page would, knowing only the answers. */
-function playThrough(ring: Ring): CaseState {
-  let s = newState(caseFile(city, pop, ring), SEED, SIZE);
+const graph = buildJourneyGraph(city);
+/** The middle of a plot's frontage. */
+const front = (plotId: string): Vec2 => {
+  const [a, b] = city.plots[plotIndex(city, pop, plotId)].footprint;
+  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+};
+
+/** Plays a case as the page would: travelling to each place and knowing only the answers. */
+function playThrough(ring: Ring): { s: CaseState; fractions: number } {
+  let s = newState(caseFile(city, pop, ring), SEED, SIZE), fractions = 0;
   const act = <A extends Exclude<GameAction, { kind: 'newCase' }>>(a: A): AnswerOf<A> => {
     if (!canAct(s).ok) s = waitUntilMorning(s);
     const answer = ask(ring, a);
     s = record(s, a, answer);
     return answer;
   };
+  const go = (plotId: string): void => {
+    if (s.plotId === plotId) return;
+    if (!canAct(s).ok) s = waitUntilMorning(s);
+    const to = front(plotId), j = planJourney(graph, s.at ?? front(s.plotId), to)!;
+    if (!Number.isInteger(j.minutes)) fractions++;
+    s = travel(s, plotId, to, j.minutes);
+  };
   const held = (): string[] => Object.keys(s.clues);
-  /** Ask who is in at a person's home at an hour when they are, and talk to them. */
-  const confront = (id: string): void => {
-    const i = personIndex(city, pop, id);
-    s = advance(s, Math.max(0, when(i, 'home') - (s.t % 10080)));
-    for (let tries = 0; tries < 2000; tries++, s = advance(s, 60)) {
+  /** Wait at a plot, asking each hour who is in, until `done`. */
+  const watch = (plotId: string, done: (w: WhoAnswer) => boolean): void => {
+    go(plotId);
+    for (let hours = 0; hours < 14 * 24; hours++, s = advance(s, 60)) {
       if (!canAct(s).ok) s = waitUntilMorning(s);
-      const w = act({ kind: 'who', plotId: plotOf(i), t: s.t, held: held() });
-      if (w.homes.some((h) => h.people.some((p) => p.id === id))) { act({ kind: 'talk', personId: id, held: held() }); return; }
+      if (done(act({ kind: 'who', plotId, t: s.t, held: held() }))) return;
     }
-    throw new Error(`never found ${id}`);
+    throw new Error(`nothing seen at ${plotId}`);
   };
   const searched = new Set<string>();
-  for (let round = 0; round < 8; round++) {
+  for (let round = 0; round < 8 && !chainTo(s, idOf(ring.boss)); round++) {
     for (const id of Object.keys(s.people)) {
+      if (chainTo(s, idOf(ring.boss))) break;
       const i = personIndex(city, pop, id), home = `${plotOf(i)}|${pop.dwelling[i]}`;
       if (searched.has(home)) continue;
       searched.add(home);
+      go(plotOf(i));
       found(act({ kind: 'search', plotId: plotOf(i), dwelling: pop.dwelling[i], identified: Object.keys(s.people) }));
     }
     for (const c of Object.values(s.clues)) {
       if (c.about || c.target) continue;
       if (c.firm) {
-        for (const b of city.businesses.filter((x) => x.name === c.firm)) act({ kind: 'staff', businessId: b.id, held: held() });
-      } else {
-        for (let t = s.t; !s.clues[c.id].target && t < s.t + 14 * 1440; t += 60) act({ kind: 'who', plotId: c.address!.plotId, t, held: held() });
-      }
+        for (const b of city.businesses.filter((x) => x.name === c.firm)) {
+          if (s.clues[c.id].target) break;
+          go(b.plotId);
+          act({ kind: 'staff', businessId: b.id, held: held() });
+        }
+      } else watch(c.address!.plotId, () => s.clues[c.id].target !== null);
       expect(s.clues[c.id].target, c.what).not.toBeNull();
     }
-    for (const c of Object.values(s.clues)) if (!c.confirmed) confront(c.owner.id);
+    for (const c of Object.values(s.clues)) {
+      if (c.confirmed) continue;
+      const id = c.owner.id;
+      watch(c.owner.plotId, (w) => w.homes.some((h) => h.people.some((p) => p.id === id)));
+      act({ kind: 'talk', personId: id, held: held() });
+    }
+    // the page reloads mid-case
+    const again = load(save(s), SEED, SIZE);
+    expect(again).toEqual(s);
+    s = again!;
   }
-  return s;
+  return { s, fractions };
 }
 
 describe('a case played through the worker answers', () => {
   for (const caseSeed of [0, 1, 2]) {
-    it(`case ${caseSeed} can be won`, () => {
+    it(`case ${caseSeed} can be won in time`, () => {
       const ring = buildRing(city, pop, caseSeed);
-      let s = playThrough(ring);
+      let { s, fractions } = playThrough(ring);
+      expect(fractions).toBeGreaterThan(0);
       const boss = idOf(ring.boss);
       const chain = chainTo(s, boss)!;
       expect(chain.length).toBe(4);
       expect(chain[0]).toBe(idOf(ring.start));
       const a = { kind: 'accuse', personId: boss, chain, confirmedClues: Object.values(s.clues).filter((c) => c.confirmed).map((c) => c.id) } as const;
-      // the case may have run long in this clumsy player: give it its day back to accuse
-      s = { ...s, over: null, t: 1440 + 600 };
-      expect(record(s, a, ask(ring, a)).over).toBe('won');
+      if (!canAct(s).ok) s = waitUntilMorning(s);
+      s = record(s, a, ask(ring, a));
+      expect(s.over).toBe('won');
+      expect(s.t).toBeLessThan(s.file.endsAt);
       // every proven tie is a real one
       for (const t of provenTies(s)) {
         const x = personIndex(city, pop, t.a), y = personIndex(city, pop, t.b);
@@ -142,17 +171,41 @@ describe('the answers', () => {
     expect(checked).toBeGreaterThan(0);
   });
 
-  it('identifies from who is in only when the person is among them', () => {
-    const clue = startSearch().clues.find((c) => !c.about)!;
-    const upper = ring.ties.find((t) => t.lower === ring.start)!.upper;
-    const at = (t: number): WhoAnswer => ask(ring, { kind: 'who', plotId: plotOf(upper), t, held: [clue.id] });
+  /** The first partial clue of a kind over some cases, with the person it means. */
+  const partial = (kind: 'firm' | 'address') => {
+    for (let caseSeed = 0; caseSeed < 20; caseSeed++) {
+      const r = buildRing(city, pop, caseSeed);
+      for (const i of r.members) {
+        const clue = found(ask(r, { kind: 'search', ...home(i), identified: [idOf(i)] })).clues.find((c) => c[kind]);
+        if (clue) return { r, clue, upper: r.ties[tieOfClue(r, clue.id)].upper };
+      }
+    }
+    throw new Error(`no ${kind} clue`);
+  };
+  const whoAt = (r: Ring, plotId: string, t: number, clueId: string): WhoAnswer => ask(r, { kind: 'who', plotId, t, held: [clueId] });
+  const inHome = (w: WhoAnswer): string[] => w.homes.flatMap((h) => h.people.map((p) => p.id));
+
+  it('does not resolve a firm clue from seeing the person at home', () => {
+    const { r, clue, upper } = partial('firm');
+    const at = whoAt(r, plotOf(upper), when(upper, 'home'), clue.id);
+    expect(inHome(at)).toContain(idOf(upper));
+    expect(at.identified).toEqual([]);
+    const work = city.businesses[pop.work[upper]];
+    expect(whoAt(r, work.plotId, when(upper, 'work'), clue.id).identified).toEqual([{ clueId: clue.id, person: expect.objectContaining({ id: idOf(upper) }) }]);
+  });
+
+  it('resolves an address clue only from who is in at that home', () => {
+    const { r, clue, upper } = partial('address');
+    const at = (t: number): WhoAnswer => whoAt(r, clue.address!.plotId, t, clue.id);
     expect(at(when(upper, 'home')).identified).toEqual([{ clueId: clue.id, person: expect.objectContaining({ id: idOf(upper) }) }]);
+    for (const b of city.businesses) expect((ask(r, { kind: 'staff', businessId: b.id, held: [clue.id] }) as StaffAnswer).identified).toEqual([]);
+    if (pop.work[upper] >= 0) expect(whoAt(r, city.businesses[pop.work[upper]].plotId, when(upper, 'work'), clue.id).identified).toEqual([]);
     let away = 7 * 60;
     while (whereIs(city, pop, upper, away) === 'home') away += 60;
     expect(at(away).identified).toEqual([]);
-    expect(at(away).homes.flatMap((h) => h.people.map((p) => p.id))).not.toContain(idOf(upper));
+    expect(inHome(at(away))).not.toContain(idOf(upper));
     // and a clue that is not held is never spoken of
-    expect(ask(ring, { kind: 'who', plotId: plotOf(upper), t: when(upper, 'home'), held: [] }).identified).toEqual([]);
+    expect(ask(r, { kind: 'who', plotId: clue.address!.plotId, t: when(upper, 'home'), held: [] }).identified).toEqual([]);
   });
 
   it('says when someone is usually in if nobody is', () => {

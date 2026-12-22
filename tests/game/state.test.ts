@@ -44,6 +44,18 @@ describe('the clock', () => {
     expect(waitUntilMorning(at(29 * DAY + 23 * 60 - 60)).over).toBe('lost');
   });
 
+  it('counts a journey in whole minutes, so that the save still loads', () => {
+    const s = travel(start(), 'plot b', { x: 1.25, y: 2.5 }, 10.5427);
+    expect(s.t).toBe(540 + 11);
+    expect(load(save(s), 7, 4000)).toEqual(s);
+  });
+
+  it('loses the case when a wrong accusation runs past the end', () => {
+    const s = advance(start(), END - 540 - 2 * DAY - 60); // 22:00, two days short
+    expect(s.over).toBeNull();
+    expect(record(s, { kind: 'accuse', personId: 'a', chain: [], confirmedClues: [] }, { won: false, reason: '' }).over).toBe('lost');
+  });
+
   it('charges each action its time', () => {
     const s = start();
     expect(talked(s, 'a', []).t).toBe(540 + 20);

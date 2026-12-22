@@ -46,9 +46,9 @@ export function newState(file: CaseFile, citySeed: number, size: number): CaseSt
   };
 }
 
-/** Pass time; the case is lost when it runs out. */
+/** Pass time, in whole minutes; the case is lost when it runs out. */
 export function advance(s: CaseState, minutes: number): CaseState {
-  const t = s.t + minutes;
+  const t = s.t + Math.ceil(minutes); // journeys are fractional, and a save holds whole minutes
   return { ...s, t, over: s.over ?? (t >= s.file.endsAt ? 'lost' : null) };
 }
 
