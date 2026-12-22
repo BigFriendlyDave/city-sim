@@ -48,6 +48,11 @@ function findClue(ring: Ring, id: string): { tie: number; way: 'up' | 'down' } |
   return null;
 }
 
+/** The tie (index into ring.ties) a clue belongs to, or -1 for an unknown id. */
+export function tieOfClue(ring: Ring, id: string): number {
+  return findClue(ring, id)?.tie ?? -1;
+}
+
 /** A fixed uint32 for one question in one case. */
 const roll = (city: City, ring: Ring, label: string): number =>
   deriveSeed((deriveSeed(city.seed, 'evidence') ^ Math.imul(ring.caseSeed + 1, 0x9e3779b1)) >>> 0, label);

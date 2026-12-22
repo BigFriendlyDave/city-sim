@@ -1,0 +1,66 @@
+import type { HomeView, Thing } from '../homes/types';
+import type { Whereabouts } from './routine';
+
+export type { Whereabouts };
+
+// What passes between the page and the worker: types only. No answer carries levels, ties or the ring's members.
+// A person is named (`Named`) only when the action has earned their full name.
+
+export interface Named { id: string; name: string; plotId: string /* their home */ }
+
+/** A held clue and the person this answer shows it to mean. */
+export interface Identified { clueId: string; person: Named }
+
+export interface CaseFile { caseSeed: number; start: Named & { label: string }; startsAt: number; endsAt: number }
+
+export type GameAction =
+  | { kind: 'newCase'; caseSeed: number }                                           // -> CaseFile
+  | { kind: 'who'; plotId: string; t: number; held: string[] }                      // -> WhoAnswer
+  | { kind: 'talk'; personId: string; held: string[] }                              // -> TalkAnswer
+  | { kind: 'search'; plotId: string; dwelling: number; identified: string[] }      // -> SearchAnswer
+  | { kind: 'staff'; businessId: string; held: string[] }                           // -> StaffAnswer
+  | { kind: 'accuse'; personId: string; chain: string[]; confirmedClues: string[] };// -> Verdict
+
+/** Who is in. `usuallyIn` is filled only where nobody is. */
+export interface WhoAnswer {
+  homes: { dwelling: number; label: string; people: { id: string; name: string }[]; usuallyIn: string[] }[];
+  works: { businessId: string; name: string; people: { id: string; name: string }[]; usuallyIn: string[] }[];
+  identified: Identified[];
+}
+
+export interface TalkAnswer {
+  from: Named;
+  text: string;
+  /** Whom an ordinary person speaks of. */
+  names: Named | null;
+  /** The held clue ids this person owns up to. */
+  confirms: string[];
+}
+
+/** One clue found in a home. */
+export interface ClueNote {
+  id: string;
+  what: string;
+  /** The member of the household it belongs to. */
+  owner: Named;
+  /** The person it names in full, or null if it gives only a first name with `firm` or `address`. */
+  about: Named | null;
+  firm: string | null;
+  address: { plotId: string; dwelling: number; label: string } | null;
+}
+
+export type SearchAnswer =
+  | { refused: string }
+  | (Omit<HomeView, 'things'> & { things: (Thing & { clue?: string })[]; clues: ClueNote[] });
+
+export interface StaffAnswer { total: number; people: { id: string; name: string; jobTitle: string }[]; identified: Identified[] }
+
+export interface Verdict { won: boolean; reason: string }
+
+export type AnswerOf<A extends GameAction> =
+  A extends { kind: 'newCase' } ? CaseFile
+    : A extends { kind: 'who' } ? WhoAnswer
+      : A extends { kind: 'talk' } ? TalkAnswer
+        : A extends { kind: 'search' } ? SearchAnswer
+          : A extends { kind: 'staff' } ? StaffAnswer
+            : Verdict;

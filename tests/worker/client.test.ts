@@ -221,4 +221,25 @@ describe('CityClient people queries', () => {
     const client = new CityClient(() => new FakeWorker());
     await expect(client.people('person', 'a')).rejects.toThrow('no city');
   });
+
+  it('holds game actions until the register is built, and rejects a refused one', async () => {
+    const w = new FakeWorker();
+    const client = new CityClient(() => w);
+    const p = client.generate(1, 3000);
+    const id = w.posted[0].jobId;
+    w.emit({ type: 'city', jobId: id, city: { seed: 1 } });
+    await p;
+    const a = client.game<{ caseSeed: number }>({ kind: 'newCase', caseSeed: 4 });
+    expect(w.posted.length).toBe(1);
+    w.emit({ type: 'population', jobId: id, residents: 10 });
+    expect(w.posted[1]).toMatchObject({ type: 'game', jobId: id, action: { kind: 'newCase', caseSeed: 4 } });
+    w.emit({ type: 'gameAnswer', jobId: id, reqId: w.posted[1].reqId, answer: { caseSeed: 4 } });
+    expect(await a).toEqual({ caseSeed: 4 });
+    const b = client.game({ kind: 'staff', businessId: 'b', held: [] });
+    w.emit({ type: 'error', jobId: id, reqId: w.posted[2].reqId, message: 'no case has been started' });
+    await expect(b).rejects.toThrow('no case');
+    const c = client.game({ kind: 'staff', businessId: 'b', held: [] });
+    void client.generate(2, 3000);
+    await expect(c).rejects.toThrow('superseded');
+  });
 });

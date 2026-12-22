@@ -1,0 +1,154 @@
+import type { City } from '../model/types';
+import { homeView } from '../homes/query';
+import { dwellingLabel, personIndex, plotIndex, staffList } from '../people/query';
+import { personId, personName } from '../people/register';
+import type { Population } from '../people/types';
+import { cluesAt, hasCause, identify, talk, tieOfClue } from './evidence';
+import type {
+  CaseFile, ClueNote, GameAction, Identified, Named, SearchAnswer, StaffAnswer, TalkAnswer, Verdict, WhoAnswer,
+} from './protocol';
+import { usuallyIn, whereIs } from './routine';
+import type { Ring } from './types';
+
+// The worker's side of a case: each of the player's actions, answered with only what that action earns.
+
+const DAY = 1440;
+/** Day 1 09:00. */
+const STARTS_AT = 9 * 60;
+/** Day 30 23:00. */
+const ENDS_AT = 29 * DAY + 23 * 60;
+
+const named = (city: City, pop: Population, i: number): Named =>
+  ({ id: personId(city, pop, i), name: personName(pop, i), plotId: city.plots[pop.plot[i]].id });
+
+export function caseFile(city: City, pop: Population, ring: Ring): CaseFile {
+  const i = ring.start;
+  return {
+    caseSeed: ring.caseSeed, startsAt: STARTS_AT, endsAt: ENDS_AT,
+    start: { ...named(city, pop, i), label: dwellingLabel(city.plots[pop.plot[i]], pop.dwelling[i]) },
+  };
+}
+
+/** Which held clues the people shown in one answer (and only they) let the player pin on someone. */
+function identified(city: City, pop: Population, ring: Ring, held: string[], shown: number[]): Identified[] {
+  const out: Identified[] = [];
+  for (const clueId of held) {
+    const i = identify(pop, ring, clueId, shown);
+    // a full name is identified without being seen, but this answer may only speak of those in it
+    if (i !== null && shown.includes(i)) out.push({ clueId, person: named(city, pop, i) });
+  }
+  return out;
+}
+
+/** The staff of every business, and the businesses on every plot. */
+interface Works { staff: number[][]; atPlot: Map<string, number[]> }
+const worksIndexes = new WeakMap<Population, Works>();
+function worksOf(city: City, pop: Population): Works {
+  let c = worksIndexes.get(pop);
+  if (!c) {
+    c = { staff: city.businesses.map(() => []), atPlot: new Map() };
+    for (let i = 0; i < pop.count; i++) if (pop.work[i] >= 0) c.staff[pop.work[i]].push(i);
+    for (let b = 0; b < city.businesses.length; b++) {
+      const l = c.atPlot.get(city.businesses[b].plotId);
+      if (l) l.push(b); else c.atPlot.set(city.businesses[b].plotId, [b]);
+    }
+    worksIndexes.set(pop, c);
+  }
+  return c;
+}
+
+function who(city: City, pop: Population, ring: Ring, plotId: string, t: number, held: string[]): WhoAnswer {
+  const pi = plotIndex(city, pop, plotId);
+  if (pi < 0) throw new Error(`no such plot ${plotId}`);
+  const shown: number[] = [];
+  const listed = (i: number): { id: string; name: string } => { shown.push(i); return { id: personId(city, pop, i), name: personName(pop, i) }; };
+  const homes: WhoAnswer['homes'] = [];
+  for (let k = pop.homeKey[pi]; k < pop.homeKey[pi + 1]; k++) {
+    const people: { id: string; name: string }[] = [], lines = new Set<string>();
+    for (let i = pop.homeStart[k]; i < pop.homeStart[k + 1]; i++) {
+      if (whereIs(city, pop, i, t) === 'home') people.push(listed(i));
+      else lines.add(usuallyIn(pop, i, 'home'));
+    }
+    const dwelling = k - pop.homeKey[pi];
+    homes.push({ dwelling, label: dwellingLabel(city.plots[pi], dwelling), people, usuallyIn: people.length ? [] : [...lines] });
+  }
+  const { staff, atPlot } = worksOf(city, pop);
+  const works = (atPlot.get(plotId) ?? []).map((b) => {
+    const people = staff[b].filter((i) => whereIs(city, pop, i, t) === 'work').map(listed);
+    const lines = people.length ? [] : [...new Set(staff[b].map((i) => usuallyIn(pop, i, 'work')).filter((l) => l !== 'never'))];
+    return { businessId: city.businesses[b].id, name: city.businesses[b].name, people, usuallyIn: lines };
+  });
+  return { homes, works, identified: identified(city, pop, ring, held, shown) };
+}
+
+/** The whole list, however long: a member past a cut-off could never be picked out. */
+function staff(city: City, pop: Population, ring: Ring, businessId: string, held: string[]): StaffAnswer {
+  const list = staffList(city, pop, businessId, pop.count);
+  return { ...list, identified: identified(city, pop, ring, held, list.people.map((p) => personIndex(city, pop, p.id))) };
+}
+
+function say(city: City, pop: Population, ring: Ring, id: string, held: string[]): TalkAnswer {
+  const i = personIndex(city, pop, id);
+  if (i < 0) throw new Error(`no such person ${id}`);
+  const t = talk(city, pop, ring, i, held);
+  return {
+    from: named(city, pop, i), text: t.text,
+    names: t.names === undefined ? null : named(city, pop, t.names),
+    confirms: (t.confirms ?? []).map((c) => c.clue),
+  };
+}
+
+function search(city: City, pop: Population, ring: Ring, plotId: string, dwelling: number, known: string[]): SearchAnswer {
+  const view = homeView(city, pop, plotId, dwelling);
+  if (!view) return { refused: 'There is no such home.' };
+  const pi = plotIndex(city, pop, plotId);
+  const indices = known.map((id) => personIndex(city, pop, id)).filter((i) => i >= 0);
+  if (!hasCause(pop, ring, pi, dwelling, indices)) return { refused: 'You have no cause to search here: nothing you know points at anyone who lives in this home.' };
+  const things: (typeof view.things[number] & { clue?: string })[] = [...view.things];
+  const clues: ClueNote[] = cluesAt(city, pop, ring, pi, dwelling).map((c) => {
+    const names = c.names;
+    // a full name lies in the upper member's home, a partial one in the lower's
+    const owner = names.kind === 'person' ? ring.ties[c.tie].upper : ring.ties[c.tie].lower;
+    const room = (view.rooms.find((r) => r.sleeps.includes(owner)) ?? view.rooms[0]).id;
+    // among their things, not at the end of the list
+    const at = things.findIndex((x) => x.room === room);
+    things.splice(at < 0 ? things.length : at + 1, 0, { room, what: c.what, owner, clue: c.id });
+    return {
+      id: c.id, what: c.what, owner: named(city, pop, owner),
+      about: names.kind === 'person' ? named(city, pop, names.index) : null,
+      firm: names.kind === 'firm' ? city.businesses[names.business].name : null,
+      address: names.kind === 'address'
+        ? { plotId: city.plots[names.plotIndex].id, dwelling: names.dwelling, label: dwellingLabel(city.plots[names.plotIndex], names.dwelling) }
+        : null,
+    };
+  });
+  return { ...view, things, clues };
+}
+
+/**
+ * Wins if `chain` runs from the case file's person to the accused, each step a tie with a confirmed clue, and the
+ * accused is in charge. The chain is judged first, so a failed one says nothing about who that is.
+ */
+function accuse(city: City, pop: Population, ring: Ring, id: string, chain: string[], confirmedClues: string[]): Verdict {
+  const accused = personIndex(city, pop, id);
+  const steps = chain.map((c) => personIndex(city, pop, c));
+  const proven = new Set(confirmedClues.map((c) => tieOfClue(ring, c)));
+  const tied = (a: number, b: number): boolean =>
+    ring.ties.some((t, k) => proven.has(k) && ((t.lower === a && t.upper === b) || (t.upper === a && t.lower === b)));
+  const holds = steps[0] === ring.start && steps[steps.length - 1] === accused && steps.every((s, k) => k === 0 || tied(steps[k - 1], s));
+  if (!holds) return { won: false, reason: 'Your proof does not hold: every link from your first contact to the accused must be a tie you have proven.' };
+  if (accused !== ring.boss) return { won: false, reason: 'The links hold, but the accused is not the one in charge.' };
+  return { won: true, reason: 'The links hold all the way to the one in charge.' };
+}
+
+/** Answer any action but `newCase`, which the worker handles by building the ring. */
+export function play(city: City, pop: Population, ring: Ring, a: Exclude<GameAction, { kind: 'newCase' }>): unknown {
+  switch (a.kind) {
+    case 'who': return who(city, pop, ring, a.plotId, a.t, a.held);
+    case 'talk': return say(city, pop, ring, a.personId, a.held);
+    case 'search': return search(city, pop, ring, a.plotId, a.dwelling, a.identified);
+    case 'staff': return staff(city, pop, ring, a.businessId, a.held);
+    case 'accuse': return accuse(city, pop, ring, a.personId, a.chain, a.confirmedClues);
+    default: throw new Error(`unknown game action ${String((a as { kind: unknown }).kind)}`);
+  }
+}
