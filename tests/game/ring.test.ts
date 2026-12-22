@@ -41,12 +41,22 @@ for (const [seed, size] of [[2, 3000], [4, 4000]] as const) {
 
     it('has level sizes within range', () => {
       for (const ring of rings) {
-        expect(at(ring, 2)).toEqual([ring.boss]);
+        expect(at(ring, 3)).toEqual([ring.boss]);
+        expect(at(ring, 2).length).toBeGreaterThanOrEqual(2);
+        expect(at(ring, 2).length).toBeLessThanOrEqual(3);
         expect(at(ring, 1).length).toBeGreaterThanOrEqual(4);
-        expect(at(ring, 1).length).toBeLessThanOrEqual(6);
+        expect(at(ring, 1).length).toBeLessThanOrEqual(5);
         expect(at(ring, 0).length).toBeGreaterThanOrEqual(8);
         expect(at(ring, 0).length).toBeLessThanOrEqual(10);
         expect(ring.level.size).toBe(ring.members.length);
+      }
+    });
+
+    it('gives nobody a housemate with the same first name', () => {
+      for (const ring of rings) for (const i of ring.members) {
+        for (let j = 0; j < pop.count; j++) {
+          if (j !== i && pop.plot[j] === pop.plot[i] && pop.dwelling[j] === pop.dwelling[i]) expect(pop.given[j]).not.toBe(pop.given[i]);
+        }
       }
     });
 
@@ -81,7 +91,7 @@ for (const [seed, size] of [[2, 3000], [4, 4000]] as const) {
         for (const t of ring.ties) expect(ring.level.get(t.upper)).toBe(ring.level.get(t.lower)! + 1);
         for (const i of ring.members) if (i !== ring.boss) expect(ring.ties.some((t) => t.lower === i)).toBe(true);
         let i = ring.start;
-        for (let step = 0; step < 2; step++) i = ring.ties.find((t) => t.lower === i)!.upper;
+        for (let step = 0; step < 3; step++) i = ring.ties.find((t) => t.lower === i)!.upper;
         expect(i).toBe(ring.boss);
         expect(ring.ties).toEqual([...ring.ties].sort((a, b) => a.lower - b.lower || a.upper - b.upper));
       }
@@ -111,6 +121,14 @@ for (const [seed, size] of [[2, 3000], [4, 4000]] as const) {
         expect(Math.max(...perPlot.values())).toBeLessThanOrEqual(3);
         expect(pop.plot[ring.start]).not.toBe(pop.plot[ring.boss]);
         expect(pop.work[ring.start]).not.toBe(pop.work[ring.boss]);
+      }
+    });
+
+    it('spreads the start\'s chain over four homes', () => {
+      for (const ring of rings) {
+        const plots = [ring.start];
+        for (let step = 0; step < 3; step++) plots.push(ring.ties.find((t) => t.lower === plots[step])!.upper);
+        expect(new Set(plots.map((i) => pop.plot[i])).size).toBe(4);
       }
     });
 

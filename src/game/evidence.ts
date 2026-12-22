@@ -1,28 +1,52 @@
 import { deriveSeed } from '../core/rng';
-import { isReal } from '../gen/names';
 import type { City } from '../model/types';
 import { relativesOf } from '../people/family';
 import type { RelKind } from '../people/family';
+import { GIVEN_NAMES } from '../people/peoplenames';
+import { dwellingLabel } from '../people/query';
 import { personName } from '../people/register';
+import { OCC_INFANT } from '../people/types';
 import type { Population } from '../people/types';
 import {
-  BOSS_LINES, BUILDING_LINES, BUSINESS_CLUES, CLAM_LINES, HOUSEMATE_LINES, LOWER_CLUES, NEAR_LINES, NEUTRAL_LINES,
-  RELATIVE_LINES, REVEAL_LINES, SECOND_CLUES, UPPER_CLUES, WORKMATE_LINES,
+  ADDRESS_CLUES, BUILDING_LINES, CHILD_LINES, CLAM_LINES, CONFIRM_LINES, FIRM_CLUES, HOUSEMATE_LINES, LOWER_CLUES,
+  NEAR_LINES, NEUTRAL_LINES, RELATIVE_LINES, WORKMATE_LINES,
 } from './cluedata';
-import { tieKind } from './ring';
+import { firmOf, tieKind } from './ring';
 import type { Ring } from './types';
 
 // What the player can get out of people and homes. Nothing is stored: every choice is a hash of the city seed, the
-// case seed and what is being asked about. Every tie has a clue naming the upper member in the lower member's home,
-// so the chain to the person in charge can always be followed by searching; other clues are extras.
+// case seed and what is being asked about. Each tie has two clues. The one in the lower member's home names the upper
+// member only by first name and firm or address, and the player must find them; the one in the upper member's home
+// names the lower member in full. A tie is proven when one of its ends is faced with one of its clues.
 
-export interface Testimony { from: number; text: string; names?: number /* person index */; tie?: number /* index into ring.ties */ }
-export interface Clue { what: string; names: { kind: 'person' | 'business'; index: number }; tie: number }
+export interface Testimony {
+  from: number;
+  text: string;
+  names?: number /* person index: who an ordinary resident speaks of */;
+  confirms?: { clue: string; tie: number /* index into ring.ties */ }[];
+  how?: 'testimony';
+}
+export type ClueName =
+  | { kind: 'person'; index: number }
+  | { kind: 'firm'; first: string; business: number }
+  | { kind: 'address'; first: string; plotIndex: number; dwelling: number };
+export interface Clue { id: string; what: string; names: ClueName; tie: number }
 
 /** How many in ten ordinary people with a link to a member will speak of it. */
 const TALKATIVE = 7;
-/** One tie in this many also leaves a clue naming the lower member in the upper member's home. */
-const LOWER_ONE_IN = 3;
+/** Nobody younger is questioned. */
+const TALKING_AGE = 12;
+
+/** An opaque id for the clue of this tie in the lower (`up`, naming upwards) or upper (`down`) member's home. */
+const clueId = (ring: Ring, tie: number, way: 'up' | 'down'): string => deriveSeed(ring.caseSeed, `clue:${tie}:${way}`).toString(36);
+
+/** The tie a clue belongs to and which way it points, or null for an unknown id. */
+function findClue(ring: Ring, id: string): { tie: number; way: 'up' | 'down' } | null {
+  for (let tie = 0; tie < ring.ties.length; tie++) {
+    for (const way of ['up', 'down'] as const) if (clueId(ring, tie, way) === id) return { tie, way };
+  }
+  return null;
+}
 
 /** A fixed uint32 for one question in one case. */
 const roll = (city: City, ring: Ring, label: string): number =>
@@ -43,22 +67,30 @@ function gossip(pop: Population, i: number, m: number, n: number): string {
   return rel ? line.replace('{r}', RELATION[rel.kind][pop.sex[m] ? 1 : 0]) : line;
 }
 
-/** What person i says. `shown` holds the people named by clues the player holds. */
-export function talk(city: City, pop: Population, ring: Ring, i: number, shown: number[]): Testimony {
+/** What person i says. `heldClueIds` are the clues the player holds. */
+export function talk(city: City, pop: Population, ring: Ring, i: number, heldClueIds: string[]): Testimony {
   const n = roll(city, ring, `talk:${i}`);
   // the line is picked by other bits than the chance of speaking
   const pick = n >>> 8;
   if (ring.level.has(i)) {
-    if (!shown.includes(i)) return { from: i, text: choose(CLAM_LINES, pick) };
-    const tie = ring.ties.findIndex((t) => t.lower === i);
-    if (tie < 0) return { from: i, text: choose(BOSS_LINES, pick) };
-    const up = ring.ties[tie].upper;
-    return { from: i, text: choose(REVEAL_LINES, pick).replace('{p}', personName(pop, up)), names: up, tie };
+    const confirms: { clue: string; tie: number }[] = [];
+    for (const clue of heldClueIds) {
+      const found = findClue(ring, clue);
+      if (found && (ring.ties[found.tie].lower === i || ring.ties[found.tie].upper === i)) confirms.push({ clue, tie: found.tie });
+    }
+    return confirms.length ? { from: i, text: choose(CONFIRM_LINES, pick), confirms, how: 'testimony' } : { from: i, text: choose(CLAM_LINES, pick) };
   }
+  if (pop.age[i] < TALKING_AGE || pop.occupation[i] === OCC_INFANT) return { from: i, text: choose(CHILD_LINES, pick) };
   const linked = n % 10 < TALKATIVE ? ring.members.filter((m) => tieKind(city, pop, i, m) !== 'secret') : [];
   if (!linked.length) return { from: i, text: choose(NEUTRAL_LINES, pick) };
   const m = linked[pick % linked.length];
   return { from: i, text: gossip(pop, i, m, pick), names: m };
+}
+
+/** How a clue can point at person i without their surname: by their firm if that settles it, else by address. */
+function indirect(city: City, pop: Population, i: number): ClueName {
+  const first = GIVEN_NAMES[pop.given[i]], w = firmOf(city, pop, i);
+  return w >= 0 ? { kind: 'firm', first, business: w } : { kind: 'address', first, plotIndex: pop.plot[i], dwelling: pop.dwelling[i] };
 }
 
 /** The clues in one home: those planted for the ring members who live there, in the order of the ties. */
@@ -66,27 +98,37 @@ export function cluesAt(city: City, pop: Population, ring: Ring, plotIndex: numb
   const here = (i: number): boolean => pop.plot[i] === plotIndex && pop.dwelling[i] === dwelling;
   const out: Clue[] = [];
   ring.ties.forEach((t, tie) => {
-    const person = (lines: readonly string[], i: number, n: number): Clue =>
-      ({ what: choose(lines, n).replace('{p}', personName(pop, i)), names: { kind: 'person', index: i }, tie });
     if (here(t.lower)) {
       const n = roll(city, ring, `clue:${tie}`);
-      out.push(person(UPPER_CLUES, t.upper, n));
-      if (t.kind === 'secret') {
-        const w = pop.work[t.upper];
-        out.push(w >= 0 && !isReal(city.businesses[w].name)
-          ? { what: choose(BUSINESS_CLUES, n >>> 8).replace('{b}', city.businesses[w].name), names: { kind: 'business', index: w }, tie }
-          : person(SECOND_CLUES, t.upper, n >>> 8));
-      }
+      const names = indirect(city, pop, t.upper);
+      const what = names.kind === 'firm'
+        ? choose(FIRM_CLUES, n).replace('{f}', GIVEN_NAMES[pop.given[t.upper]]).replace('{b}', city.businesses[names.business].name)
+        : choose(ADDRESS_CLUES, n).replace('{f}', GIVEN_NAMES[pop.given[t.upper]]).replace('{a}', dwellingLabel(city.plots[pop.plot[t.upper]], pop.dwelling[t.upper]));
+      out.push({ id: clueId(ring, tie, 'up'), what, names, tie });
     }
     if (here(t.upper)) {
       const n = roll(city, ring, `lower:${tie}`);
-      if (n % LOWER_ONE_IN === 0) out.push(person(LOWER_CLUES, t.lower, n >>> 8));
+      out.push({ id: clueId(ring, tie, 'down'), what: choose(LOWER_CLUES, n).replace('{p}', personName(pop, t.lower)), names: { kind: 'person', index: t.lower }, tie });
     }
   });
   return out;
 }
 
-/** May the player search this home? Only if someone they have heard of lives there. */
-export function hasCause(pop: Population, plotIndex: number, dwelling: number, known: number[]): boolean {
-  return known.some((i) => pop.plot[i] === plotIndex && pop.dwelling[i] === dwelling);
+/**
+ * The person a clue means, or null if the player cannot tell yet. A full name says who at once. A first name with a
+ * firm or address needs that person among `seenPeople`: those the player has seen on that staff list or at that
+ * address (the caller passes only those).
+ */
+export function identify(pop: Population, ring: Ring, clue: string, seenPeople: number[]): number | null {
+  const found = findClue(ring, clue);
+  if (!found) return null;
+  const { lower, upper } = ring.ties[found.tie];
+  if (found.way === 'down') return lower;
+  return seenPeople.includes(upper) ? upper : null;
+}
+
+/** May the player search this home? Only if the case-file person or someone they have identified lives there. */
+export function hasCause(pop: Population, ring: Ring, plotIndex: number, dwelling: number, identified: number[]): boolean {
+  const here = (i: number): boolean => pop.plot[i] === plotIndex && pop.dwelling[i] === dwelling;
+  return here(ring.start) || identified.some(here);
 }

@@ -1,5 +1,5 @@
-/** 0 street contact, 1 go-between, 2 the person in charge. */
-export type Level = 0 | 1 | 2;
+/** 0 street contact, 1 runner, 2 go-between, 3 the person in charge. */
+export type Level = 0 | 1 | 2 | 3;
 
 /** The public link behind a tie: the first of relative, workmate, neighbour that holds in the register, else secret. */
 export type TieKind = 'relative' | 'workmate' | 'neighbour' | 'secret';

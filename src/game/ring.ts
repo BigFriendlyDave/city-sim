@@ -10,31 +10,35 @@ import type { Level, Ring, Tie, TieKind } from './types';
 
 // The hidden ring of one case, built on demand from the register and never stored. The person in charge is chosen
 // first, then the ring grows downwards: each new member is a relative, workmate or neighbour of the one above, except
-// for a few secret ties with no public link. The model has no owner of a business, so the oldest member of staff, who
+// for a few secret ties with no public link, and the case file's person is picked so that the case is not a short one.
+// The model has no owner of a business, so the oldest member of staff, who
 // holds the single top post (see jobTitle), stands for its owner or manager.
 
 /** Neighbours: the same plot, or front edges (footprint corners 0 -> 1) no further apart than this (metres). */
 const NEAR = 60;
 const MIN_AGE = 18, MAX_AGE = 75;
-const GO_BETWEENS = [4, 6] as const;
+const GO_BETWEENS = [2, 3] as const;
+const RUNNERS = [4, 5] as const;
 const CONTACTS = [8, 10] as const;
 const SECRET_TIES = [2, 3] as const;
 const MAX_PER_PLOT = 3;
 const MIN_STAFF = 3;
 const MAX_TRIES = 50;
+/** The shortest a case may be, in actions from the case file to a proven chain (see chainActions). */
+const MIN_ACTIONS = 12;
 /** Workplaces whose oldest member of staff may be in charge: trading businesses, not schools or public services. */
 const BOSS_KINDS: ReadonlySet<WorkKind> = new Set(['shop', 'office', 'industrial', 'warehouse', 'shopping']);
 /** How often each real link is followed, when more than one kind is open. */
 const LINK_WEIGHT = { relative: 3, workmate: 3, neighbour: 2 } as const;
 
 // ---- lazy indexes
-interface PlotIndex { x: Float64Array; y: Float64Array; grid: SpatialGrid<number> }
+interface PlotIndex { x: Float64Array; y: Float64Array; grid: SpatialGrid<number>; ids: Map<string, number> }
 const plotIndexes = new WeakMap<City, PlotIndex>();
 function plotsOf(city: City): PlotIndex {
   let c = plotIndexes.get(city);
   if (!c) {
     const n = city.plots.length;
-    c = { x: new Float64Array(n), y: new Float64Array(n), grid: new SpatialGrid<number>(city.size, NEAR) };
+    c = { x: new Float64Array(n), y: new Float64Array(n), grid: new SpatialGrid<number>(city.size, NEAR), ids: new Map(city.plots.map((p, i) => [p.id, i])) };
     for (let p = 0; p < n; p++) {
       const [a, b] = city.plots[p].footprint;
       const x = (a.x + b.x) / 2, y = (a.y + b.y) / 2;
@@ -71,9 +75,22 @@ function staffIndexOf(city: City, pop: Population): Staff {
   return c;
 }
 
-/** An adult of the right age whose name is no real one. */
+/** Does anyone else in i's home share their first name? A clue giving a first name and address must mean one person. */
+function namesake(pop: Population, i: number): boolean {
+  const k = pop.homeKey[pop.plot[i]] + pop.dwelling[i];
+  for (let j = pop.homeStart[k]; j < pop.homeStart[k + 1]; j++) if (j !== i && pop.given[j] === pop.given[i]) return true;
+  return false;
+}
+
+/** An adult of the right age, whose name is no real one, and the only one of that first name at home. */
 function eligible(pop: Population, i: number): boolean {
-  return pop.age[i] >= MIN_AGE && pop.age[i] <= MAX_AGE && !isReal(personName(pop, i));
+  return pop.age[i] >= MIN_AGE && pop.age[i] <= MAX_AGE && !isReal(personName(pop, i)) && !namesake(pop, i);
+}
+
+/** The people who work at business b, in register order. */
+function staffAt(city: City, pop: Population, b: number): Uint32Array {
+  const { start, items } = staffIndexOf(city, pop);
+  return items.subarray(start[b], start[b + 1]);
 }
 
 function nearPlots(city: City, a: number, b: number): boolean {
@@ -81,6 +98,32 @@ function nearPlots(city: City, a: number, b: number): boolean {
   const { x, y } = plotsOf(city);
   const dx = x[a] - x[b], dy = y[a] - y[b];
   return dx * dx + dy * dy <= NEAR * NEAR;
+}
+
+/** The firm whose staff list picks person i out by first name alone, or -1: they need a job there and no namesake. */
+export function firmOf(city: City, pop: Population, i: number): number {
+  const w = pop.work[i];
+  if (w < 0 || isReal(city.businesses[w].name) || staffAt(city, pop, w).some((j) => j !== i && pop.given[j] === pop.given[i])) return -1;
+  return w;
+}
+
+/**
+ * The fewest actions that prove the chain up from `chain[0]`, where the detective starts: at each link, search the
+ * lower member's home and confront them, find the upper member on a staff list (the journey there and the list) or at
+ * their address (the journey), then, below the top, travel to their home. 0 if two of them share a plot, as
+ * one search might then skip a step.
+ */
+function chainActions(city: City, pop: Population, chain: number[]): number {
+  if (new Set(chain.map((i) => pop.plot[i])).size < chain.length) return 0;
+  let actions = 0, place = pop.plot[chain[0]];
+  const go = (p: number): void => { if (p !== place) { place = p; actions++; } };
+  for (let k = 0; k + 1 < chain.length; k++) {
+    const up = chain[k + 1], w = firmOf(city, pop, up);
+    go(pop.plot[chain[k]]);
+    actions += 2;
+    if (w >= 0) { go(plotsOf(city).ids.get(city.businesses[w].plotId)!); actions++; } else go(pop.plot[up]);
+  }
+  return actions;
 }
 
 /** The public link between two people: the first of relative, workmate, neighbour that holds, else secret. */
@@ -113,17 +156,17 @@ function linksOf(city: City, pop: Population, u: number): Record<keyof typeof LI
 /** One draw of a ring, or null if it breaks a rule and must be drawn again. */
 function draw(city: City, pop: Population, r: Rng): Omit<Ring, 'caseSeed'> | null {
   const boss = r.pick(staffIndexOf(city, pop).bosses);
-  const level = new Map<number, Level>([[boss, 2]]);
+  const level = new Map<number, Level>([[boss, 3]]);
   const names = new Set([personName(pop, boss)]);
   const perPlot = new Map<number, number>([[pop.plot[boss], 1]]);
   /** May i join? Not already in, no namesake in the ring, and their plot is not full of members. */
   const free = (i: number): boolean =>
     !level.has(i) && (perPlot.get(pop.plot[i]) ?? 0) < MAX_PER_PLOT && eligible(pop, i) && !names.has(personName(pop, i));
 
-  const nMid = r.int(...GO_BETWEENS), nLow = r.int(...CONTACTS);
+  const nTop = r.int(...GO_BETWEENS), nMid = r.int(...RUNNERS), nLow = r.int(...CONTACTS);
   const secrets = new Set<number>(); // which of the ties, in the order they are made, are secret by design
   const nSecret = r.int(...SECRET_TIES);
-  while (secrets.size < nSecret) secrets.add(r.int(0, nMid + nLow - 1));
+  while (secrets.size < nSecret) secrets.add(r.int(0, nTop + nMid + nLow - 1));
 
   const ties: Tie[] = [];
   const recruit = (upper: number, at: Level): number => {
@@ -150,23 +193,28 @@ function draw(city: City, pop: Population, r: Rng): Omit<Ring, 'caseSeed'> | nul
     return lower;
   };
 
-  const mids: number[] = [];
-  for (let k = 0; k < nMid; k++) {
-    const i = recruit(boss, 1);
-    if (i < 0) return null;
-    mids.push(i);
-  }
-  const lows: number[] = [];
-  for (let k = 0; k < nLow; k++) {
-    // every go-between gets one street contact before any gets a second
-    const i = recruit(k < nMid ? mids[k] : r.pick(mids), 0);
-    if (i < 0) return null;
-    lows.push(i);
-  }
+  /** n new members at this level, under the people above: each of those gets one before any gets a second. */
+  const layer = (above: number[], n: number, at: Level): number[] | null => {
+    const out: number[] = [];
+    for (let k = 0; k < n; k++) {
+      const i = recruit(k < above.length ? above[k] : r.pick(above), at);
+      if (i < 0) return null;
+      out.push(i);
+    }
+    return out;
+  };
+  const tops = layer([boss], nTop, 2);
+  const mids = tops && layer(tops, nMid, 1);
+  const lows = mids && layer(mids, nLow, 0);
+  if (!lows) return null;
 
   if (ties.filter((t) => t.kind === 'secret').length * 2 > ties.length) return null;
-  // the case file's person shows no link to the person in charge: not their home, not their workplace
-  const starts = lows.filter((i) => pop.plot[i] !== pop.plot[boss] && pop.work[i] !== pop.work[boss]);
+  // the case file's person shows no link to the person in charge (not their home, not their workplace), and the way
+  // up from them is a long one
+  const above = new Map(ties.map((t) => [t.lower, t.upper]));
+  const chain = (i: number): number[] => (above.has(i) ? [i, ...chain(above.get(i)!)] : [i]);
+  const starts = lows.filter((i) => pop.plot[i] !== pop.plot[boss] && pop.work[i] !== pop.work[boss]
+    && chainActions(city, pop, chain(i)) >= MIN_ACTIONS);
   if (!starts.length) return null;
 
   ties.sort((a, b) => a.lower - b.lower || a.upper - b.upper);
