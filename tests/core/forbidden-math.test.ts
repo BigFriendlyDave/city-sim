@@ -35,7 +35,7 @@ test('the checker flags every engine-dependent form and allows exact ones', () =
 
 test('no engine-dependent maths in generation code', () => {
   const root = resolve(__dirname, '../../src');
-  const files = [...tsFiles(join(root, 'core')), ...tsFiles(join(root, 'gen')), ...tsFiles(join(root, 'transit')), ...tsFiles(join(root, 'people')), ...tsFiles(join(root, 'homes')), ...tsFiles(join(root, 'street'))]
+  const files = [...tsFiles(join(root, 'core')), ...tsFiles(join(root, 'gen')), ...tsFiles(join(root, 'transit')), ...tsFiles(join(root, 'people')), ...tsFiles(join(root, 'homes')), ...tsFiles(join(root, 'street')), ...tsFiles(join(root, 'game'))]
     .filter((f) => !f.endsWith(join('core', 'dmath.ts')));
   expect(files.length).toBeGreaterThan(0);
   const hits: string[] = [];
