@@ -89,3 +89,26 @@ lead somewhere real: the people, homes, workplaces and journeys are the ones pro
 - Clue wording and how many clues each tie gets.
 - Routine details beyond the hours above.
 - The notebook's layout.
+
+## Amendment (2026-12-22): a longer case
+
+The user chose "Lengthen the case" after review showed a perfect player could win with two searches.
+
+- **Four levels:**
+  - street contacts (8–10);
+  - runners (4–5);
+  - go-betweens (2–3);
+  - the person in charge.
+
+  The case file's person is a street contact, so the chain to the person in charge has three ties.
+- **Indirect clues.** A clue in a lower member's home names their upper contact only partly:
+  - a first name plus the firm they work at ("Ring Dana at Kelvin Joinery");
+  - or, if they have no job, a first name plus their street address.
+
+  The player identifies the person by reading that firm's staff list, or by visiting that address. Only then is the
+  person known, which gives cause to visit and search.
+- **Confronting.** A tie goes into the notebook as proven only when the player talks to either end of it while holding
+  the clue for that tie. The person must be in at the time, so routines and travel cost real days. An accusation
+  needs a chain of proven ties.
+- **Every member reachable:** every tie also gets a clue in the upper member's home naming the lower member in full.
+- **Nobody too young to talk is questioned:** infants and young children never give testimony.
