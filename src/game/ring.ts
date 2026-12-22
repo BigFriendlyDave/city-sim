@@ -83,7 +83,8 @@ function nearPlots(city: City, a: number, b: number): boolean {
   return dx * dx + dy * dy <= NEAR * NEAR;
 }
 
-function tieKind(city: City, pop: Population, a: number, b: number): TieKind {
+/** The public link between two people: the first of relative, workmate, neighbour that holds, else secret. */
+export function tieKind(city: City, pop: Population, a: number, b: number): TieKind {
   if (relativesOf(pop, a).some((r) => r.i === b)) return 'relative';
   if (pop.work[a] >= 0 && pop.work[a] === pop.work[b]) return 'workmate';
   return nearPlots(city, pop.plot[a], pop.plot[b]) ? 'neighbour' : 'secret';
