@@ -24,8 +24,11 @@ const SECRET_TIES = [2, 3] as const;
 const MAX_PER_PLOT = 3;
 const MIN_STAFF = 3;
 const MAX_TRIES = 50;
-/** The shortest a case may be, in actions from the case file to a proven chain (see chainActions). */
-const MIN_ACTIONS = 12;
+/**
+ * The shortest a case may be, by chainActions' count. That count is one more than a case can take: one talk proves
+ * every held tie the member is an end of, so two talks prove the three ties. So no case takes fewer than 12 actions.
+ */
+const MIN_ACTIONS = 13;
 /** Workplaces whose oldest member of staff may be in charge: trading businesses, not schools or public services. */
 const BOSS_KINDS: ReadonlySet<WorkKind> = new Set(['shop', 'office', 'industrial', 'warehouse', 'shopping']);
 /** How often each real link is followed, when more than one kind is open. */
@@ -50,7 +53,7 @@ function plotsOf(city: City): PlotIndex {
   return c;
 }
 
-interface Staff { start: Uint32Array; items: Uint32Array; bosses: number[] /* people who could be in charge */ }
+interface Staff { start: Uint32Array; items: Uint32Array; byName: Map<string, number[]> /* businesses of each name */; bosses: number[] /* people who could be in charge */ }
 const staffIndexes = new WeakMap<Population, Staff>();
 function staffIndexOf(city: City, pop: Population): Staff {
   let c = staffIndexes.get(pop);
@@ -69,7 +72,9 @@ function staffIndexOf(city: City, pop: Population): Staff {
       for (let k = start[b] + 1; k < start[b + 1]; k++) if (pop.age[items[k]] > pop.age[top]) top = items[k];
       if (eligible(pop, top)) bosses.push(top);
     }
-    c = { start, items, bosses };
+    const byName = new Map<string, number[]>();
+    city.businesses.forEach((b, k) => { const l = byName.get(b.name); if (l) l.push(k); else byName.set(b.name, [k]); });
+    c = { start, items, byName, bosses };
     staffIndexes.set(pop, c);
   }
   return c;
@@ -100,11 +105,15 @@ function nearPlots(city: City, a: number, b: number): boolean {
   return dx * dx + dy * dy <= NEAR * NEAR;
 }
 
-/** The firm whose staff list picks person i out by first name alone, or -1: they need a job there and no namesake. */
+/**
+ * The firm whose staff list picks person i out by first name alone, or -1: they need a job there, and nobody else of
+ * that first name on the staff of any business of that name, since names repeat and a clue shows only the name.
+ */
 export function firmOf(city: City, pop: Population, i: number): number {
   const w = pop.work[i];
-  if (w < 0 || isReal(city.businesses[w].name) || staffAt(city, pop, w).some((j) => j !== i && pop.given[j] === pop.given[i])) return -1;
-  return w;
+  if (w < 0 || isReal(city.businesses[w].name)) return -1;
+  const twin = (j: number): boolean => j !== i && pop.given[j] === pop.given[i];
+  return staffIndexOf(city, pop).byName.get(city.businesses[w].name)!.some((b) => staffAt(city, pop, b).some(twin)) ? -1 : w;
 }
 
 /**
@@ -154,7 +163,7 @@ function linksOf(city: City, pop: Population, u: number): Record<keyof typeof LI
 }
 
 /** One draw of a ring, or null if it breaks a rule and must be drawn again. */
-function draw(city: City, pop: Population, r: Rng): Omit<Ring, 'caseSeed'> | null {
+function draw(city: City, pop: Population, r: Rng): Omit<Ring, 'caseSeed' | 'citySeed'> | null {
   const boss = r.pick(staffIndexOf(city, pop).bosses);
   const level = new Map<number, Level>([[boss, 3]]);
   const names = new Set([personName(pop, boss)]);
@@ -228,7 +237,7 @@ export function buildRing(city: City, pop: Population, caseSeed: number): Ring {
   if (staffIndexOf(city, pop).bosses.length === 0) throw new Error('no business here could have a person in charge');
   for (let t = 0; t < MAX_TRIES; t++) {
     const ring = draw(city, pop, r);
-    if (ring) return { caseSeed, ...ring };
+    if (ring) return { caseSeed, citySeed: city.seed, ...ring };
   }
   throw new Error(`no ring found for case ${caseSeed} in ${MAX_TRIES} tries`);
 }

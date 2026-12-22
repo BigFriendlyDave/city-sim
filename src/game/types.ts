@@ -9,6 +9,7 @@ export interface Tie { lower: number; upper: number; kind: TieKind }
 
 export interface Ring {
   caseSeed: number;
+  citySeed: number;  // the city's, so that ids differ between cities
   members: number[]; // person indices, sorted
   level: Map<number, Level>;
   boss: number;

@@ -38,7 +38,7 @@ const TALKATIVE = 7;
 const TALKING_AGE = 12;
 
 /** An opaque id for the clue of this tie in the lower (`up`, naming upwards) or upper (`down`) member's home. */
-const clueId = (ring: Ring, tie: number, way: 'up' | 'down'): string => deriveSeed(ring.caseSeed, `clue:${tie}:${way}`).toString(36);
+const clueId = (ring: Ring, tie: number, way: 'up' | 'down'): string => deriveSeed((deriveSeed(ring.citySeed, 'clueid') ^ Math.imul(ring.caseSeed + 1, 0x9e3779b1)) >>> 0, `${tie}:${way}`).toString(36);
 
 /** The tie a clue belongs to and which way it points, or null for an unknown id. */
 function findClue(ring: Ring, id: string): { tie: number; way: 'up' | 'down' } | null {

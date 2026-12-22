@@ -7,7 +7,7 @@ import { personName } from '../../src/people/register';
 import { GIVEN_NAMES } from '../../src/people/peoplenames';
 import { dwellingLabel, residentsOfPlot, staffList } from '../../src/people/query';
 import { OCC_INFANT, OCC_NOT_WORKING, OCC_PUPIL, OCC_RETIRED, OCC_WORKER } from '../../src/people/types';
-import { buildRing, tieKind } from '../../src/game/ring';
+import { buildRing, firmOf, tieKind } from '../../src/game/ring';
 import { usuallyIn, whereIs } from '../../src/game/routine';
 import { cluesAt, hasCause, identify, talk } from '../../src/game/evidence';
 import type { Clue } from '../../src/game/evidence';
@@ -189,11 +189,39 @@ for (const [seed, size] of [[2, 3000], [4, 4000]] as const) {
     };
     const staffIndices = (b: number): number[] => staffList(city, pop, city.businesses[b].id, 1e9).people.map((p) => indexOfId(p.id));
     const firstOf = (i: number): string => GIVEN_NAMES[pop.given[i]];
+    /** Everyone on the staff list of any business called this: a clue shows the name, not which one. */
+    const staffByName = (name: string): number[] => city.businesses.flatMap((b, k) => (b.name === name ? staffIndices(k) : []));
     /** Can a clue point at this person by first name and firm? */
     const byFirm = (i: number): boolean => {
       const w = pop.work[i];
-      return w >= 0 && !isReal(city.businesses[w].name) && staffIndices(w).filter((j) => pop.given[j] === pop.given[i]).length === 1;
+      return w >= 0 && !isReal(city.businesses[w].name) && staffByName(city.businesses[w].name).filter((j) => pop.given[j] === pop.given[i]).length === 1;
     };
+
+    it('names no firm when the first name is on the staff of another business of that name', () => {
+      const count = new Map<string, number>();
+      for (const b of city.businesses) count.set(b.name, (count.get(b.name) ?? 0) + 1);
+      let shared = 0;
+      for (const [name, n] of count) {
+        if (n < 2) continue;
+        const staff = staffByName(name);
+        for (const i of staff) {
+          const twins = staff.filter((j) => pop.given[j] === pop.given[i]);
+          if (twins.length === 1 || twins.filter((j) => pop.work[j] === pop.work[i]).length > 1) continue;
+          expect(firmOf(city, pop, i), `${firstOf(i)} at ${name}`).toBe(-1);
+          shared++;
+        }
+      }
+      expect(shared).toBeGreaterThan(0);
+    });
+
+    it('gives clue ids that depend on the city as well as the case', () => {
+      const ring = rings[0];
+      expect(ring.citySeed).toBe(city.seed);
+      const other = { ...ring, citySeed: city.seed + 1 };
+      const ids = (r: Ring) => cluesAt(city, pop, r, pop.plot[r.start], pop.dwelling[r.start]).map((c) => c.id);
+      expect(ids(ring).length).toBeGreaterThan(0);
+      expect(ids(other)).not.toEqual(ids(ring));
+    });
 
     it('gives every tie an indirect clue below and a full name above', () => {
       const forms = { firm: 0, address: 0 };
@@ -304,63 +332,82 @@ for (const [seed, size] of [[2, 3000], [4, 4000]] as const) {
       return false;
     };
 
+    /** The businesses called what the clue text says (the longest name it holds). */
+    const firmsShown = (what: string): number[] => {
+      const name = city.businesses.map((b) => b.name).filter((n) => what.includes(n)).sort((a, b) => b.length - a.length)[0];
+      return city.businesses.flatMap((b, k) => (b.name === name ? [k] : []));
+    };
+
     /**
-     * What the player sees at an address or on a staff list, then `identify`. The clue's first name must pick out one
-     * person among those seen, and that person is the one identified.
+     * What the player sees at the address a clue gives, or on the staff lists of every business of the name it gives,
+     * then `identify`. An address shows only who is in at the time of the visit: the player calls at 20:00, and again
+     * the next evening (at 20:00 or 22:00 by turns) until someone of that first name is in. Returns the person, where the player found them and how
+     * many extra calls it took.
      */
-    function resolve(ring: Ring, c: Clue): number {
+    function resolve(ring: Ring, c: Clue): { found: number; plot: number; revisits: number } {
       const n = c.names;
-      if (n.kind === 'person') return identify(pop, ring, c.id, [])!;
-      const seen = n.kind === 'firm' ? staffIndices(n.business)
-        : residentsOfPlot(city, pop, city.plots[n.plotIndex].id).find((d) => d.dwelling === n.dwelling)!
-          .people.map((p) => indexOfId(p.id)).filter((i) => everHome(i));
+      if (n.kind === 'person') return { found: identify(pop, ring, c.id, [])!, plot: -1, revisits: 0 };
+      let seen: number[] = [], revisits = 0;
+      if (n.kind === 'firm') seen = firmsShown(c.what).flatMap(staffIndices);
+      else {
+        const there = residentsOfPlot(city, pop, city.plots[n.plotIndex].id).find((d) => d.dwelling === n.dwelling)!
+          .people.map((p) => indexOfId(p.id));
+        for (let day = 0; day < 7; day++) {
+          seen = there.filter((i) => whereIs(city, pop, i, at(day, day % 2 ? 22 : 20)) === 'home');
+          revisits = day;
+          if (seen.some((i) => firstOf(i) === n.first)) break;
+        }
+      }
       const matches = seen.filter((i) => firstOf(i) === n.first);
       expect(matches.length, c.what).toBe(1);
       expect(identify(pop, ring, c.id, seen)).toBe(matches[0]);
-      return matches[0];
+      const found = matches[0];
+      const plot = n.kind === 'address' ? n.plotIndex : city.plots.findIndex((p) => p.id === city.businesses[pop.work[found]].plotId);
+      return { found, plot, revisits };
     }
-    const placeOf = (c: Clue): number =>
-      c.names.kind === 'firm' ? city.plots.findIndex((p) => p.id === city.businesses[(c.names as { business: number }).business].plotId)
-        : (c.names as { plotIndex: number }).plotIndex;
 
     /**
-     * A player who follows only what is shown: search a home, confront its member with the indirect clue, find the
-     * person it means on a staff list or at an address, go there and search. Each journey, talk, search and staff list
-     * is one action; the detective starts at the case-file address. Returns the actions taken until the chain of
-     * proven ties leads from the start to the person in charge.
+     * The fewest actions a player needs who follows only what is shown, trying every order. They search the home of
+     * someone identified, find the person an indirect clue means, and confront someone identified with every clue they
+     * hold at once, whenever suits them. Each journey, search, talk, staff list and repeat call is one action; the
+     * detective starts at the case-file address, and guesses the right business first where two share a name. Downward
+     * clues name people below, who are never needed on the way up, so they are left out of the search.
      */
     function play(ring: Ring): number {
-      let actions = 0, place = pop.plot[ring.start];
-      const go = (p: number) => { if (p !== place) { place = p; actions++; } };
-      const identified: number[] = [ring.start], confirmed = new Set<number>(), searched = new Set<string>();
-      const proven = (): boolean => {
-        let i = ring.start;
-        while (i !== ring.boss) {
-          const k = [...confirmed].find((k) => ring.ties[k].lower === i && identified.includes(ring.ties[k].upper));
-          if (k === undefined) return false;
-          i = ring.ties[k].upper;
-        }
-        return true;
-      };
-      for (let q = 0; q < identified.length; q++) {
-        const i = identified[q], home = `${pop.plot[i]}|${pop.dwelling[i]}`;
-        if (searched.has(home)) continue;
-        searched.add(home);
-        expect(hasCause(pop, ring, pop.plot[i], pop.dwelling[i], identified)).toBe(true);
-        go(pop.plot[i]); actions++;
-        for (const c of cluesOf(ring, i)) {
-          if (c.names.kind === 'person') continue;
-          // confront whoever lives here: the one the tie starts from is the only one who will answer
-          const household = residentsOfPlot(city, pop, city.plots[pop.plot[i]].id).find((d) => d.dwelling === pop.dwelling[i])!;
-          const member = household.people.map((p) => indexOfId(p.id)).find((j) => talk(city, pop, ring, j, [c.id]).confirms)!;
-          expect(everHome(member)).toBe(true);
-          go(pop.plot[member]); actions++;
-          for (const x of talk(city, pop, ring, member, [c.id]).confirms!) confirmed.add(x.tie);
-          go(placeOf(c));
-          if (c.names.kind === 'firm') actions++;
-          const found = resolve(ring, c);
-          if (!identified.includes(found)) identified.push(found);
-          if (proven()) return actions;
+      const up = (i: number) => ring.ties.findIndex((t) => t.lower === i);
+      const chain: number[] = [];
+      for (let i = ring.start; i !== ring.boss; i = ring.ties[up(i)].upper) chain.push(up(i));
+      const resolved = new Map<string, { found: number; plot: number; revisits: number }>();
+      interface State { place: number; identified: number[]; held: Clue[]; searched: string[]; confirmed: number[] }
+      const queue: State[][] = [[{ place: pop.plot[ring.start], identified: [ring.start], held: [], searched: [], confirmed: [] }]];
+      const done = new Set<string>();
+      for (let cost = 0; cost < queue.length; cost++) {
+        const bucket = queue[cost] ?? [];
+        for (let q = 0; q < bucket.length; q++) {
+          const s = bucket[q];
+          const key = [s.place, [...s.identified].sort(), [...s.searched].sort(), [...s.confirmed].sort()].join('|');
+          if (done.has(key)) continue;
+          done.add(key);
+          if (chain.every((k) => s.confirmed.includes(k) && s.identified.includes(ring.ties[k].lower) && s.identified.includes(ring.ties[k].upper))) return cost;
+          const add = (place: number, extra: number, next: Partial<State>) => {
+            const c = cost + (place !== s.place ? 1 : 0) + extra;
+            (c === cost ? bucket : (queue[c] ??= [])).push({ ...s, place, ...next });
+          };
+          for (const i of s.identified) {
+            const home = `${pop.plot[i]}|${pop.dwelling[i]}`;
+            if (!s.searched.includes(home)) {
+              expect(hasCause(pop, ring, pop.plot[i], pop.dwelling[i], s.identified)).toBe(true);
+              add(pop.plot[i], 1, { searched: [...s.searched, home], held: [...s.held, ...cluesOf(ring, i).filter((c) => c.names.kind !== 'person')] });
+            }
+            const heard = everHome(i) ? talk(city, pop, ring, i, s.held.map((c) => c.id)).confirms ?? [] : [];
+            const fresh = heard.map((x) => x.tie).filter((k) => !s.confirmed.includes(k));
+            if (fresh.length) add(pop.plot[i], 1, { confirmed: [...s.confirmed, ...fresh] });
+          }
+          for (const c of s.held) {
+            let r = resolved.get(c.id);
+            if (!r) resolved.set(c.id, (r = resolve(ring, c)));
+            if (!s.identified.includes(r.found)) add(r.plot, (c.names.kind === 'firm' ? 1 : 0) + r.revisits, { identified: [...s.identified, r.found] });
+          }
         }
       }
       return Infinity;
@@ -382,7 +429,7 @@ for (const [seed, size] of [[2, 3000], [4, 4000]] as const) {
           if (searched.has(home)) continue;
           searched.add(home);
           expect(hasCause(pop, ring, pop.plot[i], pop.dwelling[i], [...identified])).toBe(true);
-          for (const c of cluesOf(ring, i)) identified.add(resolve(ring, c));
+          for (const c of cluesOf(ring, i)) identified.add(resolve(ring, c).found);
         }
         expect([...identified].sort((a, b) => a - b)).toEqual(ring.members);
       }
