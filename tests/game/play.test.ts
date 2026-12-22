@@ -121,6 +121,12 @@ describe('a case played through the worker answers', () => {
   }
 });
 
+describe('the case file', () => {
+  it('gives the player until day 10 at 23:00', () => {
+    expect(caseFile(city, pop, buildRing(city, pop, 0))).toMatchObject({ startsAt: 9 * 60, endsAt: 9 * 1440 + 23 * 60 });
+  });
+});
+
 describe('the answers', () => {
   const ring = buildRing(city, pop, 0);
   const home = (i: number) => ({ plotId: plotOf(i), dwelling: pop.dwelling[i] });
@@ -176,7 +182,7 @@ describe('the answers', () => {
     for (let caseSeed = 0; caseSeed < 20; caseSeed++) {
       const r = buildRing(city, pop, caseSeed);
       for (const i of r.members) {
-        const clue = found(ask(r, { kind: 'search', ...home(i), identified: [idOf(i)] })).clues.find((c) => c[kind]);
+        const clue = found(ask(r, { kind: 'search', ...home(i), identified: [idOf(i)] })).clues.find((c) => c[kind] && tieOfClue(r, c.id) >= 0);
         if (clue) return { r, clue, upper: r.ties[tieOfClue(r, clue.id)].upper };
       }
     }

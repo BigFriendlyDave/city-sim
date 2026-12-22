@@ -3,7 +3,7 @@ import type { Vec2 } from '../core/geom';
 import type { City, Plot } from '../model/types';
 import type { AnswerOf, ClueNote, GameAction, StaffAnswer, TalkAnswer, WhoAnswer } from '../game/protocol';
 import {
-  canAct, chainTo, hold, load, newState, provenTies, record, save, travel, waitUntilMorning, type CaseState, type How,
+  canAct, chainTo, hold, load, newState, provenTies, record, save, travel, waitUntilEvening, waitUntilMorning, type CaseState, type How,
 } from '../game/state';
 import type { Journey } from '../transit/planner';
 import { caseKey } from './casekey';
@@ -97,6 +97,7 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
   let saidOpen = false;
   /** The saved case's ring is not the one this city now gives: the save is dropped and only a new case is offered. */
   let stale: number | null = null;
+  let staleWhy = 'This case no longer matches the city; start a new case.';
   /** A saved case is not shown until the worker has confirmed that it still matches. */
   let checking = false;
   /** Settles once the worker holds the ring of the saved case: no action goes before it. */
@@ -118,7 +119,16 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
       try { localStorage.removeItem(key); } catch { /* as above */ }
       render();
     });
-    ready.catch((e) => { checking = false; fail(e); });
+    ready.catch((e) => {
+      checking = false;
+      if (dead || (e instanceof Error && e.message === 'superseded')) return;
+      // as for a case that no longer matches, but the save is kept: a reload may yet open it
+      s = null;
+      stale = saved.caseSeed;
+      staleWhy = 'The saved case could not be opened; start a new case.';
+      ready = Promise.resolve();
+      render();
+    });
   }
 
   function fail(e: unknown): void {
@@ -247,6 +257,9 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
       v.journey = undefined;
       v.said = undefined;
       deps.drawRoute(null);
+      // at the address of a clue still to be settled, look who is in straight away
+      const sought = Object.values(s!.clues).some((c) => !c.about && !c.target && c.address?.plotId === v.plotId);
+      if (sought && canAct(s!).ok) await askWho(v);
     });
   }
 
@@ -424,7 +437,7 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
       li.append(`Who? Read the staff list at ${c.firm}`);
       city.businesses.filter((b) => b.name === c.firm).forEach((b, i) => li.append(i ? ', ' : ': ', plotLink(b.plotId)));
       li.append('. ');
-    } else if (c.address) li.append('Who? Visit ', plotLink(c.address.plotId, c.address.label), '. ');
+    } else if (c.address) li.append('Who? Visit ', plotLink(c.address.plotId, c.address.label), ' when they are in, and check Who’s in. ');
     li.append(el('span', { cls: 'note', text: c.confirmed ? 'Confirmed.' : 'Not confirmed: talk to either of them.' }));
     if (c.confirmed && means) li.className = 'settled';
     return li;
@@ -470,9 +483,10 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
     for (const [id, p] of Object.entries(now.people)) select.append(new Option(p.name, id));
     select.value = now.people[accused] ? accused : '';
     const go = button('Accuse', () => act(async (st) => {
-      const id = accused;
+      const id = accused, chain = chainTo(st, id);
+      if (!chain) { message = `You have no proven chain to ${st.people[id].name} yet.`; return; }
       const action = {
-        kind: 'accuse', personId: id, chain: chainTo(st, id) ?? [],
+        kind: 'accuse', personId: id, chain,
         confirmedClues: Object.values(st.clues).filter((c) => c.confirmed).map((c) => c.id),
       } as const;
       const answer = await deps.game(action);
@@ -491,7 +505,7 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
     panel.append(el('h2', { text: 'The case' }));
     if (!s && stale !== null) {
       const next = stale + 1;
-      panel.append(el('p', { id: 'casemsg', cls: 'warn', text: 'This case no longer matches the city; start a new case.' }),
+      panel.append(el('p', { id: 'casemsg', cls: 'warn', text: staleWhy }),
         button('New case', () => startCase(next), { id: 'casenew' }));
       return;
     }
@@ -508,12 +522,17 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
     if (!can.ok) panel.append(note(can.reason, 'note warn'));
     if (message && where === 'panel') panel.append(el('p', { id: 'casemsg', cls: 'warn', text: message }));
     const now = s;
+    const wait = (on: (from: CaseState) => CaseState) => () => void run(async () => {
+      if (!s) return;
+      commit(on(s));
+      await refreshWho();
+    }, 'panel');
+    const night = !can.ok && s.over === null;
+    const evening = s.over === null && s.t % DAY < 18 * 60
+      ? [button('Wait until evening', wait(waitUntilEvening), { id: 'caseevening' })] : [];
     panel.append(el('div', { cls: 'row' },
-      button('Wait until morning', () => void run(async () => {
-        if (!s) return;
-        commit(waitUntilMorning(s));
-        await refreshWho();
-      }, 'panel'), { id: 'casewait', disabled: s.over !== null }),
+      button(night ? 'Wait until morning' : 'Wait until tomorrow 07:00', wait(waitUntilMorning), { id: 'casewait', disabled: s.over !== null }),
+      ...evening,
       button(abandoning ? 'Abandon this case?' : 'New case', () => {
         if (!abandoning && now.over === null) { abandoning = true; render(); return; }
         startCase(now.file.caseSeed + 1);

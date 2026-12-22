@@ -226,9 +226,17 @@ function draw(city: City, pop: Population, r: Rng): Omit<Ring, 'caseSeed' | 'cit
     && chainActions(city, pop, chain(i)) >= MIN_ACTIONS);
   if (!starts.length) return null;
 
+  // the decoy: someone outside the ring with a real link to the person in charge, a workmate for choice
+  const links = linksOf(city, pop, boss);
+  const plausible = (i: number): boolean =>
+    !level.has(i) && pop.plot[i] !== pop.plot[boss] && eligible(pop, i) && !names.has(personName(pop, i));
+  const decoys = [links.workmate, links.relative, links.neighbour].map((l) => l.filter(plausible)).find((l) => l.length);
+  if (!decoys) return null;
+  const start = r.pick(starts), decoy = r.pick(decoys);
+
   ties.sort((a, b) => a.lower - b.lower || a.upper - b.upper);
   const members = [...level.keys()].sort((a, b) => a - b);
-  return { members, level: new Map(members.map((i) => [i, level.get(i)!])), boss, start: r.pick(starts), ties };
+  return { members, level: new Map(members.map((i) => [i, level.get(i)!])), boss, start, decoy, ties };
 }
 
 /** The ring of case `caseSeed` in this city: the same inputs always give the same ring. */

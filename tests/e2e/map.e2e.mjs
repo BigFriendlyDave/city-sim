@@ -48,7 +48,10 @@ process.on('exit', stop);
 
 /** Playing a case (seed 4 at 4000): the case panel, travel, who, talk, search, reload, a wrong accusation and a win. */
 async function caseCheck(page, base, scratch, errors) {
-  await page.goto(`${base}?seed=4&size=4000&e2e`);
+  await page.goto(`${base}?seed=4&size=4000&e2e`, { waitUntil: 'domcontentloaded' });
+  await page.click('#casebtn');
+  assert((await page.evaluate(() => window.__cityReady)) === false && (await page.evaluate(() => document.getElementById('notice')?.textContent)) === 'The city is still being made',
+    'the Case button says why it does nothing while the city is made');
   await page.waitForFunction(() => window.__cityReady === true, null, { timeout: 120000 });
   const state = () => page.evaluate(() => window.__debug.case.state());
   const idle = () => page.waitForFunction(() => !document.querySelector('#casepanel[data-busy]'), null, { timeout: 120000 });
@@ -59,7 +62,8 @@ async function caseCheck(page, base, scratch, errors) {
   await page.click('#casebtn');
   await page.waitForSelector('#casepanel:not([hidden]) #casetime', { timeout: 120000 });
   await idle();
-  assert((await text('#casetime')) === 'Day 1, 09:00 — 30 days left', 'the case starts on day 1 at 09:00: ' + (await text('#casetime')));
+  assert((await text('#casetime')) === 'Day 1, 09:00 — 10 days left', 'the case starts on day 1 at 09:00: ' + (await text('#casetime')));
+  assert((await text('#casewait')) === 'Wait until tomorrow 07:00' && (await text('#caseevening')) === 'Wait until evening', 'by day: tomorrow, or this evening');
   const first = await state();
   const start = first.file.start;
   assert(start.name.length > 0 && (await text('#casefile')).includes(start.name), 'the case file names a person');
@@ -93,7 +97,7 @@ async function caseCheck(page, base, scratch, errors) {
   await page.waitForSelector('#caseplot .wholist', { timeout: 60000 });
   assert((await page.locator('#caseplot button.talk').count()) > 0 || (await text('#caseplot .wholist')).includes('usually'), 'someone is in, or when they usually are');
   await press('#casewait');
-  assert((await text('#casetime')) === 'Day 2, 07:00 — 29 days left', 'wait until morning: ' + (await text('#casetime')));
+  assert((await text('#casetime')) === 'Day 2, 07:00 — 9 days left', 'wait until morning: ' + (await text('#casetime')));
   await page.waitForSelector(`#caseplot button.talk[data-person="${start.id}"]`, { timeout: 60000 });
   // the reply comes above the list, and the panel stays where it was
   await page.evaluate(() => { document.getElementById('panel').scrollTop = 40; });
@@ -119,7 +123,7 @@ async function caseCheck(page, base, scratch, errors) {
   await page.waitForSelector('#casepanel:not([hidden]) #casetime', { timeout: 120000 });
   await idle();
   assert(JSON.stringify(await state()) === JSON.stringify(saved), 'reload restores the case');
-  assert((await text('#casetime')) === 'Day 2, 07:20 — 29 days left', 'and the time: ' + (await text('#casetime')));
+  assert((await text('#casetime')) === 'Day 2, 07:20 — 9 days left', 'and the time: ' + (await text('#casetime')));
   assert((await text('#notebook details')).includes(saved.log[0].text), 'and the notebook');
 
   // a wrong accusation costs three days
@@ -156,6 +160,7 @@ async function caseCheck(page, base, scratch, errors) {
   await openPlot(away);
   const night = (await state()).t;
   assert(await page.locator('#caseplot button.gobtn').isDisabled() && (await text('#caseplot')).includes('Wait until morning'), 'night is shown');
+  assert((await text('#casewait')) === 'Wait until morning' && (await page.locator('#caseevening').count()) === 0, 'late at night only morning is left to wait for');
   await page.evaluate(() => { const b = document.querySelector('#caseplot button.gobtn'); b.disabled = false; b.click(); });
   await idle();
   assert((await page.locator('#caseplot ol.legs, #caseplot button.travelbtn').count()) === 0, 'no journey is offered at night');
@@ -183,6 +188,15 @@ async function caseCheck(page, base, scratch, errors) {
       } else await whoAt(clue.address.plotId);
     }
     assert((await state()).people[upper.id], `the next one up is identified (${upper.name})`);
+    if (k === 0) {
+      // known of, but not yet tied: accusing them is refused at no cost
+      await ensureDay();
+      const before = await state();
+      await page.selectOption('#accusesel', upper.id);
+      await press('#accusebtn');
+      assert((await text('#casemsg')) === `You have no proven chain to ${upper.name} yet.`, 'no chain, no accusation: ' + (await text('#casemsg')));
+      assert(JSON.stringify(await state()) === JSON.stringify(before), 'and nothing passes');
+    }
     await whoAt(lower.plotId);
     await press(`#caseplot button.talk[data-person="${lower.id}"]`);
     assert((await text('#notebook ul.ties')).includes(upper.name), `the tie to ${upper.name} is proven`);
@@ -213,7 +227,50 @@ async function caseCheck(page, base, scratch, errors) {
   await page.waitForFunction(() => document.getElementById('casemsg')?.textContent.includes('no longer matches'), null, { timeout: 120000 });
   assert((await state()) === null && (await page.evaluate(() => Object.keys(localStorage).every((x) => !x.startsWith('city-sim:case:')))), 'the save is gone');
   await press('#casenew');
-  assert((await text('#casetime')) === 'Day 1, 09:00 — 30 days left', 'and a new case can be started');
+  assert((await text('#casetime')) === 'Day 1, 09:00 — 10 days left', 'and a new case can be started');
+
+  // an address clue says what to do, and arriving at its address looks who is in
+  const fresh = await state();
+  const dest = await page.evaluate((s) => window.__city.plots.find((p) => p.type === 'tenement' && p.id !== s && p.dwellings >= 2).id, fresh.plotId);
+  await page.evaluate((plotId) => {
+    const k = Object.keys(localStorage).find((x) => x.startsWith('city-sim:case:'));
+    const s = JSON.parse(localStorage.getItem(k));
+    const { id, name, plotId: home } = s.file.start;
+    s.clues.made = { id: 'made', what: 'A note', owner: { id, name, plotId: home }, about: null, firm: null,
+      address: { plotId, dwelling: 0, label: 'the flat' }, target: null, confirmed: false };
+    localStorage.setItem(k, JSON.stringify(s));
+  }, dest);
+  await page.reload();
+  await page.waitForFunction(() => window.__cityReady === true, null, { timeout: 120000 });
+  await page.click('#casebtn');
+  await page.waitForSelector('#casepanel:not([hidden]) #casetime', { timeout: 120000 });
+  await idle();
+  assert((await text('#notebook ul.clues')).includes('Who? Visit the flat when they are in, and check Who’s in. '), 'the row says what to do: ' + (await text('#notebook ul.clues')));
+  await travelTo(dest);
+  assert((await page.locator('#caseplot .wholist').count()) === 1, 'who is in is shown on arrival');
+
+  await press('#caseevening');
+  assert((await text('#casetime')) === 'Day 1, 18:00 — 10 days left', 'wait until evening: ' + (await text('#casetime')));
+  assert((await page.locator('#caseevening').count()) === 0, 'it is evening already');
+
+  // a saved case the worker cannot take up leaves a way on
+  await page.addInitScript(() => {
+    const send = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (m, ...rest) {
+      if (m?.action?.kind === 'newCase' && sessionStorage.getItem('failResume')) {
+        sessionStorage.removeItem('failResume');
+        m = { ...m, action: { kind: 'bogus' } };
+      }
+      return send.call(this, m, ...rest);
+    };
+  });
+  await page.evaluate(() => sessionStorage.setItem('failResume', '1'));
+  await page.reload();
+  await page.waitForFunction(() => window.__cityReady === true, null, { timeout: 120000 });
+  await page.click('#casebtn');
+  await page.waitForFunction(() => document.getElementById('casemsg')?.textContent.includes('could not be opened'), null, { timeout: 30000 });
+  await press('#casenew');
+  assert((await text('#casetime')) === 'Day 1, 09:00 — 10 days left', 'and a new case can be started after it');
 }
 
 let browser;

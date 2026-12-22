@@ -14,5 +14,6 @@ export interface Ring {
   level: Map<number, Level>;
   boss: number;
   start: number;     // the street contact named in the case file
+  decoy: number;     // no member: the one a note in the boss's home points at, so that home looks like the others
   ties: Tie[];       // sorted by lower, then upper
 }

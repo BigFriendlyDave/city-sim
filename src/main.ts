@@ -360,7 +360,7 @@ const ui = createUI(document.getElementById('app')!, {
     return armed;
   },
   toggleCase: () => {
-    if (!city) return;
+    if (!city) { showNotice('The city is still being made'); return; }
     if (caseNow) caseNow.toggle();
     else void loadCase()?.then((p) => p.toggle(), () => showNotice('The case could not be opened'));
   },

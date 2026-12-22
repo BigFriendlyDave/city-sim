@@ -20,7 +20,7 @@ lead somewhere real: the people, homes, workplaces and journeys are the ones pro
   - The ties between them follow real links: relatives, workmates, neighbours.
   - A few ties are secret, with no public link. Only a clue reveals those.
   - The case file gives the player one name and one address: a street contact.
-- **The clock.** The case starts on day 1 at 09:00, and the player has 30 days. Every action costs time. Nobody can
+- **The clock.** The case starts on day 1 at 09:00, and the player has 10 days (changed from 30 by the user after the final review). Every action costs time. Nobody can
   be visited between 23:00 and 07:00; "Wait until morning" skips the night.
 - **Travel.** Pick a destination, and the journey planner gives a route and a time. Taking it moves the clock on by
   that time and puts the detective there.
@@ -112,3 +112,9 @@ The user chose "Lengthen the case" after review showed a perfect player could wi
   needs a chain of proven ties.
 - **Every member reachable:** every tie also gets a clue in the upper member's home naming the lower member in full.
 - **Nobody too young to talk is questioned:** infants and young children never give testimony.
+
+## Amendment (2026-12-22): after the final review
+
+- **No giveaways:** ring members' brush-off lines are also said by about one in three ordinary people with nothing to
+  tell, and the home of the person in charge holds a decoy partial clue naming a non-member they have a real link to,
+  which proves no tie.

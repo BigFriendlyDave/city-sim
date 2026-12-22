@@ -17,8 +17,11 @@ export const LOWER_CLUES: readonly string[] = [
   "A calendar with '{p} to collect' marked on it",
 ];
 
-/** A ring member with nothing held over them. */
-export const CLAM_LINES: readonly string[] = [
+/**
+ * A brush-off. All a ring member says with nothing held over them, and what one ordinary person in three with nothing
+ * to tell says too, so that a brush-off gives nobody away.
+ */
+export const BRUSHOFF_LINES: readonly string[] = [
   'I have nothing to say to you.', 'No idea what you are on about.', 'You have the wrong door, pal.', 'I keep myself to myself. Goodbye.',
 ];
 /** A ring member faced with a clue that ties them to someone. No names: the player has to find those. */

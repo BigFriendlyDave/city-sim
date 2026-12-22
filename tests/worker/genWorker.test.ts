@@ -97,7 +97,7 @@ describe('genWorker case', () => {
     vi.runAllTimers();
     expect(failure(1)).toMatch(/no case/);
     const file = answer(2);
-    expect(file).toMatchObject({ caseSeed: 0, startsAt: 540, endsAt: 29 * 1440 + 23 * 60 });
+    expect(file).toMatchObject({ caseSeed: 0, startsAt: 540, endsAt: 9 * 1440 + 23 * 60 });
     const { id, plotId } = file.start;
     game(1, 3, { kind: 'who', plotId, t: 1440 + 20 * 60, held: [] });
     expect(answer(3).homes.length).toBeGreaterThan(0);
@@ -112,7 +112,7 @@ describe('genWorker case', () => {
     game(1, 7, { kind: 'accuse', personId: id, chain: [id], confirmedClues: [] });
     expect(answer(7).won).toBe(false);
     // no answer says who is in the ring
-    for (const n of [2, 3, 4, 5, 6, 7]) expect(JSON.stringify(answer(n))).not.toMatch(/"(level|tie|ties|members|boss)"/);
+    for (const n of [2, 3, 4, 5, 6, 7]) expect(JSON.stringify(answer(n))).not.toMatch(/"(level|tie|ties|members|boss|decoy)"/);
 
     send({ type: 'generate', seed: 3, size: 3000, jobId: 2 });
     vi.runAllTimers();

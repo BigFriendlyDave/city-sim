@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { CaseFile, ClueNote, Named } from '../../src/game/protocol';
-import { advance, canAct, chainTo, load, newState, provenTies, record, save, travel, waitUntilMorning, type CaseState } from '../../src/game/state';
+import { advance, canAct, chainTo, load, newState, provenTies, record, save, travel, waitUntilEvening, waitUntilMorning, type CaseState } from '../../src/game/state';
 
-const DAY = 1440, END = 29 * DAY + 23 * 60;
+const DAY = 1440, END = 9 * DAY + 23 * 60;
 const who = (id: string): Named => ({ id, name: `Name ${id}`, plotId: `plot ${id}` });
 const file: CaseFile = { caseSeed: 3, start: { ...who('a'), label: '1 High Street' }, startsAt: 540, endsAt: END };
 const start = (): CaseState => newState(file, 7, 4000);
@@ -20,7 +20,7 @@ describe('the clock', () => {
     expect(start()).toMatchObject({ t: 540, plotId: 'plot a', at: null, over: null, people: { a: { how: 'case' } } });
   });
 
-  it('loses the case at day 30 23:00, after which nothing is done', () => {
+  it('loses the case at day 10 23:00, after which nothing is done', () => {
     const before = advance(start(), END - 540 - 1);
     expect(before.over).toBeNull();
     const out = advance(before, 1);
@@ -41,7 +41,17 @@ describe('the clock', () => {
     expect(canAct(at(23 * 60 - 1)).ok).toBe(true);
     expect(canAct(at(DAY + 7 * 60)).ok).toBe(true);
     expect(waitUntilMorning(at(540)).t).toBe(DAY + 7 * 60);
-    expect(waitUntilMorning(at(29 * DAY + 23 * 60 - 60)).over).toBe('lost');
+    expect(waitUntilMorning(at(END - 60)).over).toBe('lost');
+  });
+
+  it('waits until 18:00 the same day, and only before then', () => {
+    const at = (t: number): CaseState => ({ ...start(), t });
+    expect(waitUntilEvening(at(540)).t).toBe(18 * 60);
+    expect(waitUntilEvening(at(DAY + 3 * 60)).t).toBe(DAY + 18 * 60); // in the night: that day's evening
+    expect(waitUntilEvening(at(18 * 60 - 1)).t).toBe(18 * 60);
+    for (const t of [18 * 60, 20 * 60, 23 * 60 + 30]) expect(waitUntilEvening(at(t))).toEqual(at(t));
+    const over = { ...at(540), over: 'won' as const };
+    expect(waitUntilEvening(over)).toBe(over);
   });
 
   it('counts a journey in whole minutes, so that the save still loads', () => {

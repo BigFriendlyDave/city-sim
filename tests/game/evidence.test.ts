@@ -11,6 +11,7 @@ import { buildRing, firmOf, tieKind } from '../../src/game/ring';
 import { usuallyIn, whereIs } from '../../src/game/routine';
 import { cluesAt, hasCause, identify, talk } from '../../src/game/evidence';
 import type { Clue } from '../../src/game/evidence';
+import { BRUSHOFF_LINES, NEUTRAL_LINES } from '../../src/game/cluedata';
 import type { Ring } from '../../src/game/types';
 import type { Population } from '../../src/people/types';
 import type { City } from '../../src/model/types';
@@ -228,7 +229,7 @@ for (const [seed, size] of [[2, 3000], [4, 4000]] as const) {
       for (const ring of rings) {
         const all = allClues(ring);
         expect(new Set(all.map(({ c }) => c.id)).size).toBe(all.length);
-        expect(all.length).toBe(2 * ring.ties.length);
+        expect(all.length).toBe(2 * ring.ties.length + 1); // and the decoy
         ring.ties.forEach((t, k) => {
           const mine = all.filter(({ c }) => c.tie === k);
           expect(mine.length).toBe(2);
@@ -267,6 +268,7 @@ for (const [seed, size] of [[2, 3000], [4, 4000]] as const) {
 
     it('identifies an indirect clue only once its person has been seen', () => {
       for (const ring of rings) for (const { c } of allClues(ring)) {
+        if (c.tie < 0) continue; // the decoy has its own test
         const t = ring.ties[c.tie];
         if (c.names.kind === 'person') { expect(identify(pop, ring, c.id, [])).toBe(t.lower); continue; }
         expect(identify(pop, ring, c.id, [])).toBeNull();
@@ -280,7 +282,7 @@ for (const [seed, size] of [[2, 3000], [4, 4000]] as const) {
       for (const ring of rings) {
         const all = allClues(ring);
         for (const i of ring.members) {
-          const mine = all.filter(({ c }) => ring.ties[c.tie].lower === i || ring.ties[c.tie].upper === i);
+          const mine = all.filter(({ c }) => c.tie >= 0 && (ring.ties[c.tie].lower === i || ring.ties[c.tie].upper === i));
           const quiet = talk(city, pop, ring, i, all.filter((x) => !mine.includes(x)).map(({ c }) => c.id));
           expect(quiet.from).toBe(i);
           expect(quiet.names).toBeUndefined();
@@ -299,6 +301,66 @@ for (const [seed, size] of [[2, 3000], [4, 4000]] as const) {
           expect(every.confirms!.map((x) => x.clue).sort()).toEqual(mine.map(({ c }) => c.id).sort());
         }
       }
+    });
+
+    it('has no talk line that only ring members say', () => {
+      const members = new Set<string>(), ordinary = new Set<string>();
+      let silent = 0, brushing = 0;
+      for (const ring of rings) for (const i of ring.members) members.add(talk(city, pop, ring, i, []).text);
+      for (const ring of rings.slice(0, 6)) for (let i = 0; i < pop.count; i += 3) {
+        if (ring.level.has(i) || pop.age[i] < 12) continue;
+        const s = talk(city, pop, ring, i, []);
+        ordinary.add(s.text);
+        if (s.names !== undefined) continue;
+        silent++;
+        if (BRUSHOFF_LINES.includes(s.text)) brushing++;
+        else expect(NEUTRAL_LINES).toContain(s.text);
+      }
+      expect([...members].sort()).toEqual([...BRUSHOFF_LINES].sort());
+      for (const line of members) expect(ordinary.has(line), line).toBe(true);
+      // about one in three of those with nothing to tell
+      expect(brushing / silent).toBeGreaterThan(0.28);
+      expect(brushing / silent).toBeLessThan(0.39);
+    });
+
+    const partial = (c: Clue): boolean => c.names.kind !== 'person';
+
+    it('puts a partial clue in every member home, the home of the one in charge too', () => {
+      for (const ring of rings) for (const i of ring.members) expect(cluesOf(ring, i).some(partial), `member ${i}`).toBe(true);
+    });
+
+    it('plants a decoy in the home of the one in charge that ties nobody', () => {
+      const forms = new Set<string>();
+      for (const ring of rings) {
+        const d = ring.decoy;
+        expect(ring.level.has(d)).toBe(false);
+        expect(pop.age[d]).toBeGreaterThanOrEqual(18);
+        expect(tieKind(city, pop, d, ring.boss)).not.toBe('secret');
+        expect(sameHome(d, ring.boss)).toBe(false);
+        for (const m of ring.members) expect(personName(pop, d)).not.toBe(personName(pop, m));
+        const decoys = cluesOf(ring, ring.boss).filter((c) => c.tie < 0);
+        expect(decoys.length).toBe(1);
+        const c = decoys[0], n = c.names;
+        expect(c.owner).toBe(ring.boss);
+        forms.add(n.kind);
+        // the same words as a real partial clue
+        expect(n.kind).toBe(byFirm(d) ? 'firm' : 'address');
+        expect(c.what).toContain(firstOf(d));
+        expect(c.what).not.toContain(personName(pop, d));
+        expect(c.what).toContain(n.kind === 'firm' ? city.businesses[n.business].name : dwellingLabel(city.plots[pop.plot[d]], pop.dwelling[d]));
+        expect(hasRealWord(c.what), c.what).toBe(false);
+        // it settles like any other
+        expect(identify(pop, ring, c.id, [])).toBeNull();
+        expect(identify(pop, ring, c.id, [d])).toBe(d);
+        expect(resolve(ring, c).found).toBe(d);
+        // and confronting either end with it proves nothing
+        const said = talk(city, pop, ring, d, [c.id]);
+        expect(said.confirms).toBeUndefined();
+        expect(said).toEqual(talk(city, pop, ring, d, []));
+        expect(talk(city, pop, ring, ring.boss, [c.id]).confirms).toBeUndefined();
+        for (const i of ring.members) expect(talk(city, pop, ring, i, [c.id]).confirms).toBeUndefined();
+      }
+      expect(forms.size).toBeGreaterThan(0);
     });
 
     it('gets no speech, names or ties from small children', () => {
@@ -431,7 +493,9 @@ for (const [seed, size] of [[2, 3000], [4, 4000]] as const) {
           expect(hasCause(pop, ring, pop.plot[i], pop.dwelling[i], [...identified])).toBe(true);
           for (const c of cluesOf(ring, i)) identified.add(resolve(ring, c).found);
         }
-        expect([...identified].sort((a, b) => a - b)).toEqual(ring.members);
+        // every member, and nobody else but the decoy
+        expect([...identified].filter((i) => i !== ring.decoy).sort((a, b) => a - b)).toEqual(ring.members);
+        expect(identified.has(ring.decoy)).toBe(true);
       }
     });
   });

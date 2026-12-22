@@ -15,8 +15,8 @@ import type { Ring } from './types';
 const DAY = 1440;
 /** Day 1 09:00. */
 const STARTS_AT = 9 * 60;
-/** Day 30 23:00. */
-const ENDS_AT = 29 * DAY + 23 * 60;
+/** Day 10 23:00. */
+const ENDS_AT = 9 * DAY + 23 * 60;
 
 const named = (city: City, pop: Population, i: number): Named =>
   ({ id: personId(city, pop, i), name: personName(pop, i), plotId: city.plots[pop.plot[i]].id });
@@ -124,8 +124,7 @@ function search(city: City, pop: Population, ring: Ring, plotId: string, dwellin
   const things: (typeof view.things[number] & { clue?: string })[] = [...view.things];
   const clues: ClueNote[] = cluesAt(city, pop, ring, pi, dwelling).map((c) => {
     const names = c.names;
-    // a full name lies in the upper member's home, a partial one in the lower's
-    const owner = names.kind === 'person' ? ring.ties[c.tie].upper : ring.ties[c.tie].lower;
+    const owner = c.owner;
     const room = (view.rooms.find((r) => r.sleeps.includes(owner)) ?? view.rooms[0]).id;
     // among their things, not at the end of the list
     const at = things.findIndex((x) => x.room === room);

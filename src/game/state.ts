@@ -33,7 +33,7 @@ export interface CaseState {
 export interface ProvenTie { a: string /* the clue's owner */; b: string; clue: string }
 
 const DAY = 1440;
-const NIGHT = 23 * 60, MORNING = 7 * 60;
+const NIGHT = 23 * 60, MORNING = 7 * 60, EVENING = 18 * 60;
 const TALK = 20, SEARCH = 60, STAFF = 30;
 /** What a wrong accusation costs. */
 const WRONG = 3 * DAY;
@@ -64,6 +64,12 @@ export function waitUntilMorning(s: CaseState): CaseState {
   if (s.over) return s;
   const next = Math.floor((s.t - MORNING) / DAY) * DAY + DAY + MORNING;
   return advance(s, next - s.t);
+}
+
+/** On to 18:00 today; nothing from then on. */
+export function waitUntilEvening(s: CaseState): CaseState {
+  const m = s.t % DAY;
+  return s.over || m >= EVENING ? s : advance(s, EVENING - m);
 }
 
 /** Move to a plot, `minutes` of journey away. */
