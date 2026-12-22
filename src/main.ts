@@ -13,10 +13,14 @@ import { plotIdOfPerson } from './map/peoplepanel';
 import { drawJourney, drawRoute, makeStopPicker, nearerPick, stopInfo } from './map/transit';
 import type { Journey } from './transit/planner';
 import { showNotice } from './map/notice';
+import { caseKey } from './map/casekey';
+import type { CasePanel } from './map/casepanel';
+import type { CaseState } from './game/state';
+import type { DebugRing } from './game/protocol';
 import type { Viewpoint } from './street/types';
 
 declare global {
-  interface Window { __cityReady?: boolean; __city?: City; __cam?: Camera; __tiles?: TileCache; __debug?: { sampleAddress(): string; pickedRoute(): string | null; stopLabels(): string[]; openPlot(id: string): void } }
+  interface Window { __cityReady?: boolean; __city?: City; __cam?: Camera; __tiles?: TileCache; __debug?: { sampleAddress(): string; pickedRoute(): string | null; stopLabels(): string[]; openPlot(id: string): void; case?: { state(): CaseState | null; ring(): Promise<DebugRing> } } }
 }
 
 const params = new URLSearchParams(location.search);
@@ -67,6 +71,13 @@ let street: { close(): void } | null = null;
 /** The journey on the map, and the number of the latest plan request (older answers are dropped). */
 let journey: Journey | null = null;
 let planSeq = 0;
+/** The journey to a plot the case panel is offering. */
+let caseRoute: Journey | null = null;
+/** The case panel of this city, once loaded (its code comes on first use, in its own chunk). */
+let casePanel: Promise<CasePanel> | null = null;
+let caseNow: CasePanel | null = null;
+/** The open building panel and its box for the case. */
+let casePlot: [Plot | null, HTMLElement | null] = [null, null];
 let sig: number[] = [];
 
 function draw() {
@@ -125,6 +136,7 @@ function draw() {
   }
   if (city && pickedRoute) drawRoute(ctx, cam, pickedRoute, city);
   if (city && journey) drawJourney(ctx, cam, journey, city);
+  if (city && caseRoute) drawJourney(ctx, cam, caseRoute, city);
   if (city) stopNames = drawLabels(ctx, city, cam);
   if (selectedStation) {
     const q = cam.toScreen(selectedStation.at.x, selectedStation.at.y);
@@ -347,6 +359,15 @@ const ui = createUI(document.getElementById('app')!, {
     if (armed) { void import('./map/streetview'); void import('./street/walk'); } // warm the chunks
     return armed;
   },
+  toggleCase: () => {
+    if (!city) return;
+    if (caseNow) caseNow.toggle();
+    else void loadCase()?.then((p) => p.toggle(), () => showNotice('The case could not be opened'));
+  },
+  casePlot: (plot, box) => {
+    casePlot = [plot, box];
+    caseNow?.renderPlot(plot, box);
+  },
   streetViewPlot: (id) => {
     const p = city && plotById(city, id);
     if (p) enterStreet((w) => w.viewpointFacing(city!, p));
@@ -356,6 +377,37 @@ const ui = createUI(document.getElementById('app')!, {
     dirty = true;
   },
 });
+
+function loadCase(): Promise<CasePanel> | null {
+  const c = city;
+  if (!c) return null;
+  casePanel ??= import('./map/casepanel').then(({ createCasePanel }) => {
+    if (city !== c) throw new Error('superseded');
+    const p = createCasePanel(document.getElementById('app')!, c, size, {
+      game: (a) => client.game(a),
+      plan: (from, to) => client.plan(from, to),
+      residents: (id) => client.people('residents', id),
+      openPlot: (id) => goToPlot(id, true, true),
+      showPerson: (id) => { goToPlot(plotIdOfPerson(id), true, false); ui.showPerson(id, () => goToPlot(plotIdOfPerson(id), false, true)); },
+      showSearch: (s) => ui.showSearch(s),
+      drawRoute: (j) => { if (j !== caseRoute) { caseRoute = j; dirty = true; } },
+    });
+    caseNow = p;
+    p.renderPlot(...casePlot);
+    return p;
+  }).catch((e) => {
+    if (city === c) casePanel = null; // try again on the next click
+    throw e;
+  });
+  return casePanel;
+}
+
+/** A saved case is taken up again as soon as its city is back. */
+function resumeCase(c: City) {
+  let saved = false;
+  try { saved = localStorage.getItem(caseKey(c.seed, size)) !== null; } catch { /* no storage: nothing to resume */ }
+  if (saved) void loadCase()?.catch(() => {});
+}
 
 function planJourney(from: SearchResult, to: SearchResult) {
   if (!city) return;
@@ -402,6 +454,8 @@ function start(input: string, refit: boolean) {
   ui.setStats(null);
   ui.resetJourney();
   select(null);
+  caseNow?.destroy();
+  casePanel = null; caseNow = null; caseRoute = null;
   progressEl.style.display = '';
   stageEl.textContent = 'Generating city…';
   fillEl.style.width = '0';
@@ -431,6 +485,7 @@ function start(input: string, refit: boolean) {
     ui.setStats(c);
     if (refit || !fitted) { fitted = true; cam.fit(); }
     dirty = true;
+    resumeCase(c);
   }, (err) => {
     if (err instanceof Error && err.message === 'superseded') return;
     stageEl.textContent = `Generation failed: ${err?.message ?? err}`;
@@ -451,5 +506,10 @@ window.__debug = {
     return '';
   },
 };
+
+// the ring can be read only by tests and in development: the page otherwise never holds it
+if (import.meta.env.DEV || params.has('e2e')) {
+  window.__debug.case = { state: () => caseNow?.state() ?? null, ring: () => client.game({ kind: 'debugRing' }) };
+}
 
 start(seedText, false);

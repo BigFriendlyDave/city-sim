@@ -84,6 +84,13 @@ function pin(s: CaseState, found: WhoAnswer['identified'], how: How): CaseState 
   return s;
 }
 
+/** Note a clue found in a home, and the people it names in full. */
+export function hold(s: CaseState, c: ClueNote): CaseState {
+  if (!s.clues[c.id]) s = { ...s, clues: { ...s.clues, [c.id]: { ...c, target: null, confirmed: false } } };
+  s = learn(s, c.owner, 'clue');
+  return c.about ? learn(s, c.about, 'clue') : s;
+}
+
 /** Take in the worker's answer to an action: what was learned, and the time it took. A refused action changes nothing. */
 export function record<A extends Exclude<GameAction, { kind: 'newCase' }>>(s: CaseState, action: A, answer: AnswerOf<A>): CaseState {
   if (!canAct(s).ok) return s;
@@ -101,13 +108,7 @@ export function record<A extends Exclude<GameAction, { kind: 'newCase' }>>(s: Ca
     case 'search': {
       const a = answer as SearchAnswer;
       if ('refused' in a) return s;
-      let out = s;
-      for (const c of a.clues) {
-        if (!out.clues[c.id]) out = { ...out, clues: { ...out.clues, [c.id]: { ...c, target: null, confirmed: false } } };
-        out = learn(out, c.owner, 'clue');
-        if (c.about) out = learn(out, c.about, 'clue');
-      }
-      return advance(out, SEARCH);
+      return advance(a.clues.reduce(hold, s), SEARCH);
     }
     case 'accuse': return (answer as Verdict).won ? { ...s, over: 'won' } : advance(s, WRONG);
     default: return s;

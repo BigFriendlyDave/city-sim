@@ -19,7 +19,11 @@ export type GameAction =
   | { kind: 'talk'; personId: string; held: string[] }                              // -> TalkAnswer
   | { kind: 'search'; plotId: string; dwelling: number; identified: string[] }      // -> SearchAnswer
   | { kind: 'staff'; businessId: string; held: string[] }                           // -> StaffAnswer
-  | { kind: 'accuse'; personId: string; chain: string[]; confirmedClues: string[] };// -> Verdict
+  | { kind: 'accuse'; personId: string; chain: string[]; confirmedClues: string[] } // -> Verdict
+  | { kind: 'debugRing' };                                                          // -> DebugRing (tests only: ?e2e or DEV)
+
+/** The answer to the ring's secret, for the end-to-end test alone: one chain from the case file's person to the boss. */
+export interface DebugRing { chain: (Named & { dwelling: number })[] }
 
 /** Who is in. `usuallyIn` is filled only where nobody is. */
 export interface WhoAnswer {
@@ -63,4 +67,5 @@ export type AnswerOf<A extends GameAction> =
       : A extends { kind: 'talk' } ? TalkAnswer
         : A extends { kind: 'search' } ? SearchAnswer
           : A extends { kind: 'staff' } ? StaffAnswer
-            : Verdict;
+            : A extends { kind: 'debugRing' } ? DebugRing
+              : Verdict;

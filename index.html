@@ -57,6 +57,32 @@
       #floorplan a { color: #2c5d8f; text-decoration: none; cursor: pointer; }
       #floorplan a:hover { text-decoration: underline; }
       #panel[hidden], .results[hidden] { display: none; }
+      #casepanel { position: fixed; left: 12px; top: 52px; width: 280px; max-height: calc(100% - 90px); overflow: auto; background: #fffdf7; border: 1px solid #b9b5a6; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,.2); padding: 10px 14px; font-size: 13px; color: #333; z-index: 5; }
+      #casepanel[hidden] { display: none; }
+      #journey:not([hidden]) ~ #casepanel { top: 96px; max-height: calc(100% - 134px); }
+      #casepanel h2 { font-size: 16px; margin: 0 0 6px; }
+      #casepanel h3, #caseplot h3 { font-size: 13px; margin: 10px 0 3px; color: #555; }
+      #casepanel p, #caseplot p { margin: 3px 0; }
+      #casepanel ul, #caseplot ul { list-style: none; margin: 0; padding: 0; }
+      #casepanel li, #caseplot li { margin: 3px 0; }
+      #casepanel a, #caseplot a { color: #2c5d8f; text-decoration: none; cursor: pointer; }
+      #casepanel a:hover, #caseplot a:hover { text-decoration: underline; }
+      #casepanel button, #caseplot button, #casepanel select { font: inherit; color: inherit; background: #f4f1e6; border: 1px solid #d6d1c0; border-radius: 4px; padding: 2px 8px; cursor: pointer; }
+      #casepanel button:disabled, #caseplot button:disabled { opacity: .5; cursor: default; }
+      #casepanel select { max-width: 160px; }
+      #casepanel .note, #caseplot .note { color: #777; }
+      #casepanel .warn, #caseplot .warn { color: #a8340f; }
+      #casepanel .row { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0; }
+      #casepanel svg { display: block; width: 100%; background: #f4f1e6; border-radius: 4px; }
+      #casepanel svg text { font-size: 9px; fill: #333; paint-order: stroke; stroke: #f4f1e6; stroke-width: 3px; }
+      #casepanel li.settled { border-left: 3px solid #5b8fc0; padding-left: 6px; }
+      #casetime { font-weight: 600; }
+      #caseplot { border-bottom: 1px solid #e3dfd0; padding-bottom: 8px; margin-bottom: 8px; }
+      #caseplot:empty { display: none; }
+      #caseplot .stafflist, #caseplot .wholist { max-height: 200px; overflow: auto; }
+      #floorplan .cluetag { font-size: 11px; font-weight: 600; background: #d2461e; color: #fff; border-radius: 3px; padding: 0 4px; }
+      #floorplan .cluebtn { font: inherit; text-align: left; background: #fbeee4; border: 1px solid #d2461e; border-radius: 4px; padding: 1px 6px; cursor: pointer; }
+      #floorplan .cluebtn.held { background: #f4f1e6; border-color: #d6d1c0; cursor: default; }
       #panel h2 { font-size: 16px; margin: 0 0 6px; }
       #panel ul.units { margin: 0 0 8px; padding-left: 18px; max-height: 160px; overflow: auto; }
       #panel dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; margin: 6px 0 0; }

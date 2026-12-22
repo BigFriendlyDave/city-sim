@@ -5,7 +5,7 @@ import { personId, personName } from '../people/register';
 import type { Population } from '../people/types';
 import { cluesAt, clueNames, hasCause, identify, talk, tieOfClue, type ClueName } from './evidence';
 import type {
-  CaseFile, ClueNote, GameAction, Identified, Named, SearchAnswer, StaffAnswer, TalkAnswer, Verdict, WhoAnswer,
+  CaseFile, ClueNote, DebugRing, GameAction, Identified, Named, SearchAnswer, StaffAnswer, TalkAnswer, Verdict, WhoAnswer,
 } from './protocol';
 import { usuallyIn, whereIs } from './routine';
 import type { Ring } from './types';
@@ -158,6 +158,15 @@ function accuse(city: City, pop: Population, ring: Ring, id: string, chain: stri
   return { won: true, reason: 'The links hold all the way to the one in charge.' };
 }
 
+/** A shortest chain up the ties from the start to the boss (for the end-to-end test). */
+function debugRing(city: City, pop: Population, ring: Ring): DebugRing {
+  const below = new Map<number, number>([[ring.start, -1]]);
+  for (const i of below.keys()) for (const t of ring.ties) if (t.lower === i && !below.has(t.upper)) below.set(t.upper, i);
+  const chain: DebugRing['chain'] = [];
+  for (let i = ring.boss; i >= 0; i = below.get(i)!) chain.unshift({ ...named(city, pop, i), dwelling: pop.dwelling[i] });
+  return { chain };
+}
+
 /** Answer any action but `newCase`, which the worker handles by building the ring. */
 export function play(city: City, pop: Population, ring: Ring, a: Exclude<GameAction, { kind: 'newCase' }>): unknown {
   switch (a.kind) {
@@ -165,6 +174,7 @@ export function play(city: City, pop: Population, ring: Ring, a: Exclude<GameAct
     case 'talk': return say(city, pop, ring, a.personId, a.held);
     case 'search': return search(city, pop, ring, a.plotId, a.dwelling, a.identified);
     case 'staff': return staff(city, pop, ring, a.businessId, a.held);
+    case 'debugRing': return debugRing(city, pop, ring);
     case 'accuse': return accuse(city, pop, ring, a.personId, a.chain, a.confirmedClues);
     default: throw new Error(`unknown game action ${String((a as { kind: unknown }).kind)}`);
   }
