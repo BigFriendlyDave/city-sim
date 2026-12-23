@@ -37,6 +37,11 @@ export interface UIHooks {
   streetViewPlot(plotId: string): void;
   /** The toolbar's Case button: open or close the case panel. */
   toggleCase(): void;
+  /**
+   * A building panel's staff list is asked for. Null when no case is under way: it is free. Otherwise the case's own
+   * staff list, which takes time: resolves false if it was refused.
+   */
+  caseStaff(businessId: string): Promise<boolean> | null;
   /** A building panel has an empty box for the case (both null when that panel is gone). */
   casePlot(plot: Plot | null, box: HTMLElement | null): void;
 }
@@ -64,6 +69,8 @@ export interface UI {
 export interface HomeSearch {
   plotId: string;
   dwelling: number;
+  /** A business's back room, not anyone's home. */
+  premises?: boolean;
   view: Omit<HomeView, 'things'> & { things: (HomeView['things'][number] & { clue?: string })[] };
   held(clue: string): boolean;
   hold(clue: string): void;
@@ -278,10 +285,11 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
       body.append(plan, side);
       box.append(tabs, body);
       const back = (): void => openHome(plotId, dwelling, search);
-      const labels = roomLabels(view);
+      if (search?.premises) room = view.rooms[0].id;
+      const labels = search?.premises ? { [view.rooms[0].id]: 'Back room' } : roomLabels(view);
       const roomName = (id: string): string => labels[id] ?? id;
       const draw = (): void => {
-        plan.innerHTML = floorSvg(view, floor, { selectedRoom: room });
+        plan.innerHTML = floorSvg(view, floor, { selectedRoom: room, labels });
         tabs.textContent = '';
         if (view.floors.length > 1) {
           for (const f of view.floors) {
@@ -304,7 +312,7 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
             side.append(ul);
           }
         }
-        const hp = el('h3'); hp.textContent = 'Residents';
+        const hp = el('h3'); hp.textContent = search?.premises ? 'Whose things' : 'Residents';
         const ul = el('ul', undefined, 'plain residentlist');
         for (const p of view.people) {
           const li = el('li');
@@ -313,7 +321,7 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
           if (sl) li.append(` — sleeps in the ${roomName(sl.id).toLowerCase()}`);
           ul.append(li);
         }
-        side.append(hp, ul);
+        if (view.people.length || !search?.premises) side.append(hp, ul);
         const hr = el('h3');
         hr.textContent = room ? roomName(room) : 'Rooms';
         side.append(hr);
@@ -496,7 +504,18 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
           if (seq !== panelSeq) return;
           if (a.total === 0) { count.textContent = 'no staff'; return; }
           count.textContent = '';
-          count.append(link(staffLabel(a.total), 'staff', () => { staff.hidden = !staff.hidden; }));
+          let paid = false;
+          const toggle = link(staffLabel(a.total), 'staff', () => {
+            const cost = staff.hidden && !paid ? hooks.caseStaff(b.id) : null;
+            if (!cost) { staff.hidden = !staff.hidden; return; }
+            void cost.then((read) => {
+              if (seq !== panelSeq || !read) return;
+              paid = true;
+              staff.hidden = false;
+            });
+          });
+          toggle.title = 'During a case, reading a staff list takes 30 minutes';
+          count.append(toggle);
           for (const p of a.people) {
             const s = el('li');
             s.append(personLink(p.id, p.name, () => showPerson(p.id, back)), ` — ${p.jobTitle}`);

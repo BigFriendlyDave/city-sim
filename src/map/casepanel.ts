@@ -19,6 +19,8 @@ export interface CaseDeps {
   game<A extends GameAction>(action: A): Promise<AnswerOf<A>>;
   plan(from: Vec2, to: Vec2): Promise<Journey | null>;
   residents(plotId: string): Promise<{ label: string; dwelling: number; people: { id: string }[] }[]>;
+  /** The business a person works at (their card, as anyone can read it), or null. */
+  workplace(personId: string): Promise<string | null>;
   openPlot(plotId: string): void;
   showPerson(id: string): void;
   showSearch(search: HomeSearch): void;
@@ -30,10 +32,14 @@ export interface CasePanel {
   toggle(): void;
   renderPlot(plot: Plot | null, box: HTMLElement | null): void;
   state(): CaseState | null;
+  /** A staff list asked for from the building panel: see UIHooks.caseStaff. */
+  staffList(businessId: string): Promise<boolean> | null;
   destroy(): void;
 }
 
 const DAY = 1440;
+/** Which day, counted from 07:00 to 07:00: the mood changes only from one to the next. */
+const morningOf = (t: number): number => Math.floor((t - 7 * 60) / DAY);
 const two = (n: number): string => String(n).padStart(2, '0');
 const timeOfDay = (t: number): string => `${two(Math.floor((t % DAY) / 60))}:${two(t % 60)}`;
 const dayOf = (t: number): number => Math.floor(t / DAY) + 1;
@@ -96,6 +102,11 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
   let abandoning = false;
   let accused = '';
   let saidOpen = false;
+  /** How the ring seems to be taking it, and the day that was last asked. */
+  let mood = '';
+  let moodDay: number | null = null;
+  /** Where the notebook's people work, by person id: null while being asked, and for those with no job. */
+  const jobs = new Map<string, string | null>();
   /** The saved case's ring is not the one this city now gives: the save is dropped and only a new case is offered. */
   let stale: number | null = null;
   let staleWhy = 'This case no longer matches the city; start a new case.';
@@ -107,14 +118,24 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
   try {
     const text = localStorage.getItem(key);
     s = text === null ? null : load(text, city.seed, size);
+    if (text !== null && !s) {
+      // a save of an older game, or a damaged one
+      stale = -1;
+      localStorage.removeItem(key);
+      const seed = (JSON.parse(text) as { file?: { caseSeed?: unknown } } | null)?.file?.caseSeed;
+      if (Number.isInteger(seed)) stale = seed as number;
+    }
   } catch { /* no storage: the case lasts as long as the page */ }
   if (s) {
     const saved = s.file;
     checking = true;
-    ready = deps.game({ kind: 'newCase', caseSeed: saved.caseSeed }).then((file) => {
+    ready = deps.game({ kind: 'newCase', caseSeed: saved.caseSeed }).then(async (file) => {
+      const matches = file.start.id === saved.start.id;
+      // without the mood the case still opens: it is asked again after the next action
+      if (matches && !dead) await freshMood().catch(() => {});
       checking = false;
       if (dead) return;
-      if (file.start.id === saved.start.id) { render(); return; }
+      if (matches) { render(); return; }
       s = null;
       stale = saved.caseSeed;
       try { localStorage.removeItem(key); } catch { /* as above */ }
@@ -143,6 +164,18 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
     try { localStorage.setItem(key, save(next)); } catch { /* as above */ }
   }
 
+  /**
+   * Ask for the mood if a 07:00 has passed since it was last asked. Any answer carries it; who is in costs no time, and
+   * with no clues held it pins nothing.
+   */
+  async function freshMood(): Promise<void> {
+    if (!s || moodDay === morningOf(s.t)) return;
+    const { plotId, t, acts } = s;
+    const answer = await deps.game({ kind: 'who', plotId, t, held: [], acts });
+    mood = answer.mood;
+    moodDay = morningOf(t);
+  }
+
   /** One thing at a time: clicks while the worker is busy are dropped. */
   async function run(job: () => Promise<void>, from: 'box' | 'panel' = 'box'): Promise<void> {
     if (busy || dead) return;
@@ -154,6 +187,7 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
     try {
       await ready;
       await job();
+      if (!dead) await freshMood();
     } catch (e) { fail(e); }
     busy = false;
     delete panel.dataset.busy;
@@ -169,8 +203,8 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
   }
 
   /** An action of the case, unless it is refused now. */
-  function act(job: (now: CaseState) => Promise<void>, from?: 'panel'): void {
-    void run(async () => {
+  function act(job: (now: CaseState) => Promise<void>, from?: 'panel'): Promise<void> {
+    return run(async () => {
       if (!allowed()) return;
       await job(s!);
       await refreshWho();
@@ -201,6 +235,8 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
       const file = await deps.game({ kind: 'newCase', caseSeed });
       if (dead) return;
       commit(newState(file, city.seed, size));
+      moodDay = null;
+      mood = '';
       stale = null;
       view = null;
       accused = '';
@@ -285,29 +321,59 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
       if ('refused' in answer) { message = answer.refused; return; }
       // the time passes now; a clue is noted only when it is clicked
       commit(record(s!, action, { ...answer, clues: [] }));
-      const caseSeed = s!.file.caseSeed;
-      const clue = (id: string): ClueNote | undefined => answer.clues.find((c) => c.id === id);
-      deps.showSearch({
-        plotId: v.plotId, dwelling, view: answer,
-        held: (id) => !!s!.clues[id],
-        hold: (id) => {
-          const c = clue(id);
-          if (dead || !c || s!.file.caseSeed !== caseSeed) return;
-          commit(hold(s!, c));
-          render();
-        },
-      });
+      showFound({ plotId: v.plotId, dwelling, view: answer }, answer.clues);
     });
   }
 
-  function staffList(v: PlotView, businessId: string): void {
-    act(async () => {
-      const action = { kind: 'staff', businessId, held: Object.keys(s!.clues), t: s!.t, acts: s!.acts } as const;
+  function searchPremises(v: PlotView, businessId: string): void {
+    void act(async () => {
+      const action = { kind: 'premises', businessId, identified: Object.keys(s!.people), t: s!.t, acts: s!.acts } as const;
+      const answer = await deps.game(action);
+      if (dead) return;
+      if ('refused' in answer) { message = answer.refused; return; }
+      commit(record(s!, action, { ...answer, clues: [] }));
+      showFound({ plotId: v.plotId, dwelling: 0, premises: true, view: answer }, answer.clues);
+    });
+  }
+
+  /** Open a searched place's plan, where its clues can be noted. */
+  function showFound(found: Omit<HomeSearch, 'held' | 'hold'>, clues: ClueNote[]): void {
+    const caseSeed = s!.file.caseSeed;
+    deps.showSearch({
+      ...found,
+      held: (id) => !!s!.clues[id],
+      hold: (id) => {
+        const c = clues.find((x) => x.id === id);
+        if (dead || !c || s!.file.caseSeed !== caseSeed) return;
+        commit(hold(s!, c));
+        render();
+      },
+    });
+  }
+
+  /** Read a staff list; false if refused. Away from the business it pins nobody: a clue is settled by going there. */
+  async function readStaff(v: PlotView, businessId: string): Promise<boolean> {
+    let read = false;
+    await act(async (now) => {
+      const here = v.plotId === now.plotId;
+      const action = { kind: 'staff', businessId, held: here ? Object.keys(now.clues) : [], t: now.t, acts: now.acts } as const;
       const answer = await deps.game(action);
       if (dead) return;
       commit(record(s!, action, answer));
-      v.staff[businessId] = answer;
+      if (here) v.staff[businessId] = answer;
+      read = true;
     });
+    return read;
+  }
+
+  /** Ask where the notebook's people work, so that a premises search is offered only where there is cause. */
+  function loadJobs(ids: string[]): void {
+    const missing = ids.filter((id) => !jobs.has(id));
+    if (!missing.length) return;
+    for (const id of missing) jobs.set(id, null);
+    Promise.all(missing.map((id) => deps.workplace(id).then((b) => { jobs.set(id, b); })))
+      .then(() => { if (!dead) renderBox(); })
+      .catch(() => { for (const id of missing) jobs.delete(id); }); // asked again when the panel is next drawn
   }
 
   function whoList(v: PlotView, who: WhoAnswer): HTMLElement {
@@ -350,6 +416,7 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
     if (message && where === 'box' && (can.ok || message !== can.reason)) box.append(note(message, 'note warn'));
 
     if (v.plotId !== s.plotId) {
+      if (businessesOf(city, v.plotId).length) box.append(note('Reading a staff list takes 30 minutes.'));
       box.append(button('Go here', () => goHere(v), { cls: 'gobtn', disabled: !can.ok }));
       if (v.journey === 'planning') box.append(note('Planning…'));
       else if (v.journey !== undefined) {
@@ -389,8 +456,14 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
     const firms = businessesOf(city, v.plotId);
     if (firms.length) {
       box.append(el('h3', { text: 'Workplaces' }));
+      const known = Object.keys(s.people);
+      loadJobs(known);
+      const worked = new Set(known.map((id) => jobs.get(id)));
+      if (firms.some((b) => !worked.has(b.id))) box.append(note('You have no cause to search premises unless someone you know of works there.'));
       for (const b of firms) {
-        box.append(el('p', {}, `${b.name} `, button('Staff list', () => staffList(v, b.id), { cls: 'staffbtn', disabled: !can.ok, data: { business: b.id } })));
+        box.append(el('p', {}, `${b.name} `,
+          button('Staff list', () => void readStaff(v, b.id), { cls: 'staffbtn', disabled: !can.ok, data: { business: b.id } }), ' ',
+          button('Search premises', () => searchPremises(v, b.id), { cls: 'premisesbtn', disabled: !can.ok || !worked.has(b.id), data: { business: b.id } })));
         const list = v.staff[b.id];
         if (!list) continue;
         const ul = el('ul', { cls: 'stafflist' });
@@ -403,32 +476,40 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
 
   // ---- the case panel ----
 
+  /**
+   * The proven ties as a graph: one person to a row, in the order they joined the notebook, their name below the dot.
+   * A tie leaves its row sideways and runs down a lane beside the names, left or right, so that no line crosses one.
+   */
   function graph(now: CaseState): SVGSVGElement {
     const ties = provenTies(now);
-    const ids = [...new Set([now.file.start.id, ...ties.flatMap((t) => [t.a, t.b])])];
-    const W = 260, H = ids.length > 1 ? 200 : 50;
-    const at = new Map(ids.map((id, k) => {
-      const a = (k / ids.length) * 2 * Math.PI - Math.PI / 2;
-      return [id, ids.length > 1 ? { x: W / 2 + 80 * Math.cos(a), y: H / 2 + 74 * Math.sin(a) } : { x: W / 2, y: 18 }];
-    }));
+    const tied = new Set([now.file.start.id, ...ties.flatMap((t) => [t.a, t.b])]);
+    const ids = Object.keys(now.people).filter((id) => tied.has(id));
+    const W = 260, X = W / 2, ROW = 32;
+    const y = (k: number): number => 10 + k * ROW;
     const NS = 'http://www.w3.org/2000/svg';
     const make = <K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, string | number>): SVGElementTagNameMap[K] => {
       const e = document.createElementNS(NS, tag);
       for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, String(v));
       return e;
     };
-    const svg = make('svg', { viewBox: `0 0 ${W} ${H}` });
-    for (const t of ties) {
-      const p = at.get(t.a)!, q = at.get(t.b)!;
-      svg.append(make('line', { x1: p.x, y1: p.y, x2: q.x, y2: q.y, stroke: '#5b8fc0', 'stroke-width': 2 }));
+    const svg = make('svg', { viewBox: `0 0 ${W} ${y(ids.length - 1) + 24}` });
+    const spans = ties.map((t) => [ids.indexOf(t.a), ids.indexOf(t.b)].sort((a, b) => a - b))
+      .sort(([a, b], [c, d]) => (b - a) - (d - c) || a - c);
+    /** The rows each lane has taken: even lanes on the left, odd on the right, further out as they go. */
+    const lanes: number[][][] = [];
+    for (const [a, b] of spans) {
+      let n = lanes.findIndex((l) => l.every(([c, d]) => b < c || a > d));
+      if (n < 0) n = lanes.push([]) - 1;
+      lanes[n].push([a, b]);
+      const x = X + (n % 2 ? 1 : -1) * (66 + 9 * Math.min(6, Math.floor(n / 2)));
+      svg.append(make('path', { class: 'tie', d: `M${X} ${y(a)}H${x}V${y(b)}H${X}`, fill: 'none', stroke: '#5b8fc0', 'stroke-width': 2 }));
     }
-    for (const id of ids) {
-      const p = at.get(id)!;
-      svg.append(make('circle', { cx: p.x, cy: p.y, r: 6, fill: id === now.file.start.id ? '#d2461e' : '#5b8fc0' }));
-      const label = make('text', { x: p.x, y: p.y + 16, 'text-anchor': 'middle' });
+    ids.forEach((id, k) => {
+      svg.append(make('circle', { cx: X, cy: y(k), r: 6, fill: id === now.file.start.id ? '#d2461e' : '#5b8fc0' }));
+      const label = make('text', { x: X, y: y(k) + 16, 'text-anchor': 'middle' });
       label.textContent = now.people[id].name;
       svg.append(label);
-    }
+    });
     return svg;
   }
 
@@ -519,6 +600,7 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
     }
     const left = s.over === 'lost' ? 0 : Math.max(0, dayOf(s.file.endsAt) - dayOf(s.t) + 1);
     panel.append(el('p', { id: 'casetime', text: `Day ${dayOf(s.t)}, ${timeOfDay(s.t)} — ${left} ${left === 1 ? 'day' : 'days'} left` }));
+    if (mood) panel.append(el('p', { id: 'casemood', text: mood }));
     panel.append(el('p', { id: 'caseplace' }, 'You are at ', plotLink(s.plotId)));
     const f = s.file.start;
     panel.append(el('p', { id: 'casefile' }, 'Case file: ', personLink(f.id, f.name), ', ', plotLink(f.plotId, f.label)));
@@ -560,6 +642,10 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
       renderBox();
     },
     state: () => s,
+    staffList(businessId) {
+      if (panel.hidden || !s || s.over !== null || !view) return null;
+      return readStaff(view, businessId);
+    },
     destroy() {
       dead = true;
       panel.remove();
