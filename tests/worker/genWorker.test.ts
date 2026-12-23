@@ -137,7 +137,7 @@ describe('genWorker case', () => {
     const acts = Array.from({ length: 300 }, (_, k) => {
       const t = 540 + k * 40;
       return k % 3 === 0 ? { t, kind: 'talk', target: k % 2 ? id : strangers[(k / 3) % strangers.length] }
-        : k % 3 === 1 ? { t, kind: 'search', target: `${plotId}|${dwelling}` }
+        : k % 3 === 1 ? { t, kind: 'search', target: k % 2 ? `${plotId}|${dwelling}` : `${city.plots[k * 7].id}|0` }
           : { t, kind: 'staff', target: city.businesses[0].id };
     });
     const t = 9 * 1440 + 10 * 60;
