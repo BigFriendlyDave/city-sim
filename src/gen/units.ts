@@ -57,6 +57,11 @@ function tenementDwellings(u: number, doorsU: number, bias: number): number {
   return floors * doors;
 }
 
+/** Doors per landing of a tenement plot (2 or 3): fixed by the plot and the city seed, whatever its floors. */
+export function tenementDoors(seed: number, p: Plot): number {
+  return draws(p, deriveSeed(seed, 'units')).fs < TENEMENT_TWO_DOORS_P ? 2 : 3;
+}
+
 function dwellingsFor(p: Plot, d: { fl: number; fs: number; tw: number }, L: Levers): number {
   switch (p.type) {
     case 'terrace': case 'semi': case 'detached': case 'villa': return 1;

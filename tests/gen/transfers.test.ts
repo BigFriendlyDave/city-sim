@@ -61,11 +61,20 @@ function checkEntrances(p: Required<Pipeline>, reach: Uint8Array, widened: numbe
 
 function check(seed: number, size: number) {
   describe(`transfers seed ${seed} size ${size}`, () => {
-    // plot type and name before the transfers stage converts any plots
-    const before = new Map<object, { type: string; name?: string; id: string }>();
+    // plot type and name before the transfers stage converts any plots, and as it leaves them (the entrances stage,
+    // which comes next, adds and converts plots of its own)
+    type Snap = { type: string; name?: string; id: string };
+    const before = new Map<object, Snap>();
+    const after = new Map<object, Snap>();
+    // the transfers as that stage made them: the entrances stage moves low-level stations' road nodes to their doors
+    let made: Required<Pipeline>['transfers'] = [];
     const p = runPipeline(seed, {
       size,
-      before: (stage, q) => { if (stage === 'transfers') for (const pl of q.plots!) before.set(pl, { type: pl.type, name: pl.address.name, id: pl.id }); },
+      before: (stage, q) => {
+        const into = stage === 'transfers' ? before : stage === 'entrances' ? after : null;
+        if (into) for (const pl of q.plots!) into.set(pl, { type: pl.type, name: pl.address.name, id: pl.id });
+        if (stage === 'entrances') made = q.transfers!.map((t) => ({ ...t }));
+      },
     }) as Required<Pipeline>;
     const g = p.g;
     const centreNode = g.nearestNode(p.centre, size);
@@ -89,7 +98,7 @@ function check(seed: number, size: number) {
       expect(stations.length).toBeGreaterThan(0);
       const lens: number[] = [];
       for (const s of stations) {
-        const t = p.transfers.find((x) => x.kind === 'station_entrance' && x.railNode === s.id);
+        const t = made.find((x) => x.kind === 'station_entrance' && x.railNode === s.id);
         expect(t, `station ${s.id}`).toBeDefined();
         const door = g.nodes[t!.roadNode];
         if (s.station!.underground) {
@@ -130,7 +139,7 @@ function check(seed: number, size: number) {
       console.log(`size ${size} seed ${seed} station link lengths (m):`, lens.map((l) => Math.round(l)).join(','));
     });
 
-    it('every station has an entrance', () => checkEntrances(p, reach));
+    it('every station has an entrance', () => checkEntrances({ ...p, transfers: made }, reach));
 
     it('every water landing has a landing transfer', () => {
       const landings = p.w.graph.nodes.filter((n) => n.kind === 'landing');
@@ -209,10 +218,10 @@ function check(seed: number, size: number) {
 
     it('footpaths never demolish stations, schools, churches or the shopping centre (names kept)', () => {
       const bad: string[] = [];
-      for (const pl of p.plots) {
-        const b = before.get(pl)!;
+      for (const [pl, b] of before) {
         if (!['station', 'school', 'church', 'shopping_centre'].includes(b.type)) continue;
-        if (pl.type !== b.type || pl.address.name !== b.name) bad.push(`${b.type} ${b.name} -> ${pl.type} ${pl.address.name}`);
+        const a = after.get(pl)!;
+        if (a.type !== b.type || a.name !== b.name) bad.push(`${b.type} ${b.name} -> ${a.type} ${a.name}`);
       }
       expect(bad).toEqual([]);
     });
@@ -221,13 +230,13 @@ function check(seed: number, size: number) {
       const slot = (id: string) => /\|(?:gap)?(\d+)\|/.exec(id)?.[1];
       let n = 0;
       const bad: string[] = [];
-      for (const pl of p.plots) {
-        const b = before.get(pl)!;
-        if (b.type === 'gap_site' || pl.type !== 'gap_site') continue;
+      for (const [pl, b] of before) {
+        const a = after.get(pl)!;
+        if (b.type === 'gap_site' || a.type !== 'gap_site') continue;
         n++;
-        if (slot(pl.id) !== slot(b.id)) bad.push(`${b.type} ${b.id} -> ${pl.id}`);
+        if (slot(a.id) !== slot(b.id)) bad.push(`${b.type} ${b.id} -> ${a.id}`);
       }
-      console.log(`size ${size} seed ${seed}: ${n} converted, car parks among them: ${p.plots.filter((pl) => before.get(pl)!.type === 'car_park' && pl.type === 'gap_site').length}`);
+      console.log(`size ${size} seed ${seed}: ${n} converted, car parks among them: ${[...before].filter(([pl, b]) => b.type === 'car_park' && after.get(pl)!.type === 'gap_site').length}`);
       expect(bad).toEqual([]);
     });
 

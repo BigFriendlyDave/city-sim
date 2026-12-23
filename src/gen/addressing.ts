@@ -16,7 +16,7 @@ const MERGE_RATIO = 1.8;
 
 const RESIDENTIAL: ReadonlySet<BuildingType> = new Set<BuildingType>(['tenement', 'terrace', 'semi', 'detached', 'villa', 'flats']);
 /** Types that are addressed by name only (no number, no slot). Footpaths never demolish these. */
-export const NAME_ONLY: ReadonlySet<BuildingType> = new Set<BuildingType>(['station', 'school', 'church', 'shopping_centre', 'university', 'halls', 'hospital', 'council', 'police', 'fire_station', 'bus_depot', 'rail_depot']);
+export const NAME_ONLY: ReadonlySet<BuildingType> = new Set<BuildingType>(['station', 'school', 'church', 'shopping_centre', 'university', 'halls', 'hospital', 'council', 'police', 'fire_station', 'bus_depot', 'rail_depot', 'underground_entrance']);
 /** Types that occupy a number slot but show no number. */
 const VACANT: ReadonlySet<BuildingType> = new Set<BuildingType>(['gap_site', 'car_park']);
 
@@ -119,7 +119,10 @@ export function assignAddresses(seed: number, streets: Street[], plots: Plot[]):
   }
 }
 
-/** "45 Hamilton Street", "12–14 Mill Brae", "Wharf House, 3 Dock Street", "Dalmuir Station"; unit prefixes it ("2/1, 45 Hamilton Street"). */
+/**
+ * "45 Hamilton Street", "12–14 Mill Brae", "Wharf House, 3 Dock Street", "Dalmuir Station"; unit prefixes it
+ * ("2/1, 45 Hamilton Street"). A unit above a station entrance is not addressed by the station's name.
+ */
 export function formatAddress(p: Plot, unit?: string): string {
   const a = p.address;
   let base: string;
@@ -128,7 +131,7 @@ export function formatAddress(p: Plot, unit?: string): string {
   } else {
     const num = a.numberTo !== undefined ? `${a.number}–${a.numberTo}` : `${a.number}`;
     base = `${num} ${a.street}`;
-    if (a.name) base = `${a.name}, ${base}`;
+    if (a.name && !(unit && p.entrance)) base = `${a.name}, ${base}`;
   }
   return unit ? `${unit}, ${base}` : base;
 }

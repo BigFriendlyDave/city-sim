@@ -74,8 +74,9 @@ describe('generateCity', () => {
     // re-recorded when universities became street-naming landmarks (street names and ids change, so plots follow), and
     // again when universities joined the plots (campus buildings and halls; the digest now covers the city name,
     // universities and each plot's campus record), and again when Anderson and Boyd left the building surnames and
-    // edge halls kept to housing and centre districts (campus names and hall positions), and again when the large employers and academies joined the plots (generator version 11), and again when named businesses joined the city (the digest now covers them)
-    for (const [seed, size, h] of [[1, 4000, 872176889], [1, 6000, 2533751257], [4, 6000, 929750487]]) {
+    // edge halls kept to housing and centre districts (campus names and hall positions), and again when the large employers and academies joined the plots (generator version 11), and again when named businesses joined the city (the digest now covers them), and again when the entrances stage gave every
+    // underground station a building (generator version 12: converted and new plots, station entrances in the digest)
+    for (const [seed, size, h] of [[1, 4000, 648965388], [1, 6000, 340881549], [4, 6000, 2530593982]]) {
       expect(hashCity({ ...generateCity(seed, { size }), version: 3, transit: null }), `${seed}@${size}`).toBe(h);
     }
   }, 600_000);
@@ -94,8 +95,8 @@ describe('generateCity', () => {
     expect(c.transit).not.toBeNull();
   }, 120_000);
 
-  it('generator version is 11', () => {
-    expect(GENERATOR_VERSION).toBe(11);
+  it('generator version is 12', () => {
+    expect(GENERATOR_VERSION).toBe(12);
   });
 
   it('full size seed 1 finishes within 12 s (logs stage timings) with at least 150,000 plots', () => {

@@ -52,7 +52,7 @@ function makeName(r: Rng, group: 'retail' | 'office' | 'works', def: TradeDef, s
 }
 
 /** A building's own name as a business name: stations get "Station" unless the name already ends so. */
-const stationName = (n: string): string => (/\s(Station|Central)$/.test(n) ? n : `${n} Station`);
+export const stationName = (n: string): string => (/\s(Station|Central)$/.test(n) ? n : `${n} Station`);
 
 const WORK_TYPES: ReadonlySet<string> = new Set(['school', 'church', 'university']);
 const isWorkplace = (p: Plot): boolean => p.businessUnits > 0 || WORK_TYPES.has(p.type);

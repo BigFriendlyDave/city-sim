@@ -3,7 +3,6 @@ import { buildWalkGraph, walkFrom } from '../transit/walk';
 import type { WalkGraph } from '../transit/walk';
 import type { Pipeline } from './city';
 import { railRoutes } from './transit/rail';
-import { planUnderground } from './transit/underground';
 import { planTrams } from './transit/tram';
 import { planBuses } from './transit/bus';
 
@@ -42,11 +41,14 @@ export function findInterchanges(stops: TransitStop[], g: WalkGraph): Interchang
 /** The transit network of a finished stage-1 city: rail, underground, tram and bus routes and stops, and the walks between nearby stops. */
 export function buildTransit(seed: number, p: Pipeline): TransitNetwork {
   const rail = railRoutes(p.rail, p.transfers);
-  const ug = planUnderground(seed, p, rail.stops);
+  const ug = p.underground; // planned by the entrances stage
+  // Trams and buses are laid out against the stations' road nodes from before the entrance buildings moved any, so
+  // their stops stay where they were; interchanges below are found from the real entrances.
+  const planned = [...rail.stops, ...ug.stops].map((s) => ({ ...s, entrance: p.plannedEntrances.get(s.id) ?? s.entrance }));
   // trams come last: they read the stations but change neither
-  const tram = planTrams(seed, p, [...rail.stops, ...ug.stops]);
+  const tram = planTrams(seed, p, planned);
   // buses last: they read every other stop but change none
-  const bus = planBuses(seed, p, [...rail.stops, ...ug.stops, ...tram.stops]);
+  const bus = planBuses(seed, p, [...planned, ...tram.stops]);
   const routes = [...rail.routes, ...ug.routes, ...tram.routes, ...bus.routes];
   const stops = [...rail.stops, ...ug.stops, ...tram.stops, ...bus.stops];
   return { routes, stops, interchanges: findInterchanges(stops, buildWalkGraph(p.g)) };
