@@ -22,6 +22,8 @@ export const TARGET_RESIDENTS = 725_000;
 const TOLERANCE = 0.05;
 const MAX_PASSES = 10;
 
+/** Width of a tenement's close (m), the stair between the two front flats of a landing. */
+export const TENEMENT_CLOSE_W = 3;
 /** Study bedrooms per shared flat in a hall of residence. */
 export const BEDS_PER_FLAT = 5;
 /** Business units (workplaces) in a campus building, by use. */

@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { generateCity, hashCity, runPipeline } from '../../src/gen/city';
 import type { Pipeline } from '../../src/gen/city';
-import '../../src/gen/entrances';
+import { buildEntrances, Siter } from '../../src/gen/entrances';
+import { RoadGraph } from '../../src/gen/roadgraph';
 import { formatAddress } from '../../src/gen/addressing';
 import { INTERCHANGE_M } from '../../src/gen/transit';
 import { railRoutes } from '../../src/gen/transit/rail';
@@ -9,7 +10,7 @@ import { planUnderground } from '../../src/gen/transit/underground';
 import type { UndergroundPlan } from '../../src/gen/transit/underground';
 import { planTrams } from '../../src/gen/transit/tram';
 import { buildWalkGraph, walkFrom } from '../../src/transit/walk';
-import { convexOverlap, dist, pointInPolygon, projectToPolyline } from '../../src/core/geom';
+import { convexOverlap, dist, pointInPolygon, projectToPolyline, segIntersect } from '../../src/core/geom';
 import type { Vec2 } from '../../src/core/geom';
 import type { Plot, TransitStop } from '../../src/model/types';
 import { plotFootprintViolations } from './helpers';
@@ -199,6 +200,21 @@ describe('station entrances', () => {
     }
   }, 600_000);
 
+  it('no surface track lies between the door and a road node the station was moved to', () => {
+    // 13@6000 and 73@4000 have a node by the door on the far side of the track
+    for (const [seed, size] of [...ALL, [13, 6000], [73, 4000]] as const) {
+      const b = build(seed, size);
+      const old = new Map([...b.before.rail, ...b.before.ug.stops].map((s) => [s.id, s.entrance]));
+      const now = new Map(b.p.transit.stops.map((s) => [s.id, s.entrance]));
+      for (const q of b.entrances) {
+        const node = now.get(q.entrance!.stop);
+        if (node === undefined || node === old.get(q.entrance!.stop)) continue;
+        const across = b.p.rail.edges.some((e) => !e.tunnel && e.pts.slice(1).some((v, i) => segIntersect(q.entrance!.door, b.p.g.nodes[node], e.pts[i], v) !== null));
+        expect(across, `${seed}@${size} ${q.entrance!.stop}`).toBe(false);
+      }
+    }
+  }, 600_000);
+
   it('the station is entered from a road node by its door', () => {
     for (const [seed, size] of ALL) {
       const b = build(seed, size);
@@ -241,6 +257,16 @@ describe('station entrances', () => {
     expect(b.p.plots.filter((q) => q !== e && pointInPolygon(e.entrance!.door, q.footprint)).map((q) => q.id)).toEqual([]);
   }, 600_000);
 
+  // a platform on a dry cell of the rail corridor with water 2 m off: nothing on the usual ladder can be built
+  it('a station hemmed in by track and water still gets an entrance (seed 46, size 2000)', () => {
+    const b = build(46, 2000);
+    expect(b.entrances.map((q) => q.entrance!.stop).sort()).toEqual([...b.platforms.keys()].sort());
+    const bad: string[] = [];
+    for (const q of b.entrances) for (const o of b.p.plots) if (o !== q && convexOverlap(q.footprint, o.footprint)) bad.push(`${q.id}~${o.id}`);
+    bad.push(...plotFootprintViolations(b.p, b.entrances.filter((q) => q.type === 'underground_entrance')));
+    expect(bad).toEqual([]);
+  }, 600_000);
+
   it('the hash covers the entrance', () => {
     const c = generateCity(2, { size: 3000 });
     const h = hashCity(c);
@@ -254,4 +280,62 @@ describe('station entrances', () => {
     e.door.x = x;
     expect(hashCity(c)).toBe(h);
   }, 120_000);
+});
+
+// ---- the siting ladder, on a hand-built world: flat dry ground, one east-west street 8 m wide along y = 500
+
+const SIZE = 1000;
+function world(plots: Plot[], street = true): Required<Pipeline> {
+  const g = new RoadGraph(SIZE);
+  const line = [{ x: 100, y: 500 }, { x: 900, y: 500 }];
+  const edgeIds = street ? g.addPolyline(line, 'local', 8) : [];
+  return {
+    size: SIZE, g, plots, openSpaces: [], universities: [], shopping: [], transfers: [], districts: [], centre: { x: 500, y: 500 },
+    t: { size: SIZE, cell: 10, w: 101, h: 101, height: new Float32Array(101 * 101) },
+    w: { bodies: [], isWater: () => false, segmentWet: () => false, region: () => 0 },
+    rail: { nodes: [], edges: [], lines: [], corridor: () => false },
+    districtAt: () => 0,
+    streets: street ? [{ id: 's1', name: 'Test Street', word: 'Street', edgeIds, line, length: 800, cls: 'local', districtId: 0, scale: 5, skip13: false }] : [],
+  } as unknown as Required<Pipeline>;
+}
+
+/** A tenement on the north side of the street, its frontage starting at x0 (flat 0/1 is at that end). */
+const tenement = (id: string, x0: number): Plot => ({
+  id, streetId: 's1', side: 1, s0: x0 - 100, s1: x0 - 84, districtId: 0, type: 'tenement', seed: 7,
+  footprint: [{ x: x0, y: 494 }, { x: x0 + 16, y: 494 }, { x: x0 + 16, y: 474 }, { x: x0, y: 474 }],
+  address: { street: 'Test Street', number: 1 }, dwellings: 0, businessUnits: 0,
+});
+
+const station = (at: Vec2) => ({ stop: 'u1', line: 'subway' as const, name: 'Test subway station', at, node: 0 });
+const site = (plots: Plot[], at: Vec2): Plot => new Siter(1, world(plots), [station(at)]).site(station(at));
+
+describe('siting order', () => {
+  const at = { x: 500, y: 515 };
+
+  it('a host beats free frontage within a reach, even when the frontage is nearer', () => {
+    const host = tenement('host', 540);
+    const got = site([host], at);
+    expect(got).toBe(host);
+    expect(got.type).toBe('tenement');
+    expect(dist(got.entrance!.door, at)).toBeGreaterThan(40);
+  });
+
+  it('everything within 60 m is tried before anything within 120 m', () => {
+    const got = site([tenement('far', 590)], at); // its door is about 95 m away
+    expect(got.type).toBe('underground_entrance');
+    expect(dist(got.entrance!.door, at)).toBeLessThanOrEqual(60);
+  });
+
+  it('takes the nearest of a kind', () => {
+    const near = tenement('z-near', 520), far = tenement('a-far', 540);
+    expect(site([far, near], at)).toBe(near);
+    expect(far.entrance).toBeUndefined();
+  });
+
+  it('gets through a pipeline with no subway stops and no stations', () => {
+    const p = world([], false);
+    const plan = buildEntrances(1, p);
+    expect(plan.stops).toEqual([]);
+    expect(p.plots).toEqual([]);
+  });
 });

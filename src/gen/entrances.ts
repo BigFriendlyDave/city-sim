@@ -17,7 +17,7 @@ import { INTERCHANGE_M } from './transit';
 import { railRoutes } from './transit/rail';
 import { planUnderground } from './transit/underground';
 import type { UndergroundPlan } from './transit/underground';
-import { tenementDoors } from './units';
+import { TENEMENT_CLOSE_W, tenementDoors } from './units';
 
 // Street entrances for the underground stations (subway stops and low-level rail stations). The subway is planned on
 // the city as the transfers stage left it, then each station takes one plot close to its platform: the ground floor of
@@ -32,13 +32,11 @@ const STEP = 4;
 /** Bearings tried around a platform for a free-standing building. */
 const TURNS = 16;
 const TAU = 6.283185307179586;
-/** Width of a tenement's close (m), between the two ground-floor flats (as homes/layout lays them out). */
-const CLOSE_W = 3;
 /** Road segments are looked for this far beyond a footprint: the widest half-width plus slack (m). */
 const ROAD_HALF_MAX = 13;
 
 /** A station to be given an entrance: its platform position and the road node it is entered from so far. */
-interface Station { stop: string; line: 'subway' | 'rail'; name: string; at: Vec2; node: number }
+export interface Station { stop: string; line: 'subway' | 'rail'; name: string; at: Vec2; node: number }
 /** A possible entrance: how far its door is from the platform, a total order within that, and how to claim it. */
 interface Candidate { d: number; key: string; q: Vec2[]; door: Vec2; fits: () => boolean; claim: () => void }
 
@@ -94,12 +92,19 @@ class Ground {
 
   /** The straight line from the platform to the door crosses no water and no surface track. */
   sameSide(at: Vec2, door: Vec2): boolean {
-    if (this.p.w.segmentWet(at, door)) return false;
-    return !this.surfaceRail.some(([a, b]) => segIntersect(at, door, a, b) !== null);
+    return !this.p.w.segmentWet(at, door) && !this.crossesTrack(at, door);
   }
 
-  /** The footprint is in the map and meets no road, other plot, water, rail corridor, open space or riverside. */
-  clear(q: Vec2[], self?: Plot): boolean {
+  /** The straight line a-b crosses surface track (bridges included, tunnels not). */
+  crossesTrack(a: Vec2, b: Vec2): boolean {
+    return this.surfaceRail.some(([c, d]) => segIntersect(a, b, c, d) !== null);
+  }
+
+  /**
+   * The footprint is in the map and meets no road, other plot, water, rail corridor or open space, nor (unless
+   * `riverside` is false) the clearance beside the riverside-park tributary.
+   */
+  clear(q: Vec2[], self?: Plot, riverside = true): boolean {
     const { p } = this;
     if (q.some((v) => !(v.x >= 0 && v.y >= 0 && v.x < p.size && v.y < p.size))) return false;
     const box = quadBox(q);
@@ -121,6 +126,7 @@ class Ground {
       }
     }
     if (this.open.some((o) => boxesMeet(box, o.box) && polyQuadOverlap(o.poly, q))) return false;
+    if (!riverside) return true;
     const r2 = RIVER_CLEAR * RIVER_CLEAR;
     return !this.riverSegs.some(([a, b]) => quadSegDist2(q, a.x, a.y, b.x, b.y) < r2);
   }
@@ -138,8 +144,21 @@ class Ground {
   }
 }
 
+/** A w x d footprint centred on c with its front edge (corners 0 and 1) towards `from`, and the door there. */
+function facing(c: Vec2, from: Vec2, w: number, d: number): { q: Vec2[]; door: Vec2 } {
+  const l = dist(from, c);
+  const nx = l === 0 ? 0 : (c.x - from.x) / l, ny = l === 0 ? 1 : (c.y - from.y) / l;
+  const door = { x: c.x - (nx * d) / 2, y: c.y - (ny * d) / 2 };
+  const hx = (-ny * w) / 2, hy = (nx * w) / 2;
+  const q = [
+    { x: door.x - hx, y: door.y - hy }, { x: door.x + hx, y: door.y + hy },
+    { x: door.x + hx + nx * d, y: door.y + hy + ny * d }, { x: door.x - hx + nx * d, y: door.y - hy + ny * d },
+  ];
+  return { q, door };
+}
+
 /** Finds and claims the plot for one station. */
-class Siter {
+export class Siter {
   private readonly ground: Ground;
   private readonly streets: { st: Street; line: Line; box: Box; width: number }[];
   private readonly salt: number;
@@ -181,7 +200,14 @@ class Siter {
         return chosen!;
       }
     }
+    if (this.anyGround(s, sp.w[0], sp.d[0], done)) return chosen!;
+    // unreachable unless the whole map has no 10 x 8 m of free dry ground
     throw new Error(`no entrance for station ${s.stop} (seed ${this.seed}, size ${this.p.size})`);
+  }
+
+  /** The straight line a-b crosses surface track. */
+  crossesTrack(a: Vec2, b: Vec2): boolean {
+    return this.ground.crossesTrack(a, b);
   }
 
   private nearPlots(at: Vec2, reach: number): Plot[] {
@@ -199,7 +225,7 @@ class Siter {
       let t = 0.5;
       if (pl.type === 'tenement') {
         const W = dist(f[0], f[1]);
-        t = (tenementDoors(this.seed, pl) === 2 ? (W - CLOSE_W) / 4 : W / 6) / W;
+        t = (tenementDoors(this.seed, pl) === 2 ? (W - TENEMENT_CLOSE_W) / 4 : W / 6) / W;
       }
       const door = lerp(f[0], f[1], t);
       const d = dist(door, s.at);
@@ -298,31 +324,65 @@ class Siter {
       for (let k = 0; k < (r === 0 ? 1 : TURNS); k++) {
         const a = (k * TAU) / TURNS;
         const c = { x: s.at.x + dcos(a) * r, y: s.at.y + dsin(a) * r };
-        const l = dist(from, c);
-        const nx = l === 0 ? 0 : (c.x - from.x) / l, ny = l === 0 ? 1 : (c.y - from.y) / l;
-        const door = { x: c.x - (nx * d) / 2, y: c.y - (ny * d) / 2 };
+        const { q, door } = facing(c, from, w, d);
         const dd = dist(door, s.at);
         if (dd > LAST_REACH) continue;
-        const hx = (-ny * w) / 2, hy = (nx * w) / 2;
-        const q = [
-          { x: door.x - hx, y: door.y - hy }, { x: door.x + hx, y: door.y + hy },
-          { x: door.x + hx + nx * d, y: door.y + hy + ny * d }, { x: door.x - hx + nx * d, y: door.y - hy + ny * d },
-        ];
         out.push({
           d: dd, key: `${String(r).padStart(4, '0')}|${String(k).padStart(2, '0')}`, q, door,
           fits: () => this.p.districtAt(c.x, c.y) >= 0 && this.ground.clear(q),
-          claim: () => {
-            let best: { st: Street; s: number; side: 1 | -1; d: number } | null = null;
-            for (const { st } of this.streets) {
-              const pr = projectToPolyline(st.line, c);
-              if (!best || pr.dist < best.d) best = { st, s: pr.s, side: pr.side, d: pr.dist };
-            }
-            done(this.build(s, best!.st, best!.side, Math.max(0, best!.s - w / 2), best!.s + w / 2, q), door);
-          },
+          claim: () => done(this.beside(s, c, w, q), door),
         });
       }
     }
     return out;
+  }
+
+  /**
+   * The very last step, so that no station is left without an entrance (a platform hemmed in by track and water). A
+   * building of the smallest size on the nearest ground meeting no plot, road, rail corridor, water or open space;
+   * only the softer rules give way, in turn: the district and riverside rules; then track between platform and door;
+   * then the 250 m limit; then water between them (the tunnel passing under it).
+   */
+  private anyGround(s: Station, w: number, d: number, done: (pl: Plot, door: Vec2) => void): boolean {
+    const map = this.p.size * 1.5;
+    const passes: { reach: number; overTrack: boolean; overWater: boolean }[] = [
+      { reach: LAST_REACH, overTrack: false, overWater: false },
+      { reach: LAST_REACH, overTrack: true, overWater: false },
+      { reach: map, overTrack: true, overWater: false },
+      { reach: map, overTrack: true, overWater: true },
+    ];
+    const from = this.p.g.nodes[s.node];
+    for (const pass of passes) {
+      // ring by ring outwards, with bearings no more than about 8 m apart
+      for (let r = 0; r <= pass.reach; r += STEP) {
+        const turns = Math.max(TURNS, Math.ceil((TAU * r) / 8));
+        const ring = Array.from({ length: r === 0 ? 1 : turns }, (_, k) => {
+          const a = (k * TAU) / turns;
+          const c = { x: s.at.x + dcos(a) * r, y: s.at.y + dsin(a) * r };
+          const { q, door } = facing(c, from, w, d);
+          return { k, c, q, door, d: dist(door, s.at) };
+        }).sort((a, b) => a.d - b.d || a.k - b.k);
+        for (const c of ring) {
+          if (c.d > pass.reach) continue;
+          if (!pass.overWater && this.p.w.segmentWet(s.at, c.door)) continue;
+          if (!pass.overTrack && this.ground.crossesTrack(s.at, c.door)) continue;
+          if (!this.ground.clear(c.q, undefined, false)) continue;
+          done(this.beside(s, c.c, w, c.q), c.door);
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /** A free-standing building, attached to the nearest street for its address. */
+  private beside(s: Station, c: Vec2, w: number, q: Vec2[]): Plot {
+    let best: { st: Street; s: number; side: 1 | -1; d: number } | null = null;
+    for (const { st } of this.streets) {
+      const pr = projectToPolyline(st.line, c);
+      if (!best || pr.dist < best.d) best = { st, s: pr.s, side: pr.side, d: pr.dist };
+    }
+    return this.build(s, best!.st, best!.side, Math.max(0, best!.s - w / 2), best!.s + w / 2, q);
   }
 
   private freeFrontage(st: Street, sd: 1 | -1, s0: number, s1: number, q: Vec2[], onStreet: Vec2): boolean {
@@ -335,12 +395,18 @@ class Siter {
     return !taken && this.ground.offBridge(st, onStreet) && this.ground.clear(q);
   }
 
+  /** The district at c, or the street's where c lies outside every district. */
+  private districtOf(c: Vec2, st: Street): number {
+    const id = this.p.districtAt(c.x, c.y);
+    return id >= 0 ? id : st.districtId;
+  }
+
   private build(s: Station, st: Street, sd: 1 | -1, s0: number, s1: number, q: Vec2[]): Plot {
     const c = quadCentre(q);
     const stem = fnv1a32(st.id, deriveSeed(this.seed, 'plots'));
     const plot: Plot = {
       id: this.ground.claimId(`${st.id}|${s.name}|${sd}`), streetId: st.id, side: sd, s0, s1, footprint: q,
-      districtId: this.p.districtAt(c.x, c.y), type: 'underground_entrance', address: { street: st.name, name: s.name },
+      districtId: this.districtOf(c, st), type: 'underground_entrance', address: { street: st.name, name: s.name },
       dwellings: 0, businessUnits: 0, seed: fnv1a32(`${Math.round(s0 * 10)}|${sd}`, stem),
     };
     this.ground.add(this.p.plots.push(plot) - 1);
@@ -388,14 +454,17 @@ export function buildEntrances(seed: number, p: Pipeline): UndergroundPlan {
   const wg = buildWalkGraph(p.g);
   const comp = walkComponents(wg);
 
-  /** The walkable node nearest the door that the old node can walk to, with no water between it and the door or platform. */
+  /**
+   * The walkable node nearest the door that the old node can walk to, with no water between it and the door or platform
+   * and no surface track between it and the door.
+   */
   const nodeByDoor = (door: Vec2, { node: old, at }: Station): number => {
     const reg = p.w.region(at);
-    const dry = (n: Vec2): boolean => p.w.region(n) === reg && !p.w.segmentWet(at, n) && !p.w.segmentWet(door, n);
+    const open = (n: Vec2): boolean => p.w.region(n) === reg && !p.w.segmentWet(at, n) && !p.w.segmentWet(door, n) && !siter.crossesTrack(door, n);
     for (const r of [60, 150, 400]) {
       const near = p.g.nodesNear(door, r).filter((id) => comp[id] === comp[old])
         .sort((a, b) => dist(p.g.nodes[a], door) - dist(p.g.nodes[b], door) || a - b);
-      for (const id of near) if (dry(p.g.nodes[id])) return id;
+      for (const id of near) if (open(p.g.nodes[id])) return id;
     }
     return old;
   };
