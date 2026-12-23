@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { generateCity } from '../../src/gen/city';
-import { buildBusinesses } from '../../src/gen/business';
+import { buildBusinesses, sizeRange, stationName } from '../../src/gen/business';
 import { DISTRIBUTION_TRADES, INDUSTRIAL_TRADES, OFFICE_TRADES, RETAIL_TRADES } from '../../src/gen/businessdata';
 import { isReal } from '../../src/gen/names';
 import { hashCity } from '../../src/core/hash';
@@ -42,6 +42,7 @@ function checkCity(c: City): void {
     if (b.kind === 'school') r = /Academy$/.test(b.name) ? [70, 120] : [20, 40];
     if (b.kind === 'council') r = b.name === 'City Chambers' ? [600, 1000] : [40, 150];
     if (b.kind === 'university') r = CAMPUS_RANGE[p.campus!.use];
+    if (p.entrance) r = [3, 8];
     expect(r, b.kind).toBeDefined();
     expect(b.size, `${b.name} ${b.kind}`).toBeGreaterThanOrEqual(r[0]);
     expect(b.size, `${b.name} ${b.kind}`).toBeLessThanOrEqual(r[1]);
@@ -86,6 +87,26 @@ describe('buildBusinesses', () => {
 
   it.each([1, 2, 3])('seed %i at 4000', (seed) => {
     checkCity(generateCity(seed, { size: 4000 }));
+  }, 120_000);
+
+  it('every station entrance has exactly one business, the station, with 3-8 staff', () => {
+    const entrances = big.plots.filter((p) => p.entrance);
+    expect(entrances.length).toBeGreaterThan(0);
+    expect(entrances.some((p) => p.type === 'shop_with_flats')).toBe(true);
+    expect(entrances.some((p) => p.entrance!.line === 'rail')).toBe(true);
+    for (const p of entrances) {
+      const own = big.businesses.filter((b) => b.plotId === p.id);
+      expect(own.length, p.id).toBe(1);
+      const sub = p.entrance!.line === 'subway';
+      expect(own[0], p.id).toMatchObject({ unit: 0, kind: 'station', trade: sub ? 'subway station' : 'railway station', name: p.address.name });
+      expect(own[0].name).toMatch(sub ? / subway station$/ : /( Station| Central)$/);
+      if (!sub) expect(stationName(own[0].name)).toBe(own[0].name);
+      expect(own[0].size).toBeGreaterThanOrEqual(3);
+      expect(own[0].size).toBeLessThanOrEqual(8);
+      expect(sizeRange(own[0], p)).toEqual([3, 8]);
+    }
+    const surface = big.plots.find((p) => p.type === 'station')!;
+    expect(sizeRange(big.businesses.find((b) => b.plotId === surface.id)!, surface)).toEqual([3, 40]);
   }, 120_000);
 
   it('hashCity changes when a business changes', () => {

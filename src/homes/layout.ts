@@ -127,7 +127,8 @@ function siteOf(p: Plot, d: number, residents: number, b: Rng): Site {
       const units = subUnits(p);
       const [fs, ds] = (units[d] ?? '0/1').split('/');
       const floor = Number(fs), door = Number(ds);
-      const doors = units.filter((u) => u.startsWith('0/')).length;
+      // counted on the first floor: a station's host is a flat short on the ground floor
+      const doors = units.filter((u) => u.startsWith('1/')).length;
       const Db = Math.min(D, 12.2 + b.next() * 1.3);
       if (doors <= 2) {
         const s = (W - TENEMENT_CLOSE_W) / 2;

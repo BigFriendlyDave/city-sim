@@ -310,7 +310,7 @@ describe('campus buildings', () => {
       // Seed 8 sat 10.3% over before universities (799,802 residents) with every lever at its floor; it may stay
       // over only that way: tenements 3 floors (6 or 9 homes), flats 4 (+-1), towers 40 (+-10).
       for (const x of p.plots) {
-        if (x.type === 'tenement') expect([6, 9]).toContain(x.dwellings);
+        if (x.type === 'tenement') expect([6, 9]).toContain(x.dwellings + (x.entrance ? 1 : 0)); // a station's host is a flat short
         if (x.type === 'flats') expect(x.dwellings).toBeLessThanOrEqual(5);
         if (x.type === 'tower') expect(x.dwellings).toBeLessThanOrEqual(50);
       }

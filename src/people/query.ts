@@ -61,6 +61,7 @@ const SPECIFIC: Record<string, string[]> = {
   'printworks': T('print finisher', 'machine minder', 'compositor', 'print manager'),
   haulage: T('driver', 'HGV driver', 'transport planner', 'transport manager'),
   'railway station': T('ticket clerk', 'platform assistant', 'guard', 'station manager'),
+  'subway station': T('ticket clerk', 'platform assistant', 'station manager'),
   'primary school': T('classroom assistant', 'teacher', 'principal teacher', 'head teacher'),
   'secondary school': T('classroom assistant', 'teacher', 'principal teacher', 'depute head', 'head teacher'),
   church: T('church officer', 'organist', 'minister'),

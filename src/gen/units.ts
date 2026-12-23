@@ -13,6 +13,9 @@ import type { CampusUse, Plot } from '../model/types';
 // residents still landed at 757-778k, out of reach of the 725k target and close to the 800k cap.
 // Four-in-a-block cottage flats and 40-flat slab towers give the calibration room to come down.
 //
+// A station entrance (`Plot.entrance`) is one business unit. A tenement hosting it has given up flat 0/1, the left
+// ground-floor flat; a shop with flats has given up its shop, and keeps every flat.
+//
 // Halls of residence are fixed: a hall's dwellings are shared student flats of BEDS_PER_FLAT study bedrooms
 // (ceil(beds / 5)), and each bed is one resident. Calibration aims the other dwellings at the target less the
 // hall beds, so the levers absorb the students.
@@ -67,7 +70,7 @@ export function tenementDoors(seed: number, p: Plot): number {
 function dwellingsFor(p: Plot, d: { fl: number; fs: number; tw: number }, L: Levers): number {
   switch (p.type) {
     case 'terrace': case 'semi': case 'detached': case 'villa': return 1;
-    case 'tenement': return tenementDwellings(d.fl, d.fs, L.floorBias);
+    case 'tenement': return tenementDwellings(d.fl, d.fs, L.floorBias) - (p.entrance ? 1 : 0);
     case 'flats': return clamp(L.flats + Math.round((d.fs - 0.5) * L.flats * 0.5), FLATS_MIN, FLATS_MAX);
     case 'tower': return clamp(L.tower + Math.round((d.tw - 0.5) * 20), TOWER_MIN, TOWER_MAX);
     case 'shop_with_flats': { let k = 0; while (k < SHOP_FLATS_CUMULATIVE.length - 1 && d.fs >= SHOP_FLATS_CUMULATIVE[k]) k++; return 2 + k; }
@@ -77,6 +80,7 @@ function dwellingsFor(p: Plot, d: { fl: number; fs: number; tw: number }, L: Lev
 }
 
 function businessFor(p: Plot, u: number): number {
+  if (p.entrance) return 1;
   switch (p.type) {
     case 'shop': case 'shop_with_flats': return 1;
     case 'office': return 1 + Math.floor(clamp((p.s1 - p.s0) / 15, 0, 4) * (0.5 + u * 0.5));
@@ -152,12 +156,14 @@ export function subUnits(p: Plot): string[] {
   const n = p.dwellings;
   if (n <= 0) return [];
   if (p.type === 'tenement') {
-    // floors 3-5 x doors 2-3: every product is unique, so the split is recoverable.
-    const doors = n % 2 === 0 && n / 2 >= FLOORS_MIN && n / 2 <= FLOORS_MAX ? 2 : 3;
-    const floors = n / doors;
+    // floors 3-5 x doors 2-3: every product is unique, so the split is recoverable from the whole close, counting
+    // the flat a station has taken.
+    const all = p.entrance ? n + 1 : n;
+    const doors = all % 2 === 0 && all / 2 >= FLOORS_MIN && all / 2 <= FLOORS_MAX ? 2 : 3;
+    const floors = all / doors;
     const out: string[] = [];
     for (let f = 0; f < floors; f++) for (let d = 1; d <= doors; d++) out.push(`${f}/${d}`);
-    return out;
+    return p.entrance ? out.filter((u) => u !== '0/1') : out;
   }
   if (p.type === 'flats' || p.type === 'tower') {
     const out: string[] = [];
