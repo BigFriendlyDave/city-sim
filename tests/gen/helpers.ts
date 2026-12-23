@@ -255,12 +255,12 @@ export function plotFootprintViolations(
   return bad;
 }
 
-/** Plots on one street side sharing frontage chainage (stations stand free and are left out). */
+/** Plots on one street side sharing frontage chainage (stations and underground entrance buildings can stand free, behind others, and are left out). */
 export function plotChainageOverlaps(plots: Plot[]): string[] {
   const bad: string[] = [];
   const bySide = new Map<string, Plot[]>();
   for (const p of plots) {
-    if (p.type === 'station') continue;
+    if (p.type === 'station' || p.type === 'underground_entrance') continue;
     const k = `${p.streetId}|${p.side}`;
     const l = bySide.get(k);
     if (l) l.push(p); else bySide.set(k, [p]);

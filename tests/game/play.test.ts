@@ -351,7 +351,8 @@ describe('the answers', () => {
       lied++;
       const j = lieTarget(city, pop, ring, m)!;
       expect(answer.names.id).toBe(idOf(j));
-      expect(answer.confirms.slice().sort()).toEqual(action.held.slice().sort());
+      // all but the decoy in the boss's home, which proves nothing
+      expect(answer.confirms.slice().sort()).toEqual(action.held.filter((c) => tieOfClue(ring, c) >= 0).sort());
       expect(after.people[idOf(j)]).toMatchObject({ how: 'testimony' });
       expect(provenTies(after).some((t) => t.a === idOf(j) || t.b === idOf(j))).toBe(false);
       expect(chainTo(after, idOf(j))).toBeNull();
