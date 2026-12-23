@@ -63,3 +63,11 @@ export const MOOD_LINES: readonly string[] = [
   'Doors are closing.',
   'The whole street knows who you are.',
 ];
+
+/** What a home shows once its clues have gone to work with their owner. */
+export const TAKEN_LINES: readonly string[] = [
+  'A drawer pulled out and emptied: something has been taken away', 'A clean patch in the dust, where something has been taken away',
+  'A box lid with no box: something has been taken away in a hurry',
+];
+/** Said of a member who has left town. */
+export const GONE_LINE = 'Gone away for a few days, they say.';

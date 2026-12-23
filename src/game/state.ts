@@ -121,11 +121,13 @@ export function record<A extends Exclude<GameAction, { kind: 'newCase' }>>(s: Ca
       for (const id of a.confirms) if (out.clues[id]) out = { ...out, clues: { ...out.clues, [id]: { ...out.clues[id], confirmed: true } } };
       return advance(out, TALK);
     }
-    case 'search': {
+    case 'search':
+    case 'premises': {
       const a = answer as SearchAnswer;
       if ('refused' in a) return s;
-      const { plotId, dwelling } = action as Extract<GameAction, { kind: 'search' }>;
-      return advance(a.clues.reduce(hold, did(s, 'search', `${plotId}|${dwelling}`)), SEARCH);
+      const q = action as Extract<GameAction, { kind: 'search' | 'premises' }>;
+      const target = q.kind === 'premises' ? q.businessId : `${q.plotId}|${q.dwelling}`;
+      return advance(a.clues.reduce(hold, did(s, q.kind, target)), SEARCH);
     }
     case 'accuse': return (answer as Verdict).won ? { ...s, over: 'won' } : advance(s, WRONG);
     default: return s;

@@ -1,6 +1,7 @@
 import { formatAddress } from '../gen/addressing';
 import type { Vec2 } from '../core/geom';
 import type { City, Plot } from '../model/types';
+import { GONE_LINE } from '../game/cluedata';
 import type { AnswerOf, ClueNote, GameAction, StaffAnswer, TalkAnswer, WhoAnswer } from '../game/protocol';
 import {
   canAct, chainTo, hold, load, newState, provenTies, record, save, travel, waitUntilEvening, waitUntilMorning, type CaseState, type How,
@@ -313,8 +314,11 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
     const list = el('div', { cls: 'wholist' });
     const group = (label: string, people: { id: string; name: string }[], usually: string[], empty: string): void => {
       list.append(el('p', { cls: 'note', text: label }));
+      // word that someone has left town is a sentence of its own, not a time to call
+      const times = usually.filter((l) => l !== GONE_LINE);
+      if (times.length < usually.length) list.append(note(GONE_LINE));
       if (!people.length) {
-        list.append(note(usually.length ? `${empty} Someone is usually in ${usually.join('; ')}.` : empty));
+        list.append(note(times.length ? `${empty} Someone is usually in ${times.join('; ')}.` : empty));
         return;
       }
       const ul = el('ul', { cls: 'who' });

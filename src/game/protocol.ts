@@ -26,13 +26,14 @@ export type GameAction =
   | { kind: 'talk'; personId: string; held: string[]; t: number; acts: Act[] }                            // -> TalkAnswer
   | { kind: 'search'; plotId: string; dwelling: number; identified: string[]; t: number; acts: Act[] }    // -> SearchAnswer
   | { kind: 'staff'; businessId: string; held: string[]; t: number; acts: Act[] }                         // -> StaffAnswer
+  | { kind: 'premises'; businessId: string; identified: string[]; t: number; acts: Act[] }                // -> SearchAnswer
   | { kind: 'accuse'; personId: string; chain: string[]; confirmedClues: string[]; acts: Act[] }          // -> Verdict
   | { kind: 'debugRing' };                                                                                // -> DebugRing (tests only: ?e2e or DEV)
 
 /** The answer to the ring's secret, for the end-to-end test alone: one chain from the case file's person to the boss. */
 export interface DebugRing { chain: (Named & { dwelling: number })[] }
 
-/** Who is in. `usuallyIn` is filled only where nobody is. */
+/** Who is in. `usuallyIn` is filled only where nobody is, but for word that someone has left town. */
 export interface WhoAnswer {
   homes: { dwelling: number; label: string; people: { id: string; name: string }[]; usuallyIn: string[] }[];
   works: { businessId: string; name: string; people: { id: string; name: string }[]; usuallyIn: string[] }[];
@@ -50,7 +51,7 @@ export interface TalkAnswer {
   mood: string;
 }
 
-/** One clue found in a home. */
+/** One clue found in a home or at a business. */
 export interface ClueNote {
   id: string;
   what: string;
@@ -74,7 +75,7 @@ export type AnswerOf<A extends GameAction> =
   A extends { kind: 'newCase' } ? CaseFile
     : A extends { kind: 'who' } ? WhoAnswer
       : A extends { kind: 'talk' } ? TalkAnswer
-        : A extends { kind: 'search' } ? SearchAnswer
+        : A extends { kind: 'search' | 'premises' } ? SearchAnswer
           : A extends { kind: 'staff' } ? StaffAnswer
             : A extends { kind: 'debugRing' } ? DebugRing
               : Verdict;

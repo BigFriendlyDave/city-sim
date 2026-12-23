@@ -11,6 +11,7 @@ import {
   ADDRESS_CLUES, BRUSHOFF_LINES, BUILDING_LINES, CHILD_LINES, CONFIRM_LINES, FIRM_CLUES, HOUSEMATE_LINES, LOWER_CLUES,
   NEAR_LINES, NEUTRAL_LINES, RELATIVE_LINES, WORKMATE_LINES,
 } from './cluedata';
+import { cluesMoved, type Reaction } from './react';
 import { firmOf, tieKind } from './ring';
 import type { Ring } from './types';
 
@@ -120,8 +121,11 @@ function partial(city: City, pop: Population, of: number, n: number): { what: st
   return { what, names };
 }
 
-/** The clues in one home: those planted for the ring members who live there, in the order of the ties. */
-export function cluesAt(city: City, pop: Population, ring: Ring, plotIndex: number, dwelling: number): Clue[] {
+/**
+ * The clues in one home: those planted for the ring members who live there, in the order of the ties. Under `react`,
+ * those moved to work are not there.
+ */
+export function cluesAt(city: City, pop: Population, ring: Ring, plotIndex: number, dwelling: number, react?: Reaction): Clue[] {
   const here = (i: number): boolean => pop.plot[i] === plotIndex && pop.dwelling[i] === dwelling;
   const out: Clue[] = [];
   ring.ties.forEach((t, tie) => {
@@ -136,7 +140,13 @@ export function cluesAt(city: City, pop: Population, ring: Ring, plotIndex: numb
     // anywhere among the others, not always last
     out.splice((n >>> 8) % (out.length + 1), 0, { id: decoyId(ring), ...partial(city, pop, ring.decoy, n), owner: ring.boss, tie: -1 });
   }
-  return out;
+  return react ? out.filter((c) => !cluesMoved(pop, ring, c.owner, react)) : out;
+}
+
+/** The clues the members working at business b have moved there. */
+export function cluesAtWork(city: City, pop: Population, ring: Ring, businessIndex: number, react: Reaction): Clue[] {
+  return ring.members.filter((i) => pop.work[i] === businessIndex && cluesMoved(pop, ring, i, react))
+    .flatMap((i) => cluesAt(city, pop, ring, pop.plot[i], pop.dwelling[i]).filter((c) => c.owner === i));
 }
 
 /**

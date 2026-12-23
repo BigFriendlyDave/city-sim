@@ -18,9 +18,9 @@ import type { Ring } from './types';
 //   ASKING for each linked neighbour of theirs (a household is 8 at most: 19 in all). The first mood step is above that.
 //
 // Confronting a member costs more if the player cannot have held a clue against them. That is judged from the acts
-// alone: an earlier search of a home holding a clue of one of the member's ties (each tie has one clue at either end)
-// counts as holding it, whether or not the clue was picked up.
-// TODO (slice 2, task 2): a `premises` act holds the clues moved to that workplace, so it counts as holding them.
+// alone: an earlier search of the place then holding a clue of one of the member's ties (each tie has one clue at either
+// end) counts as holding it, whether or not the clue was picked up. That place is the owner's home, or their workplace
+// (a `premises` act) once they have moved the clue there. A premises search adds no heat of its own.
 
 const DAY = 1440, MORNING = 7 * 60;
 
@@ -48,12 +48,18 @@ export function lastMorning(t: number): number {
   return Math.floor((t - MORNING) / DAY) * DAY + MORNING;
 }
 
-/** The heat at time t. `acts` are oldest first; those since the last 07:00 count for nothing yet. */
-export function heatAt(city: City, pop: Population, ring: Ring, acts: Act[], t: number): number {
+/** The heat, and what has come of it: see Reaction in react.ts. */
+export interface Alarm { heat: number; movedAt: number | null; since: number | null; kept: Set<number> }
+
+/** `acts` are oldest first; those since the last 07:00 count for nothing yet. */
+export function alarmAt(city: City, pop: Population, ring: Ring, acts: Act[], t: number): Alarm {
   const morning = lastMorning(t);
   const homeKey = (i: number): number => pop.homeKey[pop.plot[i]] + pop.dwelling[i];
   const memberHomes = new Set(ring.members.map(homeKey));
-  const searched = new Set<number>();
+  /** The members whose clues the player has been where they were. */
+  const held = new Set<number>();
+  const kept = new Set<number>();
+  let movedAt: number | null = null, since: number | null = null;
   /** What has had its once-a-case cost, and what has had its base today. */
   const counted = new Set<string>(), today = new Set<string>();
 
@@ -73,8 +79,14 @@ export function heatAt(city: City, pop: Population, ring: Ring, acts: Act[], t: 
       const p = h ? plotIndex(city, pop, h.plotId) : -1;
       if (!h || p < 0 || h.dwelling >= pop.homeKey[p + 1] - pop.homeKey[p]) return 0;
       const key = pop.homeKey[p] + h.dwelling;
-      searched.add(key);
+      if (movedAt === null) kept.add(key);
+      // a member with a job has nothing left at home once the clues have moved
+      for (const m of ring.members) if (homeKey(m) === key && (movedAt === null || pop.work[m] < 0 || kept.has(key))) held.add(m);
       return tally(a, key, memberHomes.has(key) ? SEARCH_MEMBER : 0);
+    }
+    if (a.kind === 'premises') {
+      if (movedAt !== null) for (const m of ring.members) if (pop.work[m] >= 0 && city.businesses[pop.work[m]].id === a.target) held.add(m);
+      return 0;
     }
     if (a.kind !== 'talk') return 0;
     const i = personIndex(city, pop, a.target);
@@ -82,7 +94,7 @@ export function heatAt(city: City, pop: Population, ring: Ring, acts: Act[], t: 
     let extra: number;
     if (!ring.level.has(i)) extra = ring.members.some((m) => tieKind(city, pop, i, m) !== 'secret') ? ASKING : 0;
     else {
-      const armed = ring.ties.some((x) => (x.lower === i || x.upper === i) && (searched.has(homeKey(x.lower)) || searched.has(homeKey(x.upper))));
+      const armed = ring.ties.some((x) => (x.lower === i || x.upper === i) && (held.has(x.lower) || held.has(x.upper)));
       extra = armed ? CONFRONT : CONFRONT + UNARMED;
     }
     return tally(a, homeKey(i), extra);
@@ -96,8 +108,15 @@ export function heatAt(city: City, pop: Population, ring: Ring, acts: Act[], t: 
     today.clear();
     for (; k < past.length && past[k].t < end; k++) added += cost(past[k]);
     heat = Math.min(MAX_HEAT, Math.max(0, heat + added - (added ? BUSY_COOLING : COOLING)));
+    if (heat >= MOOD_STEPS[1]) movedAt ??= end;
+    if (heat >= MOOD_STEPS[2]) since ??= end;
   }
-  return heat;
+  return { heat, movedAt, since, kept };
+}
+
+/** The heat at time t. */
+export function heatAt(city: City, pop: Population, ring: Ring, acts: Act[], t: number): number {
+  return alarmAt(city, pop, ring, acts, t).heat;
 }
 
 export function moodStep(heat: number): 0 | 1 | 2 | 3 {

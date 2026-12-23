@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { Vec2 } from '../../src/core/geom';
+import { GONE_LINE, TAKEN_LINES } from '../../src/game/cluedata';
 import { cluesAt, tieOfClue } from '../../src/game/evidence';
+import type { Reaction } from '../../src/game/react';
 import { caseFile, play } from '../../src/game/play';
-import type { AnswerOf, GameAction, SearchAnswer, StaffAnswer, WhoAnswer } from '../../src/game/protocol';
+import type { AnswerOf, GameAction, SearchAnswer, StaffAnswer, Verdict, WhoAnswer } from '../../src/game/protocol';
 import { buildRing } from '../../src/game/ring';
 import { whereIs } from '../../src/game/routine';
 import { advance, canAct, chainTo, load, newState, provenTies, record, save, travel, waitUntilMorning, type CaseState } from '../../src/game/state';
@@ -13,10 +15,16 @@ import { buildPopulation } from '../../src/people/population';
 import { buildJourneyGraph, planJourney } from '../../src/transit/planner';
 import { personId } from '../../src/people/register';
 
-const SEED = 2, SIZE = 3000;
 type DistributiveOmit<T, K extends string> = T extends unknown ? Omit<T, K> : never;
-const city = generateCity(SEED, { size: SIZE });
-const pop = buildPopulation(city);
+/** A generated city with what playing it needs. */
+function world(seed: number, size: number) {
+  const city = generateCity(seed, { size });
+  const pop = buildPopulation(city);
+  return { seed, size, city, pop, graph: buildJourneyGraph(city) };
+}
+type World = ReturnType<typeof world>;
+const MAIN = world(2, 3000);
+const { city, pop, seed: SEED, size: SIZE } = MAIN;
 const ask = <A extends Exclude<GameAction, { kind: 'newCase' }>>(ring: Ring, a: A): AnswerOf<A> => play(city, pop, ring, a) as AnswerOf<A>;
 const idOf = (i: number): string => personId(city, pop, i);
 const plotOf = (i: number): string => city.plots[pop.plot[i]].id;
@@ -30,22 +38,26 @@ const when = (i: number, where: 'home' | 'work'): number => {
   throw new Error('never');
 };
 
-const graph = buildJourneyGraph(city);
-/** The middle of a plot's frontage. */
-const front = (plotId: string): Vec2 => {
-  const [a, b] = city.plots[plotIndex(city, pop, plotId)].footprint;
-  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
-};
-
-/** Plays a case as the page would: travelling to each place and knowing only the answers. */
-function playThrough(ring: Ring): { s: CaseState; fractions: number } {
-  let s = newState(caseFile(city, pop, ring), SEED, SIZE), fractions = 0;
+/**
+ * Plays a case as the page would: travelling to each place and knowing only the answers and the public register.
+ * `force` puts the ring in a state whatever was done.
+ */
+function playThrough(w: World, ring: Ring, force?: Reaction): { s: CaseState; fractions: number; premised: number; gone: number } {
+  const { city, pop, graph } = w;
+  const idOf = (i: number): string => personId(city, pop, i);
+  const plotOf = (i: number): string => city.plots[pop.plot[i]].id;
+  /** The middle of a plot's frontage. */
+  const front = (plotId: string): Vec2 => {
+    const [a, b] = city.plots[plotIndex(city, pop, plotId)].footprint;
+    return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  };
+  let s = newState(caseFile(city, pop, ring), w.seed, w.size), fractions = 0, premised = 0, gone = 0;
   type Body = DistributiveOmit<Exclude<GameAction, { kind: 'newCase' }>, 'acts' | 't'>;
   const act = <B extends Body>(body: B): AnswerOf<Extract<GameAction, { kind: B['kind'] }>> => {
     type A = Extract<GameAction, { kind: B['kind'] }> & Exclude<GameAction, { kind: 'newCase' }>;
     if (!canAct(s).ok) s = waitUntilMorning(s);
     const a = { ...body, t: s.t, acts: s.acts } as unknown as A;
-    const answer = ask(ring, a);
+    const answer = play(city, pop, ring, a, force) as AnswerOf<A>;
     s = record(s, a, answer);
     return answer as AnswerOf<Extract<GameAction, { kind: B['kind'] }>>;
   };
@@ -66,15 +78,27 @@ function playThrough(ring: Ring): { s: CaseState; fractions: number } {
     }
     throw new Error(`nothing seen at ${plotId}`);
   };
-  const searched = new Set<string>();
+  const searched = new Set<string>(), premises = new Set<string>();
+  /** Homes where something has been taken away. */
+  const emptied = new Set<string>();
   for (let round = 0; round < 8 && !chainTo(s, idOf(ring.boss)); round++) {
     for (const id of Object.keys(s.people)) {
       if (chainTo(s, idOf(ring.boss))) break;
       const i = personIndex(city, pop, id), home = `${plotOf(i)}|${pop.dwelling[i]}`;
-      if (searched.has(home)) continue;
-      searched.add(home);
-      go(plotOf(i));
-      found(act({ kind: 'search', plotId: plotOf(i), dwelling: pop.dwelling[i], identified: Object.keys(s.people) }));
+      if (!searched.has(home)) {
+        searched.add(home);
+        go(plotOf(i));
+        const view = found(act({ kind: 'search', plotId: plotOf(i), dwelling: pop.dwelling[i], identified: Object.keys(s.people) }));
+        if (view.things.some((t) => TAKEN_LINES.includes(t.what))) emptied.add(home);
+      }
+      // something was taken: look where this person works
+      if (emptied.has(home) && pop.work[i] >= 0) {
+        const b = city.businesses[pop.work[i]];
+        if (premises.has(b.id)) continue;
+        premises.add(b.id);
+        go(b.plotId);
+        premised += found(act({ kind: 'premises', businessId: b.id, identified: Object.keys(s.people) })).clues.length;
+      }
     }
     for (const c of Object.values(s.clues)) {
       if (c.about || c.target) continue;
@@ -90,30 +114,39 @@ function playThrough(ring: Ring): { s: CaseState; fractions: number } {
     for (const c of Object.values(s.clues)) {
       if (c.confirmed) continue;
       const id = c.owner.id;
-      watch(c.owner.plotId, (w) => w.homes.some((h) => h.people.some((p) => p.id === id)));
+      watch(c.owner.plotId, (w) => {
+        if (w.homes.some((h) => h.usuallyIn.includes(GONE_LINE))) gone++;
+        return w.homes.some((h) => h.people.some((p) => p.id === id));
+      });
       act({ kind: 'talk', personId: id, held: held() });
     }
     // the page reloads mid-case
-    const again = load(save(s), SEED, SIZE);
+    const again = load(save(s), w.seed, w.size);
     expect(again).toEqual(s);
     s = again!;
   }
-  return { s, fractions };
+  return { s, fractions, premised, gone };
+}
+
+/** Accuse with what has been proven; the case as it stands after. */
+function accuseBoss(w: World, ring: Ring, s: CaseState, force?: Reaction): CaseState {
+  const boss = personId(w.city, w.pop, ring.boss), chain = chainTo(s, boss)!;
+  const a = { kind: 'accuse', personId: boss, chain, confirmedClues: Object.values(s.clues).filter((c) => c.confirmed).map((c) => c.id), acts: s.acts } as const;
+  if (!canAct(s).ok) s = waitUntilMorning(s);
+  return record(s, a, play(w.city, w.pop, ring, a, force) as Verdict);
 }
 
 describe('a case played through the worker answers', () => {
   for (const caseSeed of [0, 1, 2]) {
     it(`case ${caseSeed} can be won in time`, () => {
       const ring = buildRing(city, pop, caseSeed);
-      let { s, fractions } = playThrough(ring);
+      let { s, fractions } = playThrough(MAIN, ring);
       expect(fractions).toBeGreaterThan(0);
       const boss = idOf(ring.boss);
       const chain = chainTo(s, boss)!;
       expect(chain.length).toBe(4);
       expect(chain[0]).toBe(idOf(ring.start));
-      const a = { kind: 'accuse', personId: boss, chain, confirmedClues: Object.values(s.clues).filter((c) => c.confirmed).map((c) => c.id), acts: s.acts } as const;
-      if (!canAct(s).ok) s = waitUntilMorning(s);
-      s = record(s, a, ask(ring, a));
+      s = accuseBoss(MAIN, ring, s);
       expect(s.over).toBe('won');
       expect(s.t).toBeLessThan(s.file.endsAt);
       // every proven tie is a real one
@@ -122,6 +155,34 @@ describe('a case played through the worker answers', () => {
         expect(ring.ties.some((r) => (r.lower === x && r.upper === y) || (r.lower === y && r.upper === x))).toBe(true);
       }
     }, 60_000);
+  }
+});
+
+describe('the ring at its most alarmed from day 1', () => {
+  const worlds: [string, World][] = [['2/3000', MAIN], ['4/4000', world(4, 4000)]];
+  // someone leaves at once, or at the last morning that lets them
+  for (const [name, w] of worlds) {
+    for (const leaves of [1, 5]) {
+      it(`seed ${name}: ten cases can each be won in time, someone leaving on day ${leaves}`, () => {
+        const force: Reaction = { step: 3, since: (leaves - 1) * 1440 + 7 * 60, movedAt: 7 * 60, kept: new Set() };
+        const days: number[] = [];
+        let premised = 0, gone = 0;
+        for (let caseSeed = 0; caseSeed < 10; caseSeed++) {
+          const ring = buildRing(w.city, w.pop, caseSeed);
+          const r = playThrough(w, ring, force);
+          expect(chainTo(r.s, personId(w.city, w.pop, ring.boss)), `case ${caseSeed}`).not.toBeNull();
+          const s = accuseBoss(w, ring, r.s, force);
+          expect(s.over, `case ${caseSeed}`).toBe('won');
+          expect(s.t, `case ${caseSeed}`).toBeLessThan(s.file.endsAt);
+          days.push(Math.floor(s.t / 1440) + 1);
+          premised += r.premised;
+          gone += r.gone;
+        }
+        const sorted = [...days].sort((a, b) => a - b);
+        console.log(`max heat ${name}, leaves day ${leaves}: days used min ${sorted[0]} median ${(sorted[4] + sorted[5]) / 2} max ${sorted[9]} (${days.join(' ')}); moved clues found ${premised}, "gone away" heard ${gone}`);
+        expect(premised).toBeGreaterThan(0);
+      }, 120_000);
+    }
   }
 });
 

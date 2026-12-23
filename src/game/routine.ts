@@ -2,6 +2,8 @@ import { deriveSeed } from '../core/rng';
 import type { City } from '../model/types';
 import { OCC_INFANT, OCC_PUPIL, OCC_STUDENT, OCC_WORKER } from '../people/types';
 import type { Population } from '../people/types';
+import { awayExtra, skippedTown } from './react';
+import type { Ring } from './types';
 
 // Where a person is at a given minute of game time (minutes since day 1 00:00; day 1 is a Monday). Nothing is stored:
 // each person's habits are a hash of the city seed and their index.
@@ -16,7 +18,15 @@ const hour = (h: number): number => h * 60;
 const habit = (city: City, i: number, label: string, n: number): number =>
   deriveSeed((deriveSeed(city.seed, 'routine') ^ Math.imul(i + 1, 0x9e3779b1)) >>> 0, label) % n;
 
-export function whereIs(city: City, pop: Population, i: number, t: number): Whereabouts {
+/** Where person i is; `react` is how an alarmed ring changes that for its members. */
+export function whereIs(city: City, pop: Population, i: number, t: number, react?: { ring: Ring; step: number; since: number | null }): Whereabouts {
+  if (!react) return habitually(city, pop, i, t);
+  if (skippedTown(react.ring, t, react.since) === i) return 'out';
+  const at = habitually(city, pop, i, t);
+  return at === 'home' && awayExtra(react.ring, i, react.step, t) ? 'out' : at;
+}
+
+function habitually(city: City, pop: Population, i: number, t: number): Whereabouts {
   const dow = Math.floor(t / DAY) % 7, m = t % DAY;
   const occ = pop.occupation[i];
   if (occ === OCC_INFANT) return 'home';

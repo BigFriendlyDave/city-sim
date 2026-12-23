@@ -69,6 +69,20 @@ describe('heat', () => {
     expect(talked(tie.upper)).toBe(talked(ring.start));
   });
 
+  it('counts a search of the workplace a member moved their clues to as holding them, but not their emptied home', () => {
+    const boxes = Array.from(strangers.slice(0, 32), (i) => search(on(1), i));
+    const who = ring.members.find((i) => pop.work[i] >= 0)!;
+    const premises: Act = { t: on(2), kind: 'premises', target: city.businesses[pop.work[who]].id };
+    // someone spoken to on day 2 either way, so that day cools alike with and without the rest
+    const rise = (extra: Act[]): number => {
+      const before = [...boxes, talk(on(2, 8), strangers[40]), ...extra];
+      return heat([...before, talk(on(2, 12), who)], on(3)) - heat(before, on(3));
+    };
+    const blind = rise([]);
+    expect(rise([premises])).toBeLessThan(blind);
+    expect(rise([search(on(2), who)])).toBe(blind);
+  });
+
   it('adds a little for any talk or search, and more for asking someone linked to a member', () => {
     const other = gain([talk(on(1), strangers[2])]);
     expect(other).toBeGreaterThan(0);
