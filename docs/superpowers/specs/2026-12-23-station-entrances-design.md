@@ -60,7 +60,7 @@ The underground station sites (`planUnderground`'s siting, `src/gen/transit/unde
 - after the shopping hub, stations, campuses, civic buildings, employers and the high-street plan, since its anchors use shopping areas, rail stops and campus cores;
 - before the frontage walk and infill, which place homes.
 
-The transit stage takes those sites as given and only builds routes, tracks and timings. Underground rail nodes (low-level) already have fixed positions and get entrances at the same point.
+The transit stage takes those sites as given and only builds routes, tracks and timings. Underground rail nodes (low-level) already have fixed positions so their entrances are claimed earlier, in `placeStations` (see Fallbacks).
 
 **Builder's call:** if the high-street plan is not available before homes are placed, use the shopping streets as planned at that point, so the anchors keep the same meaning.
 
