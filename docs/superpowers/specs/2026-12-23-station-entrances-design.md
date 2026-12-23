@@ -135,3 +135,23 @@ The `station_entrance` transfer's road node is the entrance building's door node
 - How the siting code is split between plots and transit.
 - Sign colours.
 - Low-level entrances follow the same neighbourhood rule as subway entrances.
+
+## Amendment (found while planning; replaces the parts named)
+
+**Why:** subway siting reads the finished shopping areas, the rail stops' entrances and the road graph. The first needs the placed plots; the other two come from the transfers stage, which runs after plots. So siting cannot run inside the plots stage as approach 1 says.
+
+**Replaces "Siting moves earlier", approach 1's ordering, and the "nothing is removed after placement" anti-goal:**
+- A new `entrances` stage runs after `transfers` and before `units`. No dwellings, residents or businesses exist yet, and the city has not been sent to the page.
+- It runs the subway planner unchanged, then gives each station its entrance. Measured on 11 seed/size pairs, the planner's stops are identical at this point to today's, so stations and routes do not move.
+- Where an entrance needs ground, it takes free frontage first, then a gap site or car park, then a single house plot (villa or detached). A house plot becomes the station before it ever holds a dwelling.
+- The rest of the city keeps its buildings. Only plots that become entrances change type. Unit calibration, businesses and residents may still shift slightly across the city.
+
+**Replaces "Choosing the entrance" (rule and fallbacks):**
+- Reach is 60 m, then 120 m, and is not scaled by city size, since buildings are not.
+- Within each reach, the order is: the nearest tenement or shop_with_flats (this is what "tenement street" means in practice, the centre included); free frontage; gap site or car park; villa or detached plot.
+- Docks and industrial districts often have no homes, so they mostly get the small building.
+- Last resort beyond 120 m: the nearest free frontage within 250 m. Stations are never nudged.
+
+**Replaces "Transfers and walking":** the entrance's road node is the nearest walkable node to the door that can be walked to from the station's old entrance node. If moving it would lose an interchange with a rail stop (150 m walk), the old node is kept.
+
+**Saved cases:** `CaseState.v` becomes 3, so every older save shows the "no longer matches" prompt rather than sometimes loading against different people.
