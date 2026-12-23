@@ -18,8 +18,8 @@ export const LOWER_CLUES: readonly string[] = [
 ];
 
 /**
- * A brush-off. All a ring member says with nothing held over them, and what one ordinary person in three with nothing
- * to tell says too, so that a brush-off gives nobody away.
+ * A brush-off. What most ring members say with nothing held over them, and what one ordinary person in three with
+ * nothing to tell says too. The other members chat like anyone else, so neither gives anybody away.
  */
 export const BRUSHOFF_LINES: readonly string[] = [
   'I have nothing to say to you.', 'No idea what you are on about.', 'You have the wrong door, pal.', 'I keep myself to myself. Goodbye.',
@@ -29,6 +29,28 @@ export const CONFIRM_LINES: readonly string[] = [
   'All right. That note means what you think it means.', 'Where did you get that? Fine, it is true.',
   'You found that? Then I cannot deny it.', 'So you know. Yes, that is how it works.',
 ];
+/**
+ * A confirmation that also points at somebody innocent; `{p}` is that person, named in full. It admits the note, as a
+ * confirmation does, and never says outright that the one named is tied to anyone.
+ */
+export const LIE_LINES: readonly string[] = [
+  'All right, that note is true. But ask {p}, who runs all that.',
+  'Fine, I cannot deny it. You are wasting time on me, though: {p} is the one to see.',
+  'So you know. If you want the one behind it, try {p}.',
+];
+/**
+ * What the person lied about says: `{b}` is the firm they work for, `{s}` their street. Something to check, and no word
+ * of who has been talking.
+ */
+export const DENIAL_WORK_LINES: readonly string[] = [
+  'Somebody has been putting my name about? I work at {b}, and that is the whole of it. Ask there.',
+  'If my name has come up, it is wrong. Look at the staff at {b}: I put in my hours and go home.',
+];
+export const DENIAL_HOME_LINES: readonly string[] = [
+  'Somebody has been putting my name about? I live quietly on {s}, and that is the whole of it. Ask around there.',
+  'If my name has come up, it is wrong. Anyone on {s} will tell you I run nothing.',
+];
+export const DENIAL_LINES: readonly string[] = [...DENIAL_WORK_LINES, ...DENIAL_HOME_LINES];
 /** A child too young to question. */
 export const CHILD_LINES: readonly string[] = [
   '(A small child stares at you and says nothing.)', '(The child hides and will not speak to a stranger.)', '(Only a shy look. There is nothing to learn here.)',

@@ -9,9 +9,12 @@ import { dwellingLabel, residentsOfPlot, staffList } from '../../src/people/quer
 import { OCC_INFANT, OCC_NOT_WORKING, OCC_PUPIL, OCC_RETIRED, OCC_WORKER } from '../../src/people/types';
 import { buildRing, firmOf, tieKind } from '../../src/game/ring';
 import { usuallyIn, whereIs } from '../../src/game/routine';
-import { cluesAt, hasCause, identify, talk } from '../../src/game/evidence';
+import { cluesAt, hasCause, identify, lieTarget, talk } from '../../src/game/evidence';
 import type { Clue } from '../../src/game/evidence';
-import { BRUSHOFF_LINES, NEUTRAL_LINES } from '../../src/game/cluedata';
+import {
+  BRUSHOFF_LINES, BUILDING_LINES, CONFIRM_LINES, DENIAL_LINES, HOUSEMATE_LINES, LIE_LINES, NEAR_LINES, NEUTRAL_LINES,
+  RELATIVE_LINES, WORKMATE_LINES,
+} from '../../src/game/cluedata';
 import type { Ring } from '../../src/game/types';
 import type { Population } from '../../src/people/types';
 import type { City } from '../../src/model/types';
@@ -22,6 +25,15 @@ const DAY = 1440;
 const at = (day: number, h: number, m = 0) => day * DAY + h * 60 + m;
 /** isReal splits on spaces only, so punctuation is taken off first. */
 const hasRealWord = (s: string) => isReal(s.replace(/[^A-Za-z0-9\s-]/g, ' '));
+
+/** The templates of ordinary talk: what anyone may say with nothing held. */
+const PLAIN = [...BRUSHOFF_LINES, ...NEUTRAL_LINES, ...RELATIVE_LINES, ...WORKMATE_LINES, ...HOUSEMATE_LINES, ...BUILDING_LINES, ...NEAR_LINES];
+/** Does `text` come from this template? */
+const fits = (template: string, text: string): boolean =>
+  new RegExp(`^${template.replace(/[.*+?^$()|[\]\\]/g, '\\$&').replace(/\{[a-z]\}/g, '.+')}$`).test(text);
+const templateOf = (lines: readonly string[], text: string): string | undefined => lines.find((l) => fits(l, text));
+/** Over all the cases of both cities. */
+const saidByMembers = new Set<string>(), saidByOthers = new Set<string>();
 
 for (const [seed, size] of [[2, 3000], [4, 4000]] as const) {
   describe(`evidence, city ${seed} at ${size}`, () => {
@@ -136,7 +148,7 @@ for (const [seed, size] of [[2, 3000], [4, 4000]] as const) {
       let all = 0, named = 0;
       for (const ring of rings.slice(0, 6)) for (const i of linked(ring)) {
         const s = talk(city, pop, ring, i, []);
-        expect(talk(city, pop, ring, i, allIds(ring))).toEqual(s);
+        if (!ring.members.some((m) => lieTarget(city, pop, ring, m) === i)) expect(talk(city, pop, ring, i, allIds(ring))).toEqual(s);
         all++;
         expect(s.confirms).toBeUndefined();
         expect(hasRealWord(s.text), s.text).toBe(false);
@@ -278,47 +290,160 @@ for (const [seed, size] of [[2, 3000], [4, 4000]] as const) {
       expect(identify(pop, rings[0], 'nonsense', rings[0].members)).toBeNull();
     });
 
+    const mineOf = (ring: Ring, i: number): Clue[] =>
+      allClues(ring).map(({ c }) => c).filter((c) => c.tie >= 0 && (ring.ties[c.tie].lower === i || ring.ties[c.tie].upper === i));
+    const STEPS = [0, 1, 2, 3] as const;
+
     it('has a ring member confirm only the ties whose clues are held', () => {
       for (const ring of rings) {
-        const all = allClues(ring);
         for (const i of ring.members) {
-          const mine = all.filter(({ c }) => c.tie >= 0 && (ring.ties[c.tie].lower === i || ring.ties[c.tie].upper === i));
-          const quiet = talk(city, pop, ring, i, all.filter((x) => !mine.includes(x)).map(({ c }) => c.id));
+          const mine = mineOf(ring, i);
+          const others = allIds(ring).filter((id) => !mine.some((c) => c.id === id));
+          const quiet = talk(city, pop, ring, i, others, 3);
+          expect(quiet).toEqual(talk(city, pop, ring, i, [], 3));
           expect(quiet.from).toBe(i);
-          expect(quiet.names).toBeUndefined();
           expect(quiet.confirms).toBeUndefined();
           expect(quiet.how).toBeUndefined();
           expect(hasRealWord(quiet.text), quiet.text).toBe(false);
-          for (const { c } of mine) {
+          for (const c of mine) {
             const open = talk(city, pop, ring, i, [c.id]);
             expect(open.confirms).toEqual([{ clue: c.id, tie: c.tie }]);
             expect(open.how).toBe('testimony');
-            expect(open.names).toBeUndefined();
             expect(open.text).not.toBe(quiet.text);
             expect(hasRealWord(open.text), open.text).toBe(false);
           }
-          const every = talk(city, pop, ring, i, mine.map(({ c }) => c.id));
-          expect(every.confirms!.map((x) => x.clue).sort()).toEqual(mine.map(({ c }) => c.id).sort());
+          const every = talk(city, pop, ring, i, mine.map((c) => c.id));
+          expect(every.confirms!.map((x) => x.clue).sort()).toEqual(mine.map((c) => c.id).sort());
         }
       }
     });
 
-    it('has no talk line that only ring members say', () => {
-      const members = new Set<string>(), ordinary = new Set<string>();
+    it('lies only about a real adult outside the ring with a link to the liar', () => {
+      for (const ring of rings) for (const m of ring.members) {
+        const j = lieTarget(city, pop, ring, m)!;
+        expect(j, `member ${m}`).not.toBeNull();
+        expect(lieTarget(city, pop, buildRing(city, pop, ring.caseSeed), m)).toBe(j);
+        expect(ring.level.has(j)).toBe(false);
+        expect(j).not.toBe(ring.decoy);
+        expect(pop.age[j]).toBeGreaterThanOrEqual(18);
+        expect(tieKind(city, pop, j, m)).not.toBe('secret');
+        expect(pop.plot[j]).not.toBe(pop.plot[m]);
+        for (const x of ring.members) {
+          expect(sameHome(j, x)).toBe(false);
+          expect(personName(pop, j)).not.toBe(personName(pop, x));
+        }
+        expect(hasRealWord(personName(pop, j))).toBe(false);
+      }
+    });
+
+    it('lies with a confirmation more often the more alarmed the ring is', () => {
+      const lies = [0, 0, 0, 0];
+      let all = 0;
+      for (const ring of rings) for (const m of ring.members) {
+        const held = mineOf(ring, m).map((c) => c.id);
+        all++;
+        let lied = false;
+        for (const step of STEPS) {
+          const s = talk(city, pop, ring, m, held, step);
+          expect(talk(city, pop, ring, m, held, step)).toEqual(s);
+          // whatever is said, only held clues are confirmed
+          expect(s.confirms!.map((x) => x.clue).sort()).toEqual([...held].sort());
+          if (s.names === undefined) {
+            expect(lied, 'a liar goes on lying as the alarm grows').toBe(false);
+            expect(CONFIRM_LINES).toContain(s.text);
+            continue;
+          }
+          lied = true;
+          lies[step]++;
+          expect(s.names).toBe(lieTarget(city, pop, ring, m));
+          expect(templateOf(LIE_LINES, s.text), s.text).toBeDefined();
+          expect(s.text).toContain(personName(pop, s.names));
+          expect(hasRealWord(s.text), s.text).toBe(false);
+        }
+        expect(talk(city, pop, ring, m, held)).toEqual(talk(city, pop, ring, m, held, 0));
+      }
+      expect(lies[0] / all).toBeGreaterThan(0.1);
+      expect(lies[0] / all).toBeLessThan(0.35);
+      expect(lies[3] / all).toBeGreaterThan(0.55);
+      expect(lies[3] / all).toBeLessThan(0.85);
+      expect(lies[1]).toBeGreaterThan(lies[0]);
+      expect(lies[2]).toBeGreaterThan(lies[1]);
+      expect(lies[3]).toBeGreaterThan(lies[2]);
+    });
+
+    it('has the one lied about deny it with something to check, once the lie can have been told', () => {
+      let denials = 0, jobs = 0, streets = 0;
+      for (const ring of rings) {
+        const liars = ring.members.filter((m) => talk(city, pop, ring, m, mineOf(ring, m).map((c) => c.id), 3).names !== undefined);
+        for (const m of liars) {
+          const j = lieTarget(city, pop, ring, m)!;
+          const s = talk(city, pop, ring, j, [mineOf(ring, m)[0].id]);
+          denials++;
+          const template = templateOf(DENIAL_LINES, s.text);
+          expect(template, s.text).toBeDefined();
+          expect(s.names).toBeUndefined();
+          expect(s.confirms).toBeUndefined();
+          for (const step of STEPS) expect(talk(city, pop, ring, j, [mineOf(ring, m)[0].id], step)).toEqual(s);
+          if (template!.includes('{b}')) { expect(s.text).toContain(city.businesses[pop.work[j]].name); jobs++; }
+          else { expect(s.text).toContain(city.plots[pop.plot[j]].address.street); streets++; }
+          for (const x of ring.members) expect(s.text).not.toContain(personName(pop, x));
+          expect(hasRealWord(s.text), s.text).toBe(false);
+          // until then they talk like anyone else
+          expect(templateOf(DENIAL_LINES, talk(city, pop, ring, j, []).text)).toBeUndefined();
+        }
+        // and nobody else ever denies anything
+        const targets = new Set(liars.map((m) => lieTarget(city, pop, ring, m)));
+        const held = allIds(ring);
+        for (let i = 0; i < pop.count; i += 11) {
+          if (!targets.has(i)) expect(templateOf(DENIAL_LINES, talk(city, pop, ring, i, held, 3).text)).toBeUndefined();
+        }
+      }
+      expect(denials).toBeGreaterThan(50);
+      expect(jobs).toBeGreaterThan(0);
+      expect(streets).toBeGreaterThan(0);
+    }, 120_000);
+
+    it('has about one member in three chat like anyone else with nothing held', () => {
+      let all = 0, chats = 0, gossips = 0;
+      for (const ring of rings) for (const i of ring.members) {
+        const s = talk(city, pop, ring, i, []);
+        all++;
+        if (BRUSHOFF_LINES.includes(s.text)) { expect(s.names).toBeUndefined(); continue; }
+        chats++;
+        if (s.names === undefined) { expect(NEUTRAL_LINES).toContain(s.text); continue; }
+        gossips++;
+        // true gossip, by a real link
+        expect(s.names).not.toBe(i);
+        expect(ring.level.has(s.names)).toBe(true);
+        expect(tieKind(city, pop, i, s.names)).not.toBe('secret');
+        expect(s.text).toContain(personName(pop, s.names));
+      }
+      expect(chats / all).toBeGreaterThan(0.25);
+      expect(chats / all).toBeLessThan(0.42);
+      expect(gossips).toBeGreaterThan(0);
+    });
+
+    it('collects what members and others say with nothing held', () => {
+      for (const ring of rings) {
+        for (const i of ring.members) saidByMembers.add(templateOf(PLAIN, talk(city, pop, ring, i, []).text)!);
+        for (let i = 0; i < pop.count; i += 3) {
+          if (ring.level.has(i) || pop.age[i] < 12) continue;
+          const t = talk(city, pop, ring, i, []);
+          expect(templateOf(PLAIN, t.text), t.text).toBeDefined();
+          saidByOthers.add(templateOf(PLAIN, t.text)!);
+        }
+      }
+    }, 120_000);
+
+    it('has about one in three of those with nothing to tell brush the player off', () => {
       let silent = 0, brushing = 0;
-      for (const ring of rings) for (const i of ring.members) members.add(talk(city, pop, ring, i, []).text);
       for (const ring of rings.slice(0, 6)) for (let i = 0; i < pop.count; i += 3) {
         if (ring.level.has(i) || pop.age[i] < 12) continue;
         const s = talk(city, pop, ring, i, []);
-        ordinary.add(s.text);
         if (s.names !== undefined) continue;
         silent++;
         if (BRUSHOFF_LINES.includes(s.text)) brushing++;
-        else expect(NEUTRAL_LINES).toContain(s.text);
       }
-      expect([...members].sort()).toEqual([...BRUSHOFF_LINES].sort());
-      for (const line of members) expect(ordinary.has(line), line).toBe(true);
-      // about one in three of those with nothing to tell
       expect(brushing / silent).toBeGreaterThan(0.28);
       expect(brushing / silent).toBeLessThan(0.39);
     });
@@ -500,3 +625,11 @@ for (const [seed, size] of [[2, 3000], [4, 4000]] as const) {
     });
   });
 }
+
+describe('talk over fifty cases', () => {
+  it('has no line template that only members, or only non-members, say', () => {
+    const all = [...PLAIN].sort();
+    expect([...saidByOthers].sort()).toEqual(all);
+    expect([...saidByMembers].sort()).toEqual(all);
+  });
+});

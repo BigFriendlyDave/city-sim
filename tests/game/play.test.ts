@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { Vec2 } from '../../src/core/geom';
-import { GONE_LINE, TAKEN_LINES } from '../../src/game/cluedata';
-import { cluesAt, tieOfClue } from '../../src/game/evidence';
+import { DENIAL_LINES, GONE_LINE, TAKEN_LINES } from '../../src/game/cluedata';
+import { cluesAt, lieTarget, tieOfClue } from '../../src/game/evidence';
 import { skippedTown, type Reaction } from '../../src/game/react';
 import { caseFile, play } from '../../src/game/play';
-import type { AnswerOf, GameAction, SearchAnswer, StaffAnswer, Verdict, WhoAnswer } from '../../src/game/protocol';
+import type { Act, AnswerOf, GameAction, SearchAnswer, StaffAnswer, Verdict, WhoAnswer } from '../../src/game/protocol';
 import { buildRing } from '../../src/game/ring';
 import { usuallyIn, whereIs } from '../../src/game/routine';
 import { advance, canAct, chainTo, load, newState, provenTies, record, save, travel, waitUntilMorning, type CaseState } from '../../src/game/state';
@@ -325,6 +325,37 @@ describe('the answers', () => {
     }
     expect(empty).toBeGreaterThanOrEqual(5);
     expect(plotIndex(city, pop, city.plots[0].id)).toBe(0);
+  });
+
+  it('takes a lie down as hearsay that proves nothing', () => {
+    const at = (step: 0 | 3): Reaction => ({ step, since: null, movedAt: null, kept: new Set() });
+    let lied = 0, more = 0;
+    for (const m of ring.members) {
+      const clues = found(ask(ring, { kind: 'search', ...home(m), identified: [idOf(m)], ...NOW })).clues;
+      const mine = clues.filter((c) => c.owner.id === idOf(m));
+      let s = newState(caseFile(city, pop, ring), SEED, SIZE);
+      for (const c of mine) s = { ...s, clues: { ...s.clues, [c.id]: { ...c, target: null, confirmed: false } } };
+      const action = { kind: 'talk', personId: idOf(m), held: mine.map((c) => c.id), t: s.t, acts: [] as Act[] } as const;
+      const answer = play(city, pop, ring, action, at(3)) as AnswerOf<typeof action>;
+      const calm = play(city, pop, ring, action, at(0)) as AnswerOf<typeof action>;
+      if (!answer.names) continue;
+      lied++;
+      if (!calm.names) more++;
+      const j = lieTarget(city, pop, ring, m)!;
+      expect(answer.names.id).toBe(idOf(j));
+      expect(answer.confirms.sort()).toEqual(action.held.slice().sort());
+      const after = record(s, action, answer);
+      expect(after.people[idOf(j)]).toMatchObject({ how: 'testimony' });
+      expect(provenTies(after).some((t) => t.a === idOf(j) || t.b === idOf(j))).toBe(false);
+      expect(chainTo(after, idOf(j))).toBeNull();
+      const denial = ask(ring, { kind: 'talk', personId: idOf(j), held: action.held, ...NOW }) as AnswerOf<typeof action>;
+      expect(DENIAL_LINES.some((l) => denial.text.startsWith(l.split('{')[0]))).toBe(true);
+      expect(denial.names).toBeNull();
+      expect(denial.confirms).toEqual([]);
+    }
+    expect(lied).toBeGreaterThan(0);
+    // the step the history gives is the one the member lies at
+    expect(more).toBeGreaterThan(0);
   });
 
   it('wins only for the one in charge, with a confirmed clue for every link', () => {
