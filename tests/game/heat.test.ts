@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { makeRng } from '../../src/core/rng';
 import { MOOD_LINES } from '../../src/game/cluedata';
-import { heatAt, lastMorning, moodStep } from '../../src/game/heat';
+import { BASE, BUSY_COOLING, heatAt, lastMorning, moodStep } from '../../src/game/heat';
 import { play } from '../../src/game/play';
 import type { Act } from '../../src/game/protocol';
 import { buildRing, tieKind } from '../../src/game/ring';
@@ -81,6 +81,21 @@ describe('heat', () => {
     const blind = rise([]);
     expect(rise([premises])).toBeLessThan(blind);
     expect(rise([search(on(2), who)])).toBe(blind);
+  });
+
+  it('adds a little for searching any premises, once a day for each business, and counts the day as busy', () => {
+    const premises = (b: number, d = 1, h = 10): Act => ({ t: on(d, h), kind: 'premises', target: city.businesses[b].id });
+    const memberFirm = pop.work[ring.members.find((i) => pop.work[i] >= 0)!];
+    const otherFirm = city.businesses.findIndex((_, b) => !ring.members.some((i) => pop.work[i] === b));
+    const one = gain([premises(otherFirm)]);
+    expect(one).toBe(gain([talk(on(1), strangers[2])]));
+    expect(gain([premises(memberFirm)])).toBe(one);
+    expect(gain([premises(otherFirm), premises(otherFirm, 1, 12)])).toBe(one);
+    expect(gain([premises(otherFirm), premises(memberFirm)])).toBe(2 * one);
+    expect(gain([{ t: on(1), kind: 'premises', target: 'nowhere' }])).toBe(0);
+    // a day with only a premises search cools as a busy one does
+    const boxes = strangers.slice(0, 32).map((i) => search(on(1), i));
+    expect(heat([...boxes, premises(otherFirm, 2)], on(3))).toBe(heat(boxes, on(2)) + BASE - BUSY_COOLING);
   });
 
   it('adds a little for any talk or search, and more for asking someone linked to a member', () => {

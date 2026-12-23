@@ -2,11 +2,11 @@ import { describe, expect, it } from 'vitest';
 import type { Vec2 } from '../../src/core/geom';
 import { GONE_LINE, TAKEN_LINES } from '../../src/game/cluedata';
 import { cluesAt, tieOfClue } from '../../src/game/evidence';
-import type { Reaction } from '../../src/game/react';
+import { skippedTown, type Reaction } from '../../src/game/react';
 import { caseFile, play } from '../../src/game/play';
 import type { AnswerOf, GameAction, SearchAnswer, StaffAnswer, Verdict, WhoAnswer } from '../../src/game/protocol';
 import { buildRing } from '../../src/game/ring';
-import { whereIs } from '../../src/game/routine';
+import { usuallyIn, whereIs } from '../../src/game/routine';
 import { advance, canAct, chainTo, load, newState, provenTies, record, save, travel, waitUntilMorning, type CaseState } from '../../src/game/state';
 import type { Ring } from '../../src/game/types';
 import { generateCity } from '../../src/gen/city';
@@ -78,6 +78,26 @@ function playThrough(w: World, ring: Ring, force?: Reaction): { s: CaseState; fr
     }
     throw new Error(`nothing seen at ${plotId}`);
   };
+  /**
+   * Talk to someone, wherever they can be found: at work on weekdays from nine to five if the register gives them a
+   * job there, else at home.
+   */
+  const confront = (id: string): void => {
+    const i = personIndex(city, pop, id), dwelling = pop.dwelling[i];
+    const job = usuallyIn(pop, i, 'work') === 'never' ? null : city.businesses[pop.work[i]];
+    for (let hours = 0; hours < 14 * 24; hours++, s = advance(s, 60)) {
+      if (!canAct(s).ok) s = waitUntilMorning(s);
+      const m = s.t % 1440;
+      const atWork = job !== null && Math.floor(s.t / 1440) % 7 < 5 && m >= 9 * 60 && m < 17 * 60;
+      const plotId = atWork ? job.plotId : plotOf(i);
+      go(plotId);
+      const w = act({ kind: 'who', plotId, held: held() });
+      const theirs = atWork ? w.works.find((x) => x.businessId === job.id)! : w.homes.find((h) => h.dwelling === dwelling)!;
+      if (theirs.people.some((p) => p.id === id)) { act({ kind: 'talk', personId: id, held: held() }); return; }
+      if (skippedTown(ring, s.t, force?.since ?? null) === i && theirs.usuallyIn.includes(GONE_LINE)) gone++;
+    }
+    throw new Error(`never found ${id}`);
+  };
   const searched = new Set<string>(), premises = new Set<string>();
   /** Homes where something has been taken away. */
   const emptied = new Set<string>();
@@ -112,13 +132,8 @@ function playThrough(w: World, ring: Ring, force?: Reaction): { s: CaseState; fr
       expect(s.clues[c.id].target, c.what).not.toBeNull();
     }
     for (const c of Object.values(s.clues)) {
-      if (c.confirmed) continue;
-      const id = c.owner.id;
-      watch(c.owner.plotId, (w) => {
-        if (w.homes.some((h) => h.usuallyIn.includes(GONE_LINE))) gone++;
-        return w.homes.some((h) => h.people.some((p) => p.id === id));
-      });
-      act({ kind: 'talk', personId: id, held: held() });
+      if (s.clues[c.id].confirmed) continue;
+      confront(c.owner.id);
     }
     // the page reloads mid-case
     const again = load(save(s), w.seed, w.size);
@@ -158,14 +173,19 @@ describe('a case played through the worker answers', () => {
   }
 });
 
+/** Step 3 and the clues moved from day 1, someone leaving on day `leaves`. */
+const maxed = (leaves: number): Reaction => ({ step: 3, since: (leaves - 1) * 1440 + 7 * 60, movedAt: 7 * 60, kept: new Set() });
+
 describe('the ring at its most alarmed from day 1', () => {
   const worlds: [string, World][] = [['2/3000', MAIN], ['4/4000', world(4, 4000)]];
+  // The days these runs take are a lower bound on a player's: the scripted one stops as soon as it has a chain to
+  // `ring.boss`, which no player is told.
+  let met = 0;
   // someone leaves at once, or at the last morning that lets them
   for (const [name, w] of worlds) {
     for (const leaves of [1, 5]) {
       it(`seed ${name}: ten cases can each be won in time, someone leaving on day ${leaves}`, () => {
-        const force: Reaction = { step: 3, since: (leaves - 1) * 1440 + 7 * 60, movedAt: 7 * 60, kept: new Set() };
-        const days: number[] = [];
+        const force = maxed(leaves);
         let premised = 0, gone = 0;
         for (let caseSeed = 0; caseSeed < 10; caseSeed++) {
           const ring = buildRing(w.city, w.pop, caseSeed);
@@ -174,15 +194,29 @@ describe('the ring at its most alarmed from day 1', () => {
           const s = accuseBoss(w, ring, r.s, force);
           expect(s.over, `case ${caseSeed}`).toBe('won');
           expect(s.t, `case ${caseSeed}`).toBeLessThan(s.file.endsAt);
-          days.push(Math.floor(s.t / 1440) + 1);
           premised += r.premised;
           gone += r.gone;
         }
-        const sorted = [...days].sort((a, b) => a - b);
-        console.log(`max heat ${name}, leaves day ${leaves}: days used min ${sorted[0]} median ${(sorted[4] + sorted[5]) / 2} max ${sorted[9]} (${days.join(' ')}); moved clues found ${premised}, "gone away" heard ${gone}`);
         expect(premised).toBeGreaterThan(0);
+        met += gone;
       }, 120_000);
     }
+  }
+  it('has had at least one run call on a member who was out of town', () => {
+    expect(met).toBeGreaterThan(0);
+  });
+});
+
+describe('cases that only a talk at work wins at the ring\'s most alarmed', () => {
+  const cases: [number, number, number, number][] = [[7, 3000, 21, 1], [7, 3000, 21, 5], [2, 3000, 38, 5]];
+  for (const [seed, size, caseSeed, leaves] of cases) {
+    it(`seed ${seed}/${size} case ${caseSeed}, someone leaving on day ${leaves}`, () => {
+      const w = seed === 2 ? MAIN : world(seed, size);
+      const force = maxed(leaves), ring = buildRing(w.city, w.pop, caseSeed);
+      const s = accuseBoss(w, ring, playThrough(w, ring, force).s, force);
+      expect(s.over).toBe('won');
+      expect(s.t).toBeLessThan(s.file.endsAt);
+    }, 120_000);
   }
 });
 

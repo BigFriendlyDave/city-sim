@@ -11,7 +11,7 @@ import type { Ring } from './types';
 //
 // Heat must not test one person for membership: the mood would then move after talking to a member and not after
 // talking to anyone else. So:
-// - every talk and search adds a little, member or not: once a day for each home and kind, however many are asked;
+// - every talk and search adds a little, member or not: once a day for each home (or business searched) and kind;
 // - what is added for a member, a member's home or someone linked to a member counts once a case for each;
 // - every day cools by at least what one home can add in it, so however long one home is worked on, heat never passes
 //   what it adds once: at most SEARCH_MEMBER, three members' CONFRONT + UNARMED (ring.ts puts no more on a plot) and
@@ -20,11 +20,11 @@ import type { Ring } from './types';
 // Confronting a member costs more if the player cannot have held a clue against them. That is judged from the acts
 // alone: an earlier search of the place then holding a clue of one of the member's ties (each tie has one clue at either
 // end) counts as holding it, whether or not the clue was picked up. That place is the owner's home, or their workplace
-// (a `premises` act) once they have moved the clue there. A premises search adds no heat of its own.
+// (a `premises` act) once they have moved the clue there.
 
 const DAY = 1440, MORNING = 7 * 60;
 
-/** Any talk or search. */
+/** Any talk or search, of a home or a business. */
 export const BASE = 1;
 /** Talking to a member. */
 export const CONFRONT = 2;
@@ -34,7 +34,7 @@ export const UNARMED = 2;
 export const SEARCH_MEMBER = 2;
 /** Talking to someone outside the ring who has a public link to a member. */
 export const ASKING = 1;
-/** Lost on a day with no talk or search. */
+/** Lost on a day with no talk or search of either sort. */
 export const COOLING = 3;
 /** Lost on a day with one: what a talk and a search at one home add, so that going back there adds nothing. */
 export const BUSY_COOLING = 2 * BASE;
@@ -85,8 +85,11 @@ export function alarmAt(city: City, pop: Population, ring: Ring, acts: Act[], t:
       return tally(a, key, memberHomes.has(key) ? SEARCH_MEMBER : 0);
     }
     if (a.kind === 'premises') {
-      if (movedAt !== null) for (const m of ring.members) if (pop.work[m] >= 0 && city.businesses[pop.work[m]].id === a.target) held.add(m);
-      return 0;
+      const b = city.businesses.findIndex((x) => x.id === a.target);
+      if (b < 0) return 0;
+      if (movedAt !== null) for (const m of ring.members) if (pop.work[m] === b) held.add(m);
+      // base alone, whoever works there: cover, as for any talk or search
+      return tally(a, b, 0);
     }
     if (a.kind !== 'talk') return 0;
     const i = personIndex(city, pop, a.target);
