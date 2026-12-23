@@ -150,7 +150,8 @@ The `station_entrance` transfer's road node is the entrance building's door node
 - Reach is 60 m, then 120 m, and is not scaled by city size, since buildings are not.
 - Within each reach, the order is: the nearest tenement or shop_with_flats (this is what "tenement street" means in practice, the centre included); free frontage; gap site or car park; villa or detached plot.
 - Docks and industrial districts often have no homes, so they mostly get the small building.
-- Last resort beyond 120 m: the nearest free frontage within 250 m. Stations are never nudged.
+- If none of those is within 120 m: a small building on open ground within 120 m of the platform, with the nearest street as its address. (Agreed after Task 1: closeness to the station matters more than fronting a street.)
+- Beyond 120 m: the nearest free frontage within 250 m, then open ground within 250 m. As a very last step, any free dry ground, so that no city fails to generate. Stations are never nudged.
 
 **Replaces "Transfers and walking":** the entrance's road node is the nearest walkable node to the door that can be walked to from the station's old entrance node. If moving it would lose an interchange with a rail stop (150 m walk), the old node is kept.
 

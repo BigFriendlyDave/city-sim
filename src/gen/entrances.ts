@@ -24,7 +24,7 @@ import { TENEMENT_CLOSE_W, tenementDoors } from './units';
 // a tenement or a shop with flats, else a small building of its own on free frontage, a gap site or car park, or a
 // house plot. Its road node becomes the walkable node by the new door. No homes, businesses or residents exist yet.
 
-/** Reach (m) from platform to door, tried in turn; then free frontage alone out to LAST_REACH. Not scaled by size. */
+/** Reach (m) from platform to door, tried in turn; then open ground within the last of these, then either out to LAST_REACH. Not scaled by size. */
 const REACHES = [60, 120];
 const LAST_REACH = 250;
 /** Chainage step (m) of the free-frontage search. */
@@ -189,9 +189,10 @@ export class Siter {
     ];
     const tries: (() => Candidate[])[] = [];
     for (const reach of REACHES) for (const kind of kinds) tries.push(() => kind(reach));
+    // no street near, or track between: a building on open ground by the platform beats a street far from it
+    tries.push(() => this.freeStanding(s, REACHES[REACHES.length - 1], w, d, done));
     tries.push(() => this.frontage(s, LAST_REACH, w, d, sb, done));
-    // a platform with no free frontage at all (no street near, or track between): a building on open ground
-    tries.push(() => this.freeStanding(s, w, d, done));
+    tries.push(() => this.freeStanding(s, LAST_REACH, w, d, done));
     for (const list of tries) {
       const cands = list().sort((a, b) => a.d - b.d || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
       for (const c of cands) {
@@ -314,19 +315,19 @@ export class Siter {
   }
 
   /**
-   * The last resort, as surface stations fall back: a building on open ground by the platform, its front towards the
-   * station's old road node and addressed to the nearest street.
+   * As surface stations fall back: a building on open ground by the platform, its front towards the station's old road
+   * node and addressed to the nearest street.
    */
-  private freeStanding(s: Station, w: number, d: number, done: (pl: Plot, door: Vec2) => void): Candidate[] {
+  private freeStanding(s: Station, reach: number, w: number, d: number, done: (pl: Plot, door: Vec2) => void): Candidate[] {
     const out: Candidate[] = [];
     const from = this.p.g.nodes[s.node];
-    for (let r = 0; r <= LAST_REACH; r += STEP) {
+    for (let r = 0; r <= reach; r += STEP) {
       for (let k = 0; k < (r === 0 ? 1 : TURNS); k++) {
         const a = (k * TAU) / TURNS;
         const c = { x: s.at.x + dcos(a) * r, y: s.at.y + dsin(a) * r };
         const { q, door } = facing(c, from, w, d);
         const dd = dist(door, s.at);
-        if (dd > LAST_REACH) continue;
+        if (dd > reach) continue;
         out.push({
           d: dd, key: `${String(r).padStart(4, '0')}|${String(k).padStart(2, '0')}`, q, door,
           fits: () => this.p.districtAt(c.x, c.y) >= 0 && this.ground.clear(q),

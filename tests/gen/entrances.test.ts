@@ -70,8 +70,7 @@ describe('station entrances', () => {
     }
   }, 600_000);
 
-  // 120 m cannot be met at full size where no street runs within 120 m of the platform (four stations of seeds 1 and
-  // 2); those take the nearest free frontage, up to 250 m as everywhere else.
+  // At full size a platform with no street near takes open ground within 120 m; small cities may need up to 250 m.
   it('entrances are close to their platforms', () => {
     for (const [seed, size] of ALL) {
       const b = build(seed, size);
@@ -81,10 +80,7 @@ describe('station entrances', () => {
         const d = dist(q.entrance!.door, at);
         if (d > 60) beyond++;
         if (d > worst) worst = d;
-        expect(d, `${seed}@${size} ${q.id}`).toBeLessThanOrEqual(250);
-        if (size === 15000 && d > 120) {
-          expect(streetWithin(b, at, 120), `${seed}@${size} ${q.id} ${d.toFixed(1)} m with a street at hand`).toBe(false);
-        }
+        expect(d, `${seed}@${size} ${q.id}`).toBeLessThanOrEqual(size === 15000 ? 120 : 250);
       }
       console.log(`${seed}@${size}: ${b.entrances.length} stations, ${beyond} beyond 60 m, farthest ${worst.toFixed(1)} m`);
     }
