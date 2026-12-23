@@ -13,35 +13,45 @@ export interface Identified { clueId: string; person: Named }
 
 export interface CaseFile { caseSeed: number; start: Named & { label: string }; startsAt: number; endsAt: number }
 
+/**
+ * One thing the player has done, kept in the save and sent with every action: `t` is when it began, `target` a person
+ * id (talk), `${plotId}|${dwelling}` (search) or a business id (staff, premises).
+ */
+export type Act = { t: number; kind: 'talk' | 'search' | 'staff' | 'premises'; target: string };
+
+/** `t` is the time the action begins; `acts` is everything done before it, oldest first. */
 export type GameAction =
-  | { kind: 'newCase'; caseSeed: number }                                           // -> CaseFile
-  | { kind: 'who'; plotId: string; t: number; held: string[] }                      // -> WhoAnswer
-  | { kind: 'talk'; personId: string; held: string[] }                              // -> TalkAnswer
-  | { kind: 'search'; plotId: string; dwelling: number; identified: string[] }      // -> SearchAnswer
-  | { kind: 'staff'; businessId: string; held: string[] }                           // -> StaffAnswer
-  | { kind: 'accuse'; personId: string; chain: string[]; confirmedClues: string[] } // -> Verdict
-  | { kind: 'debugRing' };                                                          // -> DebugRing (tests only: ?e2e or DEV)
+  | { kind: 'newCase'; caseSeed: number }                                                                 // -> CaseFile
+  | { kind: 'who'; plotId: string; t: number; held: string[]; acts: Act[] }                               // -> WhoAnswer
+  | { kind: 'talk'; personId: string; held: string[]; t: number; acts: Act[] }                            // -> TalkAnswer
+  | { kind: 'search'; plotId: string; dwelling: number; identified: string[]; t: number; acts: Act[] }    // -> SearchAnswer
+  | { kind: 'staff'; businessId: string; held: string[]; t: number; acts: Act[] }                         // -> StaffAnswer
+  | { kind: 'premises'; businessId: string; identified: string[]; t: number; acts: Act[] }                // -> SearchAnswer
+  | { kind: 'accuse'; personId: string; chain: string[]; confirmedClues: string[]; acts: Act[] }          // -> Verdict
+  | { kind: 'debugRing' };                                                                                // -> DebugRing (tests only: ?e2e or DEV)
 
 /** The answer to the ring's secret, for the end-to-end test alone: one chain from the case file's person to the boss. */
 export interface DebugRing { chain: (Named & { dwelling: number })[] }
 
-/** Who is in. `usuallyIn` is filled only where nobody is. */
+/** Who is in. `usuallyIn` is filled only where nobody is, but for word that someone has left town. */
 export interface WhoAnswer {
   homes: { dwelling: number; label: string; people: { id: string; name: string }[]; usuallyIn: string[] }[];
   works: { businessId: string; name: string; people: { id: string; name: string }[]; usuallyIn: string[] }[];
   identified: Identified[];
+  mood: string;
 }
 
 export interface TalkAnswer {
   from: Named;
   text: string;
-  /** Whom an ordinary person speaks of. */
+  /** Who is spoken of: in anyone's gossip, or in the lie of a member who confirms. Hearsay: it proves no tie. */
   names: Named | null;
   /** The held clue ids this person owns up to. */
   confirms: string[];
+  mood: string;
 }
 
-/** One clue found in a home. */
+/** One clue found in a home or at a business. */
 export interface ClueNote {
   id: string;
   what: string;
@@ -54,10 +64,10 @@ export interface ClueNote {
 }
 
 export type SearchAnswer =
-  | { refused: string }
-  | (Omit<HomeView, 'things'> & { things: (Thing & { clue?: string })[]; clues: ClueNote[] });
+  | { refused: string; mood: string }
+  | (Omit<HomeView, 'things'> & { things: (Thing & { clue?: string; taken?: true })[]; clues: ClueNote[]; mood: string });
 
-export interface StaffAnswer { total: number; people: { id: string; name: string; jobTitle: string }[]; identified: Identified[] }
+export interface StaffAnswer { total: number; people: { id: string; name: string; jobTitle: string }[]; identified: Identified[]; mood: string }
 
 export interface Verdict { won: boolean; reason: string }
 
@@ -65,7 +75,7 @@ export type AnswerOf<A extends GameAction> =
   A extends { kind: 'newCase' } ? CaseFile
     : A extends { kind: 'who' } ? WhoAnswer
       : A extends { kind: 'talk' } ? TalkAnswer
-        : A extends { kind: 'search' } ? SearchAnswer
+        : A extends { kind: 'search' | 'premises' } ? SearchAnswer
           : A extends { kind: 'staff' } ? StaffAnswer
             : A extends { kind: 'debugRing' } ? DebugRing
               : Verdict;

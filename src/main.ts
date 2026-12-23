@@ -17,6 +17,7 @@ import { caseKey } from './map/casekey';
 import type { CasePanel } from './map/casepanel';
 import type { CaseState } from './game/state';
 import type { DebugRing } from './game/protocol';
+import type { PersonCard } from './people/query';
 import type { Viewpoint } from './street/types';
 
 declare global {
@@ -359,6 +360,8 @@ const ui = createUI(document.getElementById('app')!, {
     if (armed) { void import('./map/streetview'); void import('./street/walk'); } // warm the chunks
     return armed;
   },
+  // a saved case counts before its panel has been opened, or even loaded
+  caseStaff: (id) => (casePanel ?? (hasSavedCase() ? loadCase() : null))?.then((p) => p.staffList(id)) ?? null,
   toggleCase: () => {
     if (!city) { showNotice('The city is still being made'); return; }
     if (caseNow) caseNow.toggle();
@@ -387,6 +390,7 @@ function loadCase(): Promise<CasePanel> | null {
       game: (a) => client.game(a),
       plan: (from, to) => client.plan(from, to),
       residents: (id) => client.people('residents', id),
+      workplace: (id) => client.people<PersonCard | null>('person', id).then((card) => card?.work?.businessId ?? null),
       openPlot: (id) => goToPlot(id, true, true),
       showPerson: (id) => { goToPlot(plotIdOfPerson(id), true, false); ui.showPerson(id, () => goToPlot(plotIdOfPerson(id), false, true)); },
       showSearch: (s) => ui.showSearch(s),
@@ -402,11 +406,13 @@ function loadCase(): Promise<CasePanel> | null {
   return casePanel;
 }
 
+function hasSavedCase(): boolean {
+  try { return !!city && localStorage.getItem(caseKey(city.seed, size)) !== null; } catch { return false; /* no storage */ }
+}
+
 /** A saved case is taken up again as soon as its city is back. */
 function resumeCase(c: City) {
-  let saved = false;
-  try { saved = localStorage.getItem(caseKey(c.seed, size)) !== null; } catch { /* no storage: nothing to resume */ }
-  if (saved) void loadCase()?.catch(() => {});
+  if (hasSavedCase()) void loadCase()?.catch(() => {});
 }
 
 function planJourney(from: SearchResult, to: SearchResult) {

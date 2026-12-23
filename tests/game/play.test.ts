@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { Vec2 } from '../../src/core/geom';
-import { cluesAt, tieOfClue } from '../../src/game/evidence';
+import { DENIAL_LINES, GONE_LINE, TAKEN_LINES } from '../../src/game/cluedata';
+import { cluesAt, lieTarget, tieOfClue } from '../../src/game/evidence';
+import { skippedTown, type Reaction } from '../../src/game/react';
 import { caseFile, play } from '../../src/game/play';
-import type { AnswerOf, GameAction, SearchAnswer, StaffAnswer, WhoAnswer } from '../../src/game/protocol';
+import type { Act, AnswerOf, GameAction, SearchAnswer, StaffAnswer, Verdict, WhoAnswer } from '../../src/game/protocol';
 import { buildRing } from '../../src/game/ring';
-import { whereIs } from '../../src/game/routine';
+import { usuallyIn, whereIs } from '../../src/game/routine';
 import { advance, canAct, chainTo, load, newState, provenTies, record, save, travel, waitUntilMorning, type CaseState } from '../../src/game/state';
 import type { Ring } from '../../src/game/types';
 import { generateCity } from '../../src/gen/city';
@@ -13,9 +15,16 @@ import { buildPopulation } from '../../src/people/population';
 import { buildJourneyGraph, planJourney } from '../../src/transit/planner';
 import { personId } from '../../src/people/register';
 
-const SEED = 2, SIZE = 3000;
-const city = generateCity(SEED, { size: SIZE });
-const pop = buildPopulation(city);
+type DistributiveOmit<T, K extends string> = T extends unknown ? Omit<T, K> : never;
+/** A generated city with what playing it needs. */
+function world(seed: number, size: number) {
+  const city = generateCity(seed, { size });
+  const pop = buildPopulation(city);
+  return { seed, size, city, pop, graph: buildJourneyGraph(city) };
+}
+type World = ReturnType<typeof world>;
+const MAIN = world(2, 3000);
+const { city, pop, seed: SEED, size: SIZE } = MAIN;
 const ask = <A extends Exclude<GameAction, { kind: 'newCase' }>>(ring: Ring, a: A): AnswerOf<A> => play(city, pop, ring, a) as AnswerOf<A>;
 const idOf = (i: number): string => personId(city, pop, i);
 const plotOf = (i: number): string => city.plots[pop.plot[i]].id;
@@ -29,21 +38,28 @@ const when = (i: number, where: 'home' | 'work'): number => {
   throw new Error('never');
 };
 
-const graph = buildJourneyGraph(city);
-/** The middle of a plot's frontage. */
-const front = (plotId: string): Vec2 => {
-  const [a, b] = city.plots[plotIndex(city, pop, plotId)].footprint;
-  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
-};
-
-/** Plays a case as the page would: travelling to each place and knowing only the answers. */
-function playThrough(ring: Ring): { s: CaseState; fractions: number } {
-  let s = newState(caseFile(city, pop, ring), SEED, SIZE), fractions = 0;
-  const act = <A extends Exclude<GameAction, { kind: 'newCase' }>>(a: A): AnswerOf<A> => {
+/**
+ * Plays a case as the page would: travelling to each place and knowing only the answers and the public register.
+ * `force` puts the ring in a state whatever was done.
+ */
+function playThrough(w: World, ring: Ring, force?: Reaction): { s: CaseState; fractions: number; premised: number; gone: number } {
+  const { city, pop, graph } = w;
+  const idOf = (i: number): string => personId(city, pop, i);
+  const plotOf = (i: number): string => city.plots[pop.plot[i]].id;
+  /** The middle of a plot's frontage. */
+  const front = (plotId: string): Vec2 => {
+    const [a, b] = city.plots[plotIndex(city, pop, plotId)].footprint;
+    return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  };
+  let s = newState(caseFile(city, pop, ring), w.seed, w.size), fractions = 0, premised = 0, gone = 0;
+  type Body = DistributiveOmit<Exclude<GameAction, { kind: 'newCase' }>, 'acts' | 't'>;
+  const act = <B extends Body>(body: B): AnswerOf<Extract<GameAction, { kind: B['kind'] }>> => {
+    type A = Extract<GameAction, { kind: B['kind'] }> & Exclude<GameAction, { kind: 'newCase' }>;
     if (!canAct(s).ok) s = waitUntilMorning(s);
-    const answer = ask(ring, a);
+    const a = { ...body, t: s.t, acts: s.acts } as unknown as A;
+    const answer = play(city, pop, ring, a, force) as AnswerOf<A>;
     s = record(s, a, answer);
-    return answer;
+    return answer as AnswerOf<Extract<GameAction, { kind: B['kind'] }>>;
   };
   const go = (plotId: string): void => {
     if (s.plotId === plotId) return;
@@ -58,19 +74,51 @@ function playThrough(ring: Ring): { s: CaseState; fractions: number } {
     go(plotId);
     for (let hours = 0; hours < 14 * 24; hours++, s = advance(s, 60)) {
       if (!canAct(s).ok) s = waitUntilMorning(s);
-      if (done(act({ kind: 'who', plotId, t: s.t, held: held() }))) return;
+      if (done(act({ kind: 'who', plotId, held: held() }))) return;
     }
     throw new Error(`nothing seen at ${plotId}`);
   };
-  const searched = new Set<string>();
+  /**
+   * Talk to someone, wherever they can be found: at work on weekdays from nine to five if the register gives them a
+   * job there, else at home.
+   */
+  const confront = (id: string): void => {
+    const i = personIndex(city, pop, id), dwelling = pop.dwelling[i];
+    const job = usuallyIn(pop, i, 'work') === 'never' ? null : city.businesses[pop.work[i]];
+    for (let hours = 0; hours < 14 * 24; hours++, s = advance(s, 60)) {
+      if (!canAct(s).ok) s = waitUntilMorning(s);
+      const m = s.t % 1440;
+      const atWork = job !== null && Math.floor(s.t / 1440) % 7 < 5 && m >= 9 * 60 && m < 17 * 60;
+      const plotId = atWork ? job.plotId : plotOf(i);
+      go(plotId);
+      const w = act({ kind: 'who', plotId, held: held() });
+      const theirs = atWork ? w.works.find((x) => x.businessId === job.id)! : w.homes.find((h) => h.dwelling === dwelling)!;
+      if (theirs.people.some((p) => p.id === id)) { act({ kind: 'talk', personId: id, held: held() }); return; }
+      if (skippedTown(ring, s.t, force?.since ?? null) === i && theirs.usuallyIn.includes(GONE_LINE)) gone++;
+    }
+    throw new Error(`never found ${id}`);
+  };
+  const searched = new Set<string>(), premises = new Set<string>();
+  /** Homes where something has been taken away. */
+  const emptied = new Set<string>();
   for (let round = 0; round < 8 && !chainTo(s, idOf(ring.boss)); round++) {
     for (const id of Object.keys(s.people)) {
       if (chainTo(s, idOf(ring.boss))) break;
       const i = personIndex(city, pop, id), home = `${plotOf(i)}|${pop.dwelling[i]}`;
-      if (searched.has(home)) continue;
-      searched.add(home);
-      go(plotOf(i));
-      found(act({ kind: 'search', plotId: plotOf(i), dwelling: pop.dwelling[i], identified: Object.keys(s.people) }));
+      if (!searched.has(home)) {
+        searched.add(home);
+        go(plotOf(i));
+        const view = found(act({ kind: 'search', plotId: plotOf(i), dwelling: pop.dwelling[i], identified: Object.keys(s.people) }));
+        if (view.things.some((t) => TAKEN_LINES.includes(t.what))) emptied.add(home);
+      }
+      // something was taken: look where this person works
+      if (emptied.has(home) && pop.work[i] >= 0) {
+        const b = city.businesses[pop.work[i]];
+        if (premises.has(b.id)) continue;
+        premises.add(b.id);
+        go(b.plotId);
+        premised += found(act({ kind: 'premises', businessId: b.id, identified: Object.keys(s.people) })).clues.length;
+      }
     }
     for (const c of Object.values(s.clues)) {
       if (c.about || c.target) continue;
@@ -84,32 +132,36 @@ function playThrough(ring: Ring): { s: CaseState; fractions: number } {
       expect(s.clues[c.id].target, c.what).not.toBeNull();
     }
     for (const c of Object.values(s.clues)) {
-      if (c.confirmed) continue;
-      const id = c.owner.id;
-      watch(c.owner.plotId, (w) => w.homes.some((h) => h.people.some((p) => p.id === id)));
-      act({ kind: 'talk', personId: id, held: held() });
+      if (s.clues[c.id].confirmed) continue;
+      confront(c.owner.id);
     }
     // the page reloads mid-case
-    const again = load(save(s), SEED, SIZE);
+    const again = load(save(s), w.seed, w.size);
     expect(again).toEqual(s);
     s = again!;
   }
-  return { s, fractions };
+  return { s, fractions, premised, gone };
+}
+
+/** Accuse with what has been proven; the case as it stands after. */
+function accuseBoss(w: World, ring: Ring, s: CaseState, force?: Reaction): CaseState {
+  const boss = personId(w.city, w.pop, ring.boss), chain = chainTo(s, boss)!;
+  const a = { kind: 'accuse', personId: boss, chain, confirmedClues: Object.values(s.clues).filter((c) => c.confirmed).map((c) => c.id), acts: s.acts } as const;
+  if (!canAct(s).ok) s = waitUntilMorning(s);
+  return record(s, a, play(w.city, w.pop, ring, a, force) as Verdict);
 }
 
 describe('a case played through the worker answers', () => {
   for (const caseSeed of [0, 1, 2]) {
     it(`case ${caseSeed} can be won in time`, () => {
       const ring = buildRing(city, pop, caseSeed);
-      let { s, fractions } = playThrough(ring);
+      let { s, fractions } = playThrough(MAIN, ring);
       expect(fractions).toBeGreaterThan(0);
       const boss = idOf(ring.boss);
       const chain = chainTo(s, boss)!;
       expect(chain.length).toBe(4);
       expect(chain[0]).toBe(idOf(ring.start));
-      const a = { kind: 'accuse', personId: boss, chain, confirmedClues: Object.values(s.clues).filter((c) => c.confirmed).map((c) => c.id) } as const;
-      if (!canAct(s).ok) s = waitUntilMorning(s);
-      s = record(s, a, ask(ring, a));
+      s = accuseBoss(MAIN, ring, s);
       expect(s.over).toBe('won');
       expect(s.t).toBeLessThan(s.file.endsAt);
       // every proven tie is a real one
@@ -121,6 +173,53 @@ describe('a case played through the worker answers', () => {
   }
 });
 
+/** Step 3 and the clues moved from day 1, someone leaving on day `leaves`. */
+const maxed = (leaves: number): Reaction => ({ step: 3, since: (leaves - 1) * 1440 + 7 * 60, movedAt: 7 * 60, kept: new Set() });
+
+describe('the ring at its most alarmed from day 1', () => {
+  const worlds: [string, World][] = [['2/3000', MAIN], ['4/4000', world(4, 4000)]];
+  // The days these runs take are a lower bound on a player's: the scripted one stops as soon as it has a chain to
+  // `ring.boss`, which no player is told.
+  let met = 0;
+  // someone leaves at once, or at the last morning that lets them
+  for (const [name, w] of worlds) {
+    for (const leaves of [1, 5]) {
+      it(`seed ${name}: ten cases can each be won in time, someone leaving on day ${leaves}`, () => {
+        const force = maxed(leaves);
+        let premised = 0, gone = 0;
+        for (let caseSeed = 0; caseSeed < 10; caseSeed++) {
+          const ring = buildRing(w.city, w.pop, caseSeed);
+          const r = playThrough(w, ring, force);
+          expect(chainTo(r.s, personId(w.city, w.pop, ring.boss)), `case ${caseSeed}`).not.toBeNull();
+          const s = accuseBoss(w, ring, r.s, force);
+          expect(s.over, `case ${caseSeed}`).toBe('won');
+          expect(s.t, `case ${caseSeed}`).toBeLessThan(s.file.endsAt);
+          premised += r.premised;
+          gone += r.gone;
+        }
+        expect(premised).toBeGreaterThan(0);
+        met += gone;
+      }, 120_000);
+    }
+  }
+  it('has had at least one run call on a member who was out of town', () => {
+    expect(met).toBeGreaterThan(0);
+  });
+});
+
+describe('cases that only a talk at work wins at the ring\'s most alarmed', () => {
+  const cases: [number, number, number, number][] = [[7, 3000, 21, 1], [7, 3000, 21, 5], [2, 3000, 38, 5]];
+  for (const [seed, size, caseSeed, leaves] of cases) {
+    it(`seed ${seed}/${size} case ${caseSeed}, someone leaving on day ${leaves}`, () => {
+      const w = seed === 2 ? MAIN : world(seed, size);
+      const force = maxed(leaves), ring = buildRing(w.city, w.pop, caseSeed);
+      const s = accuseBoss(w, ring, playThrough(w, ring, force).s, force);
+      expect(s.over).toBe('won');
+      expect(s.t).toBeLessThan(s.file.endsAt);
+    }, 120_000);
+  }
+});
+
 describe('the case file', () => {
   it('gives the player until day 10 at 23:00', () => {
     expect(caseFile(city, pop, buildRing(city, pop, 0))).toMatchObject({ startsAt: 9 * 60, endsAt: 9 * 1440 + 23 * 60 });
@@ -128,21 +227,22 @@ describe('the case file', () => {
 });
 
 describe('the answers', () => {
+  const NOW = { t: 9 * 60, acts: [] };
   const ring = buildRing(city, pop, 0);
   const home = (i: number) => ({ plotId: plotOf(i), dwelling: pop.dwelling[i] });
-  const startSearch = () => found(ask(ring, { kind: 'search', ...home(ring.start), identified: [] }));
+  const startSearch = () => found(ask(ring, { kind: 'search', ...home(ring.start), identified: [], ...NOW }));
 
   it('refuses a search without cause, at no cost', () => {
-    const boss = ask(ring, { kind: 'search', ...home(ring.boss), identified: [] });
-    expect(boss).toEqual({ refused: expect.any(String) });
+    const boss = ask(ring, { kind: 'search', ...home(ring.boss), identified: [], ...NOW });
+    expect(boss).toEqual({ refused: expect.any(String), mood: expect.any(String) });
     const s = newState(caseFile(city, pop, ring), SEED, SIZE);
-    expect(record(s, { kind: 'search', ...home(ring.boss), identified: [] }, boss)).toBe(s);
-    expect(ask(ring, { kind: 'search', plotId: 'nowhere', dwelling: 0, identified: [] })).toEqual({ refused: expect.any(String) });
+    expect(record(s, { kind: 'search', ...home(ring.boss), identified: [], ...NOW }, boss)).toBe(s);
+    expect(ask(ring, { kind: 'search', plotId: 'nowhere', dwelling: 0, identified: [], ...NOW })).toEqual({ refused: expect.any(String), mood: expect.any(String) });
   });
 
   it('puts every clue of the home among its things, owned by one who lives there', () => {
     for (const i of ring.members) {
-      const view = found(ask(ring, { kind: 'search', ...home(i), identified: [idOf(i)] }));
+      const view = found(ask(ring, { kind: 'search', ...home(i), identified: [idOf(i)], ...NOW }));
       const planted = cluesAt(city, pop, ring, pop.plot[i], pop.dwelling[i]);
       expect(view.things.filter((t) => t.clue).map((t) => t.clue).sort()).toEqual(planted.map((c) => c.id).sort());
       for (const c of view.clues) {
@@ -159,10 +259,10 @@ describe('the answers', () => {
   it('identifies a firm clue from that staff list alone', () => {
     let checked = 0;
     for (const i of ring.members) {
-      for (const c of found(ask(ring, { kind: 'search', ...home(i), identified: [idOf(i)] })).clues) {
+      for (const c of found(ask(ring, { kind: 'search', ...home(i), identified: [idOf(i)], ...NOW })).clues) {
         if (!c.firm) continue;
         const held = [c.id];
-        const lists = city.businesses.map((b) => ({ b, a: ask(ring, { kind: 'staff', businessId: b.id, held }) as StaffAnswer }));
+        const lists = city.businesses.map((b) => ({ b, a: ask(ring, { kind: 'staff', businessId: b.id, held, ...NOW }) as StaffAnswer }));
         const hits = lists.filter((l) => l.a.identified.length);
         expect(hits.map((l) => l.b.name)).toEqual([c.firm]);
         const other = lists.find((l) => l.b.name !== c.firm && l.a.people.length)!;
@@ -182,13 +282,13 @@ describe('the answers', () => {
     for (let caseSeed = 0; caseSeed < 20; caseSeed++) {
       const r = buildRing(city, pop, caseSeed);
       for (const i of r.members) {
-        const clue = found(ask(r, { kind: 'search', ...home(i), identified: [idOf(i)] })).clues.find((c) => c[kind] && tieOfClue(r, c.id) >= 0);
+        const clue = found(ask(r, { kind: 'search', ...home(i), identified: [idOf(i)], ...NOW })).clues.find((c) => c[kind] && tieOfClue(r, c.id) >= 0);
         if (clue) return { r, clue, upper: r.ties[tieOfClue(r, clue.id)].upper };
       }
     }
     throw new Error(`no ${kind} clue`);
   };
-  const whoAt = (r: Ring, plotId: string, t: number, clueId: string): WhoAnswer => ask(r, { kind: 'who', plotId, t, held: [clueId] });
+  const whoAt = (r: Ring, plotId: string, t: number, clueId: string): WhoAnswer => ask(r, { kind: 'who', plotId, t, held: [clueId], acts: [] });
   const inHome = (w: WhoAnswer): string[] => w.homes.flatMap((h) => h.people.map((p) => p.id));
 
   it('does not resolve a firm clue from seeing the person at home', () => {
@@ -204,20 +304,20 @@ describe('the answers', () => {
     const { r, clue, upper } = partial('address');
     const at = (t: number): WhoAnswer => whoAt(r, clue.address!.plotId, t, clue.id);
     expect(at(when(upper, 'home')).identified).toEqual([{ clueId: clue.id, person: expect.objectContaining({ id: idOf(upper) }) }]);
-    for (const b of city.businesses) expect((ask(r, { kind: 'staff', businessId: b.id, held: [clue.id] }) as StaffAnswer).identified).toEqual([]);
+    for (const b of city.businesses) expect((ask(r, { kind: 'staff', businessId: b.id, held: [clue.id], ...NOW }) as StaffAnswer).identified).toEqual([]);
     if (pop.work[upper] >= 0) expect(whoAt(r, city.businesses[pop.work[upper]].plotId, when(upper, 'work'), clue.id).identified).toEqual([]);
     let away = 7 * 60;
     while (whereIs(city, pop, upper, away) === 'home') away += 60;
     expect(at(away).identified).toEqual([]);
     expect(inHome(at(away))).not.toContain(idOf(upper));
     // and a clue that is not held is never spoken of
-    expect(ask(r, { kind: 'who', plotId: clue.address!.plotId, t: when(upper, 'home'), held: [] }).identified).toEqual([]);
+    expect(ask(r, { kind: 'who', plotId: clue.address!.plotId, t: when(upper, 'home'), held: [], acts: [] }).identified).toEqual([]);
   });
 
   it('says when someone is usually in if nobody is', () => {
     let empty = 0;
     for (let p = 0; p < city.plots.length && empty < 5; p++) {
-      const w = ask(ring, { kind: 'who', plotId: city.plots[p].id, t: 11 * 60, held: [] });
+      const w = ask(ring, { kind: 'who', plotId: city.plots[p].id, t: 11 * 60, held: [], acts: [] });
       for (const h of w.homes) {
         if (h.people.length) expect(h.usuallyIn).toEqual([]);
         else if (pop.homeStart[pop.homeKey[p] + h.dwelling + 1] > pop.homeStart[pop.homeKey[p] + h.dwelling]) { expect(h.usuallyIn.length).toBeGreaterThan(0); empty++; }
@@ -225,6 +325,65 @@ describe('the answers', () => {
     }
     expect(empty).toBeGreaterThanOrEqual(5);
     expect(plotIndex(city, pop, city.plots[0].id)).toBe(0);
+  });
+
+  const at = (step: 0 | 3): Reaction => ({ step, since: null, movedAt: null, kept: new Set() });
+  type Talk = Extract<GameAction, { kind: 'talk' }>;
+  /** Talk to member m holding the clues of their home, and the case as it stands after. */
+  const confrontWith = (r: Ring, m: number, force?: Reaction) => {
+    const clues = found(ask(r, { kind: 'search', ...home(m), identified: [idOf(m)], ...NOW })).clues.filter((c) => c.owner.id === idOf(m));
+    let s = newState(caseFile(city, pop, r), SEED, SIZE);
+    for (const c of clues) s = { ...s, clues: { ...s.clues, [c.id]: { ...c, target: null, confirmed: false } } };
+    const action: Talk = { kind: 'talk', personId: idOf(m), held: clues.map((c) => c.id), t: s.t, acts: s.acts };
+    const answer = play(city, pop, r, action, force) as AnswerOf<Talk>;
+    return { s, action, answer, after: record(s, action, answer) };
+  };
+  const denies = (text: string): boolean => DENIAL_LINES.some((l) => text.startsWith(l.split('{')[0]));
+  const callOn = (r: Ring, j: number, held: string[], t: number, acts: Act[], force?: Reaction): AnswerOf<Talk> =>
+    play(city, pop, r, { kind: 'talk', personId: idOf(j), held, t, acts } satisfies Talk, force) as AnswerOf<Talk>;
+
+  it('takes a lie down as hearsay that proves nothing', () => {
+    let lied = 0, calmer = 0;
+    for (const m of ring.members) {
+      const { action, answer, after } = confrontWith(ring, m, at(3));
+      const calm = confrontWith(ring, m, at(0));
+      if (!answer.names) continue;
+      lied++;
+      const j = lieTarget(city, pop, ring, m)!;
+      expect(answer.names.id).toBe(idOf(j));
+      expect(answer.confirms.slice().sort()).toEqual(action.held.slice().sort());
+      expect(after.people[idOf(j)]).toMatchObject({ how: 'testimony' });
+      expect(provenTies(after).some((t) => t.a === idOf(j) || t.b === idOf(j))).toBe(false);
+      expect(chainTo(after, idOf(j))).toBeNull();
+      const denial = callOn(ring, j, action.held, after.t, after.acts, at(3));
+      expect(denies(denial.text)).toBe(true);
+      expect(denial.names).toBeNull();
+      expect(denial.confirms).toEqual([]);
+      // nothing to deny before the member has been talked to
+      expect(denies(callOn(ring, j, action.held, after.t, [], at(3)).text)).toBe(false);
+      if (!calm.answer.names) {
+        calmer++;
+        expect(denies(callOn(ring, j, action.held, calm.after.t, calm.after.acts, at(0)).text)).toBe(false);
+      }
+    }
+    expect(lied).toBeGreaterThan(0);
+    // the step the history gives is the one the member lies at
+    expect(calmer).toBeGreaterThan(0);
+  });
+
+  it('denies a lie told in the history the page saved', () => {
+    for (let caseSeed = 0; caseSeed < 20; caseSeed++) {
+      const r = buildRing(city, pop, caseSeed);
+      for (const m of r.members) {
+        const { action, answer, after } = confrontWith(r, m);
+        if (!answer.names) continue;
+        const j = lieTarget(city, pop, r, m)!;
+        expect(denies(callOn(r, j, action.held, after.t, after.acts).text)).toBe(true);
+        expect(denies(callOn(r, j, action.held, after.t, action.acts).text)).toBe(false);
+        return;
+      }
+    }
+    throw new Error('nobody lied on a quiet day');
   });
 
   it('wins only for the one in charge, with a confirmed clue for every link', () => {
@@ -238,7 +397,7 @@ describe('the answers', () => {
       const tie = ring.ties.findIndex((t) => t.lower === i && t.upper === up[k + 1]);
       return cluesAt(city, pop, ring, pop.plot[i], pop.dwelling[i]).find((c) => c.tie === tie)!.id;
     });
-    const verdict = (personId: string, c: string[], confirmedClues: string[]) => ask(ring, { kind: 'accuse', personId, chain: c, confirmedClues });
+    const verdict = (personId: string, c: string[], confirmedClues: string[]) => ask(ring, { kind: 'accuse', personId, chain: c, confirmedClues, acts: [] });
     expect(verdict(chain[3], chain, clues).won).toBe(true);
     const unproven = verdict(chain[3], chain, clues.slice(1));
     expect(unproven.won).toBe(false);
@@ -251,7 +410,7 @@ describe('the answers', () => {
     expect(short.won).toBe(false);
     expect(short.reason).not.toBe(unproven.reason);
     const s = newState(caseFile(city, pop, ring), SEED, SIZE);
-    const lost = record(s, { kind: 'accuse', personId: chain[2], chain: chain.slice(0, 3), confirmedClues: clues }, short);
+    const lost = record(s, { kind: 'accuse', personId: chain[2], chain: chain.slice(0, 3), confirmedClues: clues, acts: [] }, short);
     expect(lost).toMatchObject({ t: s.t + 3 * 1440, over: null });
     expect(travel(s, plotOf(ring.boss), { x: 1, y: 2 }, 25)).toMatchObject({ t: s.t + 25, plotId: plotOf(ring.boss), at: { x: 1, y: 2 } });
   });

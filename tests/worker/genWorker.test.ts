@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { MOOD_LINES } from '../../src/game/cluedata';
+
 // The worker module talks to `self`; stub it, and make the planner graph and the generator controllable.
 const state = { graphThrows: false, cityThrows: false };
 vi.mock('../../src/transit/planner', () => ({
@@ -92,32 +94,68 @@ describe('genWorker case', () => {
 
   it('refuses actions before newCase, then answers every action; a new city drops the case', () => {
     send({ type: 'generate', seed: 2, size: 3000, jobId: 1 });
-    game(1, 1, { kind: 'who', plotId: 'x', t: 600, held: [] }); // before the register exists
+    game(1, 1, { kind: 'who', plotId: 'x', t: 600, held: [], acts: [] }); // before the register exists
     game(1, 2, { kind: 'newCase', caseSeed: 0 });
     vi.runAllTimers();
     expect(failure(1)).toMatch(/no case/);
     const file = answer(2);
     expect(file).toMatchObject({ caseSeed: 0, startsAt: 540, endsAt: 9 * 1440 + 23 * 60 });
     const { id, plotId } = file.start;
-    game(1, 3, { kind: 'who', plotId, t: 1440 + 20 * 60, held: [] });
+    game(1, 3, { kind: 'who', plotId, t: 1440 + 20 * 60, held: [], acts: [] });
     expect(answer(3).homes.length).toBeGreaterThan(0);
-    game(1, 4, { kind: 'talk', personId: id, held: [] });
+    game(1, 4, { kind: 'talk', personId: id, held: [], t: 600, acts: [] });
     expect(answer(4)).toMatchObject({ from: { id, plotId }, confirms: [] });
     const dwelling = Number(id.split('.').at(-2));
-    game(1, 5, { kind: 'search', plotId, dwelling, identified: [id] });
+    game(1, 5, { kind: 'search', plotId, dwelling, identified: [id], t: 600, acts: [] });
     expect(answer(5).clues.length).toBeGreaterThan(0);
     const city = sent.find((m) => m.type === 'city').city;
-    game(1, 6, { kind: 'staff', businessId: city.businesses[0].id, held: [] });
+    game(1, 6, { kind: 'staff', businessId: city.businesses[0].id, held: [], t: 600, acts: [] });
     expect(Array.isArray(answer(6).people)).toBe(true);
-    game(1, 7, { kind: 'accuse', personId: id, chain: [id], confirmedClues: [] });
+    game(1, 7, { kind: 'accuse', personId: id, chain: [id], confirmedClues: [], acts: [] });
     expect(answer(7).won).toBe(false);
+    for (const n of [3, 4, 5, 6]) expect(answer(n).mood).toBe(MOOD_LINES[0]);
+    // no answer gives the heat
+    for (const n of [2, 3, 4, 5, 6, 7]) expect(JSON.stringify(answer(n))).not.toMatch(/"(heat|step|moodStep)"/);
     // no answer says who is in the ring
     for (const n of [2, 3, 4, 5, 6, 7]) expect(JSON.stringify(answer(n))).not.toMatch(/"(level|tie|ties|members|boss|decoy)"/);
 
     send({ type: 'generate', seed: 3, size: 3000, jobId: 2 });
     vi.runAllTimers();
-    game(2, 8, { kind: 'talk', personId: id, held: [] });
+    game(2, 8, { kind: 'talk', personId: id, held: [], t: 600, acts: [] });
     expect(failure(8)).toMatch(/no case/);
   }, 60_000);
-});
 
+  it('answers a 300-act history in under 50 ms at 1/15000, with a mood and no number for the heat', () => {
+    send({ type: 'generate', seed: 1, size: 15000, jobId: 1 });
+    game(1, 1, { kind: 'newCase', caseSeed: 0 });
+    vi.runAllTimers();
+    const city = sent.find((m) => m.type === 'city').city;
+    const { id, plotId } = answer(1).start;
+    const dwelling = Number(id.split('.').at(-2));
+    // strangers and the case-file person in turn, over nine days, so that every branch of the heat is taken
+    const strangers = city.plots.slice(0, 100).map((p: any) => `${p.id}.0.0`);
+    const acts = Array.from({ length: 300 }, (_, k) => {
+      const t = 540 + k * 40;
+      return k % 3 === 0 ? { t, kind: 'talk', target: k % 2 ? id : strangers[(k / 3) % strangers.length] }
+        : k % 3 === 1 ? { t, kind: 'search', target: k % 2 ? `${plotId}|${dwelling}` : `${city.plots[k * 7].id}|0` }
+          : { t, kind: 'staff', target: city.businesses[0].id };
+    });
+    const t = 9 * 1440 + 10 * 60;
+    const actions = [
+      { kind: 'who', plotId, t, held: [], acts },
+      { kind: 'talk', personId: id, held: [], t, acts },
+      { kind: 'search', plotId, dwelling, identified: [id], t, acts },
+      { kind: 'staff', businessId: city.businesses[0].id, held: [], t, acts },
+    ];
+    actions.forEach((a, k) => game(1, 2 + k, a)); // the lazy indexes are built once
+    actions.forEach((a, k) => {
+      const before = performance.now();
+      game(1, 10 + k, a);
+      expect(performance.now() - before, a.kind).toBeLessThan(50);
+      const got = answer(10 + k);
+      expect(MOOD_LINES).toContain(got.mood);
+      expect(got.mood).not.toBe(MOOD_LINES[0]);
+      expect(JSON.stringify(got)).not.toMatch(/"(heat|step|moodStep)"/);
+    });
+  }, 120_000);
+});

@@ -3,15 +3,19 @@ import type { City } from '../model/types';
 import { relativesOf } from '../people/family';
 import type { RelKind } from '../people/family';
 import { GIVEN_NAMES } from '../people/peoplenames';
+import { isReal } from '../gen/names';
 import { dwellingLabel } from '../people/query';
-import { personName } from '../people/register';
+import { personId, personName } from '../people/register';
 import { OCC_INFANT } from '../people/types';
 import type { Population } from '../people/types';
 import {
-  ADDRESS_CLUES, BRUSHOFF_LINES, BUILDING_LINES, CHILD_LINES, CONFIRM_LINES, FIRM_CLUES, HOUSEMATE_LINES, LOWER_CLUES,
-  NEAR_LINES, NEUTRAL_LINES, RELATIVE_LINES, WORKMATE_LINES,
+  ADDRESS_CLUES, BRUSHOFF_LINES, BUILDING_LINES, CHILD_LINES, CONFIRM_LINES, DENIAL_HOME_LINES, DENIAL_WORK_LINES,
+  FIRM_CLUES, HOUSEMATE_LINES, LIE_LINES, LOWER_CLUES, NEAR_LINES, NEUTRAL_LINES, RELATIVE_LINES, WORKMATE_LINES,
 } from './cluedata';
-import { firmOf, tieKind } from './ring';
+import { lastMorning } from './heat';
+import type { Act } from './protocol';
+import { cluesMoved, reactionAt, type Reaction } from './react';
+import { firmOf, linksOf, tieKind } from './ring';
 import type { Ring } from './types';
 
 // What the player can get out of people and homes. Nothing is stored: every choice is a hash of the city seed, the
@@ -23,7 +27,7 @@ import type { Ring } from './types';
 export interface Testimony {
   from: number;
   text: string;
-  names?: number /* person index: who an ordinary resident speaks of */;
+  names?: number /* person index: who is spoken of, in gossip or in a lie */;
   confirms?: { clue: string; tie: number /* index into ring.ties */ }[];
   how?: 'testimony';
 }
@@ -33,10 +37,18 @@ export type ClueName =
   | { kind: 'address'; first: string; plotIndex: number; dwelling: number };
 export interface Clue { id: string; what: string; owner: number /* the member it belongs to */; names: ClueName; tie: number /* -1: the decoy */ }
 
-/** How many in ten ordinary people with a link to a member will speak of it. */
-const TALKATIVE = 7;
+/**
+ * Out of 100 with nothing held: how many brush the player off, and how many of the rest pass on gossip. Members and the
+ * ordinary people linked to them differ, but not by so much that a brush-off tells them apart.
+ */
+const MEMBER_CHAT = { brush: 45, gossip: 35 } as const;
+const LINKED_CHAT = { brush: 30, gossip: 50 } as const;
 /** Nobody younger is questioned. */
 const TALKING_AGE = 12;
+/** How many in ten members lie, by mood step. */
+const LIE_IN_TEN = [2, 4, 5, 7] as const;
+/** Nobody younger is named in a lie. */
+const ADULT = 18;
 
 /** An opaque id for the clue of this tie in the lower (`up`, naming upwards) or upper (`down`) member's home. */
 const clueId = (ring: Ring, tie: number, way: 'up' | 'down'): string => deriveSeed((deriveSeed(ring.citySeed, 'clueid') ^ Math.imul(ring.caseSeed + 1, 0x9e3779b1)) >>> 0, `${tie}:${way}`).toString(36);
@@ -85,24 +97,115 @@ function gossip(pop: Population, i: number, m: number, n: number): string {
   return rel ? line.replace('{r}', RELATION[rel.kind][pop.sex[m] ? 1 : 0]) : line;
 }
 
-/** What person i says. `heldClueIds` are the clues the player holds. */
-export function talk(city: City, pop: Population, ring: Ring, i: number, heldClueIds: string[]): Testimony {
+const lieTargets = new WeakMap<Ring, Map<number, number | null>>();
+
+/**
+ * Whom this member points at when they lie: an adult with a public link to them, on another plot, who is neither in the
+ * ring nor the decoy and lives with nobody who is, so that following the lie leads nowhere. Null if there is none.
+ */
+export function lieTarget(city: City, pop: Population, ring: Ring, member: number): number | null {
+  let known = lieTargets.get(ring);
+  if (!known) lieTargets.set(ring, (known = new Map()));
+  let target = known.get(member);
+  if (target !== undefined) return target;
+  const homes = new Set(ring.members.map((i) => pop.homeKey[pop.plot[i]] + pop.dwelling[i]));
+  const names = new Set(ring.members.map((i) => personName(pop, i)));
+  const may = (i: number): boolean =>
+    pop.age[i] >= ADULT && !ring.level.has(i) && i !== ring.decoy && pop.plot[i] !== pop.plot[member]
+    && !homes.has(pop.homeKey[pop.plot[i]] + pop.dwelling[i]) && !names.has(personName(pop, i)) && !isReal(personName(pop, i));
+  const links = linksOf(city, pop, member);
+  // a kind of link first, so that the many neighbours do not crowd out the rest
+  const open = [links.relative, links.workmate, links.neighbour].map((l) => l.filter(may)).filter((l) => l.length);
+  const n = roll(city, ring, `liar:${member}`);
+  const from = open.length ? open[n % open.length] : null;
+  target = from ? from[(n >>> 8) % from.length] : null;
+  known.set(member, target);
+  return target;
+}
+
+/** Whom this member lies about at this mood step, or null. One who lies at a step lies at every step above it. */
+function lieOf(city: City, pop: Population, ring: Ring, member: number, step: number): number | null {
+  return roll(city, ring, `lie:${member}`) % 10 < LIE_IN_TEN[step] ? lieTarget(city, pop, ring, member) : null;
+}
+
+/** The held clues that belong to a tie. Each is looked up once: an id is a hash, found only by trying them all. */
+function heldTies(ring: Ring, heldClueIds: string[]): { clue: string; tie: number }[] {
+  const out: { clue: string; tie: number }[] = [];
+  for (const clue of heldClueIds) {
+    const found = findClue(ring, clue);
+    if (found && found.tie >= 0) out.push({ clue, tie: found.tie });
+  }
+  return out;
+}
+
+const endOf = (ring: Ring, tie: number, i: number): boolean => ring.ties[tie].lower === i || ring.ties[tie].upper === i;
+
+/**
+ * Has the player been told a lie about person i? Some talk in `acts` was with a member at a step where they lie about i,
+ * and a clue of that member's is held now. `stepAt` gives the mood step at the time of an act.
+ */
+function liedAbout(
+  city: City, pop: Population, ring: Ring, i: number, heldClueIds: string[], acts: Act[], stepAt: (t: number) => number,
+): boolean {
+  const held = heldTies(ring, heldClueIds);
+  // whom first: working out a past step replays the history
+  const liars = ring.members.filter((m) => held.some((h) => endOf(ring, h.tie, m)) && lieTarget(city, pop, ring, m) === i);
+  if (!liars.length) return false;
+  // the step changes only at 07:00
+  const steps = new Map<number, number>();
+  return liars.some((m) => {
+    const id = personId(city, pop, m);
+    return acts.some((a) => {
+      if (a.kind !== 'talk' || a.target !== id) return false;
+      const morning = lastMorning(a.t);
+      let step = steps.get(morning);
+      if (step === undefined) steps.set(morning, (step = stepAt(a.t)));
+      return lieOf(city, pop, ring, m, step) === i;
+    });
+  });
+}
+
+/** A denial with something the player can check: where they work, else the street they live on. */
+function denial(city: City, pop: Population, i: number, n: number): string {
+  const w = pop.work[i];
+  return w >= 0 && !isReal(city.businesses[w].name)
+    ? choose(DENIAL_WORK_LINES, n).replace('{b}', city.businesses[w].name)
+    : choose(DENIAL_HOME_LINES, n).replace('{s}', city.plots[pop.plot[i]].address.street);
+}
+
+/**
+ * What person i says. `heldClueIds` are the clues the player holds and `step` is the mood step now, 0 to 3. `acts` is
+ * the history, which shows whether a lie has been told; `stepAt` gives the mood step at a time in it.
+ */
+export function talk(
+  city: City, pop: Population, ring: Ring, i: number, heldClueIds: string[], step = 0, acts: Act[] = [],
+  stepAt: (t: number) => number = (t) => reactionAt(city, pop, ring, acts, t).step,
+): Testimony {
   const n = roll(city, ring, `talk:${i}`);
   // the line is picked by other bits than the chance of speaking
   const pick = n >>> 8;
+  const linked = (): number[] => ring.members.filter((m) => m !== i && tieKind(city, pop, i, m) !== 'secret');
+  /** Chat with nothing held, by someone linked to the members `of`: a brush-off, word of one of them, or nothing much. */
+  const chat = (of: number[], rates: { brush: number; gossip: number }): Testimony => {
+    const c = roll(city, ring, `chat:${i}`) % 100;
+    if (c < rates.brush) return { from: i, text: choose(BRUSHOFF_LINES, pick) };
+    if (!of.length || c >= rates.brush + rates.gossip) return { from: i, text: choose(NEUTRAL_LINES, pick) };
+    const m = of[pick % of.length];
+    return { from: i, text: gossip(pop, i, m, pick), names: m };
+  };
   if (ring.level.has(i)) {
-    const confirms: { clue: string; tie: number }[] = [];
-    for (const clue of heldClueIds) {
-      const found = findClue(ring, clue);
-      if (found && found.tie >= 0 && (ring.ties[found.tie].lower === i || ring.ties[found.tie].upper === i)) confirms.push({ clue, tie: found.tie });
-    }
-    return confirms.length ? { from: i, text: choose(CONFIRM_LINES, pick), confirms, how: 'testimony' } : { from: i, text: choose(BRUSHOFF_LINES, pick) };
+    const confirms = heldTies(ring, heldClueIds).filter((h) => endOf(ring, h.tie, i));
+    if (!confirms.length) return chat(linked(), MEMBER_CHAT);
+    const lie = lieOf(city, pop, ring, i, step);
+    return lie === null
+      ? { from: i, text: choose(CONFIRM_LINES, pick), confirms, how: 'testimony' }
+      : { from: i, text: choose(LIE_LINES, pick).replace('{p}', personName(pop, lie)), names: lie, confirms, how: 'testimony' };
   }
   if (pop.age[i] < TALKING_AGE || pop.occupation[i] === OCC_INFANT) return { from: i, text: choose(CHILD_LINES, pick) };
-  const linked = n % 10 < TALKATIVE ? ring.members.filter((m) => tieKind(city, pop, i, m) !== 'secret') : [];
-  if (!linked.length) return { from: i, text: choose(roll(city, ring, `brush:${i}`) % 3 === 0 ? BRUSHOFF_LINES : NEUTRAL_LINES, pick) };
-  const m = linked[pick % linked.length];
-  return { from: i, text: gossip(pop, i, m, pick), names: m };
+  if (liedAbout(city, pop, ring, i, heldClueIds, acts, stepAt)) return { from: i, text: denial(city, pop, i, pick) };
+  const of = linked();
+  if (of.length) return chat(of, LINKED_CHAT);
+  return { from: i, text: choose(roll(city, ring, `brush:${i}`) % 3 === 0 ? BRUSHOFF_LINES : NEUTRAL_LINES, pick) };
 }
 
 /** How a clue can point at person i without their surname: by their firm if that settles it, else by address. */
@@ -120,8 +223,11 @@ function partial(city: City, pop: Population, of: number, n: number): { what: st
   return { what, names };
 }
 
-/** The clues in one home: those planted for the ring members who live there, in the order of the ties. */
-export function cluesAt(city: City, pop: Population, ring: Ring, plotIndex: number, dwelling: number): Clue[] {
+/**
+ * The clues in one home: those planted for the ring members who live there, in the order of the ties. Under `react`,
+ * those moved to work are not there.
+ */
+export function cluesAt(city: City, pop: Population, ring: Ring, plotIndex: number, dwelling: number, react?: Reaction): Clue[] {
   const here = (i: number): boolean => pop.plot[i] === plotIndex && pop.dwelling[i] === dwelling;
   const out: Clue[] = [];
   ring.ties.forEach((t, tie) => {
@@ -136,7 +242,13 @@ export function cluesAt(city: City, pop: Population, ring: Ring, plotIndex: numb
     // anywhere among the others, not always last
     out.splice((n >>> 8) % (out.length + 1), 0, { id: decoyId(ring), ...partial(city, pop, ring.decoy, n), owner: ring.boss, tie: -1 });
   }
-  return out;
+  return react ? out.filter((c) => !cluesMoved(pop, ring, c.owner, react)) : out;
+}
+
+/** The clues the members working at business b have moved there. */
+export function cluesAtWork(city: City, pop: Population, ring: Ring, businessIndex: number, react: Reaction): Clue[] {
+  return ring.members.filter((i) => pop.work[i] === businessIndex && cluesMoved(pop, ring, i, react))
+    .flatMap((i) => cluesAt(city, pop, ring, pop.plot[i], pop.dwelling[i]).filter((c) => c.owner === i));
 }
 
 /**

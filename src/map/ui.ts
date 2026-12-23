@@ -37,6 +37,12 @@ export interface UIHooks {
   streetViewPlot(plotId: string): void;
   /** The toolbar's Case button: open or close the case panel. */
   toggleCase(): void;
+  /**
+   * A building panel's staff list is about to be shown. Null when there is no case to ask. While a case is in progress,
+   * whether or not its panel is open, a list read where the detective is takes time and settles clues (the case's own
+   * staff list); one read from elsewhere is free and settles nothing.
+   */
+  caseStaff(businessId: string): Promise<StaffRead> | null;
   /** A building panel has an empty box for the case (both null when that panel is gone). */
   casePlot(plot: Plot | null, box: HTMLElement | null): void;
 }
@@ -61,10 +67,15 @@ export interface UI {
   showSearch(search: HomeSearch): void;
 }
 
+/** What came of asking for a staff list during a case: 'free' when no case is in progress after all. */
+export type StaffRead = { how: 'free' | 'remote' | 'read' } | { how: 'refused'; reason: string };
+
 export interface HomeSearch {
   plotId: string;
   dwelling: number;
-  view: Omit<HomeView, 'things'> & { things: (HomeView['things'][number] & { clue?: string })[] };
+  /** A business's back room, not anyone's home. */
+  premises?: boolean;
+  view: Omit<HomeView, 'things'> & { things: (HomeView['things'][number] & { clue?: string; taken?: true })[] };
   held(clue: string): boolean;
   hold(clue: string): void;
 }
@@ -253,8 +264,10 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
       title.textContent = view.label;
       let floor = view.floors[0], room: string | undefined;
       const clues = search ? search.view.things.filter((t) => t.clue !== undefined) : [];
-      if (clues.length) {
-        room = clues[0].room;
+      /** The signs that someone's things are gone. */
+      const taken = search ? search.view.things.filter((t) => t.taken) : [];
+      if (clues.length || taken.length) {
+        room = (clues[0] ?? taken[0]).room;
         floor = view.rooms.find((r) => r.id === room)?.floor ?? floor;
       }
       /** A clue thing: its tag, and a button to note it. */
@@ -278,10 +291,11 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
       body.append(plan, side);
       box.append(tabs, body);
       const back = (): void => openHome(plotId, dwelling, search);
-      const labels = roomLabels(view);
+      if (search?.premises) room = view.rooms[0].id;
+      const labels = search?.premises ? { [view.rooms[0].id]: 'Back room' } : roomLabels(view);
       const roomName = (id: string): string => labels[id] ?? id;
       const draw = (): void => {
-        plan.innerHTML = floorSvg(view, floor, { selectedRoom: room });
+        plan.innerHTML = floorSvg(view, floor, { selectedRoom: room, labels });
         tabs.textContent = '';
         if (view.floors.length > 1) {
           for (const f of view.floors) {
@@ -296,7 +310,11 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
         if (search) {
           const hc = el('h3'); hc.textContent = 'Clues';
           side.append(hc);
-          if (!clues.length) side.append(note('Nothing here that points anywhere.'));
+          for (const t of taken) {
+            const owner = view.people.find((p) => p.index === t.owner)!;
+            side.append(note(`Something has been taken away (from ${owner.name}’s things)`, 'note takenline'));
+          }
+          if (!clues.length) { if (!taken.length) side.append(note('Nothing here that points anywhere.')); }
           else {
             side.append(note('Click a clue to note it.'));
             const ul = el('ul', undefined, 'plain cluelist');
@@ -304,7 +322,7 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
             side.append(ul);
           }
         }
-        const hp = el('h3'); hp.textContent = 'Residents';
+        const hp = el('h3'); hp.textContent = search?.premises ? 'Whose things' : 'Residents';
         const ul = el('ul', undefined, 'plain residentlist');
         for (const p of view.people) {
           const li = el('li');
@@ -313,7 +331,7 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
           if (sl) li.append(` — sleeps in the ${roomName(sl.id).toLowerCase()}`);
           ul.append(li);
         }
-        side.append(hp, ul);
+        if (view.people.length || !search?.premises) side.append(hp, ul);
         const hr = el('h3');
         hr.textContent = room ? roomName(room) : 'Rooms';
         side.append(hr);
@@ -496,7 +514,19 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
           if (seq !== panelSeq) return;
           if (a.total === 0) { count.textContent = 'no staff'; return; }
           count.textContent = '';
-          count.append(link(staffLabel(a.total), 'staff', () => { staff.hidden = !staff.hidden; }));
+          const toggle = link(staffLabel(a.total), 'staff', () => {
+            const asked = staff.hidden ? hooks.caseStaff(b.id) : null;
+            if (!asked) { staff.hidden = !staff.hidden; said.hidden = true; return; }
+            void asked.then((r) => {
+              if (seq !== panelSeq) return;
+              said.textContent = r.how === 'remote' ? 'Go there to read it properly — only a list read on the spot settles a clue.'
+                : r.how === 'refused' ? r.reason : '';
+              said.hidden = !said.textContent;
+              staff.hidden = r.how === 'refused';
+            });
+          });
+          toggle.title = 'During a case, a list read on the spot takes 30 minutes';
+          count.append(toggle);
           for (const p of a.people) {
             const s = el('li');
             s.append(personLink(p.id, p.name, () => showPerson(p.id, back)), ` — ${p.jobTitle}`);
@@ -508,7 +538,9 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
           count.textContent = 'staff unavailable';
         });
       });
-      li.append(staff);
+      const said = el('p', undefined, 'note staffsaid');
+      said.hidden = true;
+      li.append(said, staff);
       ul.append(li);
     }
     const h = el('h3'); h.textContent = 'Businesses';

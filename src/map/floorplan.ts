@@ -29,14 +29,14 @@ const n = (v: number): string => String(Math.round(v * 100) / 100);
 export const furnitureLabel = (kind: string): string => kind.replace(/_/g, ' ');
 
 /** One floor of a home as an SVG string, scaled to fit a PLAN_BOX square. Rooms carry `data-room`; furniture and doors are drawn over them. */
-export function floorSvg(view: HomeView, floor: number, opts: { selectedRoom?: string }): string {
+export function floorSvg(view: HomeView, floor: number, opts: { selectedRoom?: string; labels?: Record<string, string> }): string {
   const o = view.outline;
   const s = Math.min(PLAN_BOX / o.w, PLAN_BOX / o.h);
   const X = (x: number): number => (x - o.x) * s, Y = (y: number): number => (y - o.y) * s;
   const box = (r: Rect): string => `x="${n(X(r.x))}" y="${n(Y(r.y))}" width="${n(r.w * s)}" height="${n(r.h * s)}"`;
   const rooms = view.rooms.filter((r) => r.floor === floor);
   const ids = new Set(rooms.map((r) => r.id));
-  const labels = roomLabels(view);
+  const labels = opts.labels ?? roomLabels(view);
   const out: string[] = [`<svg xmlns="http://www.w3.org/2000/svg" width="${n(o.w * s)}" height="${n(o.h * s)}" viewBox="0 0 ${n(o.w * s)} ${n(o.h * s)}" font-family="sans-serif">`];
   for (const r of rooms) {
     const sel = opts.selectedRoom === r.id;

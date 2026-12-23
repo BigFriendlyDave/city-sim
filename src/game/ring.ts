@@ -143,7 +143,7 @@ export function tieKind(city: City, pop: Population, a: number, b: number): TieK
 }
 
 /** The people with a public link to `u`, by kind of link. A person can appear under more than one kind. */
-function linksOf(city: City, pop: Population, u: number): Record<keyof typeof LINK_WEIGHT, number[]> {
+export function linksOf(city: City, pop: Population, u: number): Record<keyof typeof LINK_WEIGHT, number[]> {
   const relative = relativesOf(pop, u).map((r) => r.i);
   const workmate: number[] = [];
   const w = pop.work[u];

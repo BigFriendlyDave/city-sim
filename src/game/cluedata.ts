@@ -18,8 +18,8 @@ export const LOWER_CLUES: readonly string[] = [
 ];
 
 /**
- * A brush-off. All a ring member says with nothing held over them, and what one ordinary person in three with nothing
- * to tell says too, so that a brush-off gives nobody away.
+ * A brush-off. What ring members with nothing held over them often say, and ordinary people too, whether or not they
+ * know a member, so that a brush-off gives nobody away.
  */
 export const BRUSHOFF_LINES: readonly string[] = [
   'I have nothing to say to you.', 'No idea what you are on about.', 'You have the wrong door, pal.', 'I keep myself to myself. Goodbye.',
@@ -29,6 +29,28 @@ export const CONFIRM_LINES: readonly string[] = [
   'All right. That note means what you think it means.', 'Where did you get that? Fine, it is true.',
   'You found that? Then I cannot deny it.', 'So you know. Yes, that is how it works.',
 ];
+/**
+ * A confirmation that also points at somebody innocent; `{p}` is that person, named in full. It admits the note, as a
+ * confirmation does, and never says outright that the one named is tied to anyone.
+ */
+export const LIE_LINES: readonly string[] = [
+  'All right, that note is true. But ask {p}, who runs all that.',
+  'Fine, I cannot deny it. You are wasting time on me, though: {p} is the one to see.',
+  'So you know. If you want the one behind it, try {p}.',
+];
+/**
+ * What the person lied about says: `{b}` is the firm they work for, `{s}` their street. Something to check, and no word
+ * of who has been talking.
+ */
+export const DENIAL_WORK_LINES: readonly string[] = [
+  'Somebody has been putting my name about? I work at {b}, and that is the whole of it. Ask there.',
+  'If my name has come up, it is wrong. Look at the staff at {b}: I put in my hours and go home.',
+];
+export const DENIAL_HOME_LINES: readonly string[] = [
+  'Somebody has been putting my name about? I live quietly on {s}, and that is the whole of it. Ask around there.',
+  'If my name has come up, it is wrong. Anyone on {s} will tell you I run nothing.',
+];
+export const DENIAL_LINES: readonly string[] = [...DENIAL_WORK_LINES, ...DENIAL_HOME_LINES];
 /** A child too young to question. */
 export const CHILD_LINES: readonly string[] = [
   '(A small child stares at you and says nothing.)', '(The child hides and will not speak to a stranger.)', '(Only a shy look. There is nothing to learn here.)',
@@ -55,3 +77,19 @@ export const BUILDING_LINES: readonly string[] = [
 export const NEAR_LINES: readonly string[] = [
   '{p} lives near me. Comes and goes at all hours.', '{p} lives near here and has had some strange callers.',
 ];
+
+// How the street feels about the detective, from unnoticed to marked: all the player is ever told of the ring's alarm.
+export const MOOD_LINES: readonly string[] = [
+  'Nobody seems to have noticed you.',
+  'Word is getting round.',
+  'Doors are closing.',
+  'The whole street knows who you are.',
+];
+
+/** What a home shows once its clues have gone to work with their owner. */
+export const TAKEN_LINES: readonly string[] = [
+  'A drawer pulled out and emptied: something has been taken away', 'A clean patch in the dust, where something has been taken away',
+  'A box lid with no box: something has been taken away in a hurry',
+];
+/** Said of a member who has left town. */
+export const GONE_LINE = 'Gone away for a few days, they say.';

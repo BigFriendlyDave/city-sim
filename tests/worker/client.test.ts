@@ -235,10 +235,10 @@ describe('CityClient people queries', () => {
     expect(w.posted[1]).toMatchObject({ type: 'game', jobId: id, action: { kind: 'newCase', caseSeed: 4 } });
     w.emit({ type: 'gameAnswer', jobId: id, reqId: w.posted[1].reqId, answer: { caseSeed: 4 } });
     expect(await a).toEqual({ caseSeed: 4 });
-    const b = client.game({ kind: 'staff', businessId: 'b', held: [] });
+    const b = client.game({ kind: 'staff', businessId: 'b', held: [], t: 540, acts: [] });
     w.emit({ type: 'error', jobId: id, reqId: w.posted[2].reqId, message: 'no case has been started' });
     await expect(b).rejects.toThrow('no case');
-    const c = client.game({ kind: 'staff', businessId: 'b', held: [] });
+    const c = client.game({ kind: 'staff', businessId: 'b', held: [], t: 540, acts: [] });
     void client.generate(2, 3000);
     await expect(c).rejects.toThrow('superseded');
   });
