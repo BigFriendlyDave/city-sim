@@ -18,8 +18,8 @@ export const LOWER_CLUES: readonly string[] = [
 ];
 
 /**
- * A brush-off. What most ring members say with nothing held over them, and what one ordinary person in three with
- * nothing to tell says too. The other members chat like anyone else, so neither gives anybody away.
+ * A brush-off. What ring members with nothing held over them often say, and ordinary people too, whether or not they
+ * know a member, so that a brush-off gives nobody away.
  */
 export const BRUSHOFF_LINES: readonly string[] = [
   'I have nothing to say to you.', 'No idea what you are on about.', 'You have the wrong door, pal.', 'I keep myself to myself. Goodbye.',

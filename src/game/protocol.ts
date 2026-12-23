@@ -44,7 +44,7 @@ export interface WhoAnswer {
 export interface TalkAnswer {
   from: Named;
   text: string;
-  /** Whom an ordinary person speaks of. */
+  /** Who is spoken of: in anyone's gossip, or in the lie of a member who confirms. Hearsay: it proves no tie. */
   names: Named | null;
   /** The held clue ids this person owns up to. */
   confirms: string[];

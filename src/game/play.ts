@@ -7,7 +7,7 @@ import { GONE_LINE, MOOD_LINES, TAKEN_LINES } from './cluedata';
 import { cluesAt, cluesAtWork, clueNames, hasCause, identify, talk, tieOfClue, type Clue, type ClueName } from './evidence';
 import { ENDS_AT, reactionAt, skippedTown, type Reaction } from './react';
 import type {
-  CaseFile, ClueNote, DebugRing, GameAction, Identified, Named, SearchAnswer, StaffAnswer, TalkAnswer, Verdict, WhoAnswer,
+  Act, CaseFile, ClueNote, DebugRing, GameAction, Identified, Named, SearchAnswer, StaffAnswer, TalkAnswer, Verdict, WhoAnswer,
 } from './protocol';
 import { usuallyIn, whereIs } from './routine';
 import type { Ring } from './types';
@@ -107,10 +107,12 @@ function staff(city: City, pop: Population, ring: Ring, businessId: string, held
   return { ...list, identified: identified(city, pop, ring, held, shownFor) };
 }
 
-function say(city: City, pop: Population, ring: Ring, id: string, held: string[], step: number): Omit<TalkAnswer, 'mood'> {
+function say(
+  city: City, pop: Population, ring: Ring, id: string, held: string[], step: number, acts: Act[], stepAt?: (t: number) => number,
+): Omit<TalkAnswer, 'mood'> {
   const i = personIndex(city, pop, id);
   if (i < 0) throw new Error(`no such person ${id}`);
-  const t = talk(city, pop, ring, i, held, step);
+  const t = talk(city, pop, ring, i, held, step, acts, stepAt);
   return {
     from: named(city, pop, i), text: t.text,
     names: t.names === undefined ? null : named(city, pop, t.names),
@@ -213,7 +215,7 @@ export function play(city: City, pop: Population, ring: Ring, a: Exclude<GameAct
   const mood = MOOD_LINES[react.step];
   switch (a.kind) {
     case 'who': return { ...who(city, pop, ring, a.plotId, a.t, a.held, react), mood };
-    case 'talk': return { ...say(city, pop, ring, a.personId, a.held, react.step), mood };
+    case 'talk': return { ...say(city, pop, ring, a.personId, a.held, react.step, a.acts, force && (() => force.step)), mood };
     case 'search': return { ...search(city, pop, ring, a.plotId, a.dwelling, a.identified, react), mood };
     case 'premises': return { ...premises(city, pop, ring, a.businessId, a.identified, react), mood };
     case 'staff': return { ...staff(city, pop, ring, a.businessId, a.held), mood };

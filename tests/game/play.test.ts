@@ -327,35 +327,63 @@ describe('the answers', () => {
     expect(plotIndex(city, pop, city.plots[0].id)).toBe(0);
   });
 
+  const at = (step: 0 | 3): Reaction => ({ step, since: null, movedAt: null, kept: new Set() });
+  type Talk = Extract<GameAction, { kind: 'talk' }>;
+  /** Talk to member m holding the clues of their home, and the case as it stands after. */
+  const confrontWith = (r: Ring, m: number, force?: Reaction) => {
+    const clues = found(ask(r, { kind: 'search', ...home(m), identified: [idOf(m)], ...NOW })).clues.filter((c) => c.owner.id === idOf(m));
+    let s = newState(caseFile(city, pop, r), SEED, SIZE);
+    for (const c of clues) s = { ...s, clues: { ...s.clues, [c.id]: { ...c, target: null, confirmed: false } } };
+    const action: Talk = { kind: 'talk', personId: idOf(m), held: clues.map((c) => c.id), t: s.t, acts: s.acts };
+    const answer = play(city, pop, r, action, force) as AnswerOf<Talk>;
+    return { s, action, answer, after: record(s, action, answer) };
+  };
+  const denies = (text: string): boolean => DENIAL_LINES.some((l) => text.startsWith(l.split('{')[0]));
+  const callOn = (r: Ring, j: number, held: string[], t: number, acts: Act[], force?: Reaction): AnswerOf<Talk> =>
+    play(city, pop, r, { kind: 'talk', personId: idOf(j), held, t, acts } satisfies Talk, force) as AnswerOf<Talk>;
+
   it('takes a lie down as hearsay that proves nothing', () => {
-    const at = (step: 0 | 3): Reaction => ({ step, since: null, movedAt: null, kept: new Set() });
-    let lied = 0, more = 0;
+    let lied = 0, calmer = 0;
     for (const m of ring.members) {
-      const clues = found(ask(ring, { kind: 'search', ...home(m), identified: [idOf(m)], ...NOW })).clues;
-      const mine = clues.filter((c) => c.owner.id === idOf(m));
-      let s = newState(caseFile(city, pop, ring), SEED, SIZE);
-      for (const c of mine) s = { ...s, clues: { ...s.clues, [c.id]: { ...c, target: null, confirmed: false } } };
-      const action = { kind: 'talk', personId: idOf(m), held: mine.map((c) => c.id), t: s.t, acts: [] as Act[] } as const;
-      const answer = play(city, pop, ring, action, at(3)) as AnswerOf<typeof action>;
-      const calm = play(city, pop, ring, action, at(0)) as AnswerOf<typeof action>;
+      const { action, answer, after } = confrontWith(ring, m, at(3));
+      const calm = confrontWith(ring, m, at(0));
       if (!answer.names) continue;
       lied++;
-      if (!calm.names) more++;
       const j = lieTarget(city, pop, ring, m)!;
       expect(answer.names.id).toBe(idOf(j));
-      expect(answer.confirms.sort()).toEqual(action.held.slice().sort());
-      const after = record(s, action, answer);
+      expect(answer.confirms.slice().sort()).toEqual(action.held.slice().sort());
       expect(after.people[idOf(j)]).toMatchObject({ how: 'testimony' });
       expect(provenTies(after).some((t) => t.a === idOf(j) || t.b === idOf(j))).toBe(false);
       expect(chainTo(after, idOf(j))).toBeNull();
-      const denial = ask(ring, { kind: 'talk', personId: idOf(j), held: action.held, ...NOW }) as AnswerOf<typeof action>;
-      expect(DENIAL_LINES.some((l) => denial.text.startsWith(l.split('{')[0]))).toBe(true);
+      const denial = callOn(ring, j, action.held, after.t, after.acts, at(3));
+      expect(denies(denial.text)).toBe(true);
       expect(denial.names).toBeNull();
       expect(denial.confirms).toEqual([]);
+      // nothing to deny before the member has been talked to
+      expect(denies(callOn(ring, j, action.held, after.t, [], at(3)).text)).toBe(false);
+      if (!calm.answer.names) {
+        calmer++;
+        expect(denies(callOn(ring, j, action.held, calm.after.t, calm.after.acts, at(0)).text)).toBe(false);
+      }
     }
     expect(lied).toBeGreaterThan(0);
     // the step the history gives is the one the member lies at
-    expect(more).toBeGreaterThan(0);
+    expect(calmer).toBeGreaterThan(0);
+  });
+
+  it('denies a lie told in the history the page saved', () => {
+    for (let caseSeed = 0; caseSeed < 20; caseSeed++) {
+      const r = buildRing(city, pop, caseSeed);
+      for (const m of r.members) {
+        const { action, answer, after } = confrontWith(r, m);
+        if (!answer.names) continue;
+        const j = lieTarget(city, pop, r, m)!;
+        expect(denies(callOn(r, j, action.held, after.t, after.acts).text)).toBe(true);
+        expect(denies(callOn(r, j, action.held, after.t, action.acts).text)).toBe(false);
+        return;
+      }
+    }
+    throw new Error('nobody lied on a quiet day');
   });
 
   it('wins only for the one in charge, with a confirmed clue for every link', () => {
