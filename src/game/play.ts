@@ -142,7 +142,7 @@ function search(city: City, pop: Population, ring: Ring, plotId: string, dwellin
   const pi = plotIndex(city, pop, plotId);
   const indices = known.map((id) => personIndex(city, pop, id)).filter((i) => i >= 0);
   if (!hasCause(pop, ring, pi, dwelling, indices)) return { refused: 'You have no cause to search here: nothing you know points at anyone who lives in this home.' };
-  const things: (typeof view.things[number] & { clue?: string })[] = [...view.things];
+  const things: (typeof view.things[number] & { clue?: string; taken?: true })[] = [...view.things];
   const roomOf = (owner: number): string => (view.rooms.find((r) => r.sleeps.includes(owner)) ?? view.rooms[0]).id;
   /** Among their things, not at the end of the list. */
   const put = (thing: (typeof things)[number]): void => {
@@ -154,8 +154,10 @@ function search(city: City, pop: Population, ring: Ring, plotId: string, dwellin
     put({ room: roomOf(c.owner), what: c.what, owner: c.owner, clue: c.id });
     return noteOf(city, pop, c);
   });
-  const taken = cluesAt(city, pop, ring, pi, dwelling).find((c) => !left.some((l) => l.id === c.id));
-  if (taken) put({ room: roomOf(taken.owner), what: TAKEN_LINES[taken.owner % TAKEN_LINES.length], owner: taken.owner });
+  // one sign for each person whose clues are gone
+  for (const owner of new Set(cluesAt(city, pop, ring, pi, dwelling).filter((c) => !left.some((l) => l.id === c.id)).map((c) => c.owner))) {
+    put({ room: roomOf(owner), what: TAKEN_LINES[owner % TAKEN_LINES.length], owner, taken: true });
+  }
   return { ...view, things, clues };
 }
 

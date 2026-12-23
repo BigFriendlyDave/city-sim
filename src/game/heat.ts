@@ -87,7 +87,8 @@ export function alarmAt(city: City, pop: Population, ring: Ring, acts: Act[], t:
     if (a.kind === 'premises') {
       const b = city.businesses.findIndex((x) => x.id === a.target);
       if (b < 0) return 0;
-      if (movedAt !== null) for (const m of ring.members) if (pop.work[m] === b) held.add(m);
+      // only those whose clues did move are there to be held
+      if (movedAt !== null) for (const m of ring.members) if (pop.work[m] === b && !kept.has(homeKey(m))) held.add(m);
       // base alone, whoever works there: cover, as for any talk or search
       return tally(a, b, 0);
     }

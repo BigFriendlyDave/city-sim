@@ -172,6 +172,7 @@ async function caseCheck(page, base, scratch, errors) {
     await page.click('#floorplan .fpclose');
     return n;
   };
+  let takenShown = 0;
   const searchHome = async (who) => {
     await travelTo(who.plotId);
     await ensureDay();
@@ -179,6 +180,7 @@ async function caseCheck(page, base, scratch, errors) {
     await press(`#caseplot button.search[data-dwelling="${who.dwelling}"]`);
     await page.waitForSelector('#floorplan:not([hidden]) .fpplan svg', { timeout: 60000 });
     const marked = await page.locator('#floorplan .cluetag').count();
+    takenShown = await page.locator('#floorplan .takenline').count();
     const n = await holdShown();
     assert(n === 0 || marked > 0, 'clue things are marked');
     return n;
@@ -234,6 +236,7 @@ async function caseCheck(page, base, scratch, errors) {
     await searchHome(lower);
     if (!Object.values((await state()).clues).some((c) => c.owner.id === lower.id)) {
       console.log('nothing left at home, searching at work:', lower.name);
+      assert(takenShown > 0, 'the home says something was taken away');
       await searchWork(await workOf(lower.id));
     }
     const s = await state();
@@ -311,6 +314,46 @@ async function caseCheck(page, base, scratch, errors) {
   await page.screenshot({ path: path.join(scratch, 'notebook2.png') });
   assert(errors.length === 0, 'page errors during the case: ' + errors.join('; '));
   console.log('case won on', await text('#casetime'));
+
+  // moved clues are said where they can be seen: a new case, with a loud first day written into its history
+  await press('#casenew');
+  const quiet = await state();
+  const chain = (await page.evaluate(() => window.__debug.case.ring())).chain;
+  await page.evaluate((known) => {
+    const k = Object.keys(localStorage).find((x) => x.startsWith('city-sim:case:'));
+    const s = JSON.parse(localStorage.getItem(k));
+    // everyone up the chain is known of, so that their homes can be searched
+    for (const m of known.slice(1)) s.people[m.id] = { name: m.name, plotId: m.plotId, how: 'clue' };
+    // forty other homes searched on day 1: enough for the ring to move its clues at 07:00
+    const theirs = new Set(known.map((m) => m.plotId));
+    const homes = window.__city.plots.filter((p) => p.type === 'tenement' && !theirs.has(p.id) && p.dwellings >= 1).slice(0, 40);
+    s.acts = homes.map((p) => ({ t: 10 * 60, kind: 'search', target: `${p.id}|0` }));
+    s.t = 1440 + 8 * 60;
+    localStorage.setItem(k, JSON.stringify(s));
+  }, chain);
+  await page.reload();
+  await page.waitForFunction(() => window.__cityReady === true, null, { timeout: 120000 });
+  await page.click('#casebtn');
+  await page.waitForSelector('#casepanel:not([hidden]) #casetime', { timeout: 120000 });
+  await idle();
+  assert((await state()).file.start.id === quiet.file.start.id, 'the same case is taken up');
+  let emptied = null;
+  for (const who of chain) {
+    await travelTo(who.plotId);
+    await ensureDay();
+    await openPlot(who.plotId);
+    await press(`#caseplot button.search[data-dwelling="${who.dwelling}"]`);
+    await page.waitForSelector('#floorplan:not([hidden]) .fpplan svg', { timeout: 60000 });
+    const side = await text('#floorplan .fpside');
+    if (side.includes(`Something has been taken away (from ${who.name}’s things)`)) { emptied = side; break; }
+    await page.click('#floorplan .fpclose');
+  }
+  assert(emptied, 'a member with a job has the sign under Clues');
+  assert(!emptied.includes('Nothing here that points anywhere'), 'and not contradicted');
+  assert((await page.locator('#floorplan .belongings li', { hasText: 'taken away' }).count()) > 0, 'its room is selected');
+  await frames(page);
+  await page.screenshot({ path: path.join(scratch, 'taken.png') });
+  await page.click('#floorplan .fpclose');
 
   // a save whose first contact the city no longer gives is dropped
   await page.evaluate(() => {

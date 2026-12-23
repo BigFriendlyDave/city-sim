@@ -83,6 +83,14 @@ describe('heat', () => {
     expect(rise([search(on(2), who)])).toBe(blind);
   });
 
+  it('marks nobody held by a premises search whose clues stayed at home, beyond what the home search did', () => {
+    const who = ring.members.find((i) => pop.work[i] >= 0)!;
+    const before = [search(on(1), who), ...strangers.slice(0, 32).map((i) => search(on(1), i)), talk(on(2, 8), strangers[40])];
+    const premises: Act = { t: on(2), kind: 'premises', target: city.businesses[pop.work[who]].id };
+    const rise = (extra: Act[]): number => heat([...before, ...extra, talk(on(2, 12), who)], on(3)) - heat([...before, ...extra], on(3));
+    expect(rise([premises])).toBe(rise([]));
+  });
+
   it('adds a little for searching any premises, once a day for each business, and counts the day as busy', () => {
     const premises = (b: number, d = 1, h = 10): Act => ({ t: on(d, h), kind: 'premises', target: city.businesses[b].id });
     const memberFirm = pop.work[ring.members.find((i) => pop.work[i] >= 0)!];

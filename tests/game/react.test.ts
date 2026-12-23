@@ -101,6 +101,54 @@ describe('staying out', () => {
   });
 });
 
+describe('occasional absences', () => {
+  const four = generateCity(4, { size: 4000 });
+  const worlds = [[city, pop], [four, buildPopulation(four)]] as const;
+  /** The times of day at which a member can be extra away, and one by day. */
+  const CALLS = [7 * 60 + 30, 12 * 60, 18 * 60 + 30, 20 * 60, 22 * 60 + 30];
+
+  it('never makes being away on a call proof of membership', () => {
+    for (const [c, p] of worlds) {
+      const cases = Array.from({ length: 10 }, (_, k) => buildRing(c, p, k));
+      // every seventh adult stands for the rest of the city
+      const others = Array.from({ length: p.count }, (_, i) => i).filter((i) => i % 7 === 0 && p.age[i] >= 18);
+      for (const call of CALLS) {
+        const away = (i: number, r: Ring, step: number, d: number): boolean => {
+          const w = whereIs(c, p, i, d * DAY + call, { ring: r, step, since: null });
+          return w !== (p.work[i] >= 0 && call === 12 * 60 && d % 7 < 5 ? 'work' : 'home');
+        };
+        const rest = [0, 0];
+        for (let d = 0; d < 7; d++) for (const i of others) { rest[1]++; if (away(i, cases[0], 0, d)) rest[0]++; }
+        const nonMembers = rest[0] / rest[1];
+        for (const step of [1, 2, 3]) {
+          let gone = 0, all = 0;
+          for (const r of cases) for (const i of r.members) for (let d = 0; d < 7; d++) { all++; if (away(i, r, step, d)) gone++; }
+          const members = gone / all;
+          console.log(`away at ${call / 60}h, seed ${c.seed}, step ${step}: members ${(100 * members).toFixed(1)}%, others ${(100 * nonMembers).toFixed(1)}%`);
+          expect(nonMembers).toBeGreaterThan(0);
+          expect(members / nonMembers, `seed ${c.seed} step ${step} at ${call}`).toBeLessThanOrEqual(4);
+        }
+      }
+    }
+  }, 60_000);
+
+  it('has at least one in ten of the rest away some morning of a week, between 07:00 and 09:00', () => {
+    for (const [c, p] of worlds) {
+      const cases = Array.from({ length: 10 }, (_, k) => buildRing(c, p, k));
+      const others = Array.from({ length: p.count }, (_, i) => i).filter((i) => i % 7 === 0 && p.age[i] >= 18 && !cases.some((r) => r.level.has(i)));
+      const some = others.filter((i) => Array.from({ length: 7 }, (_, d) => whereIs(c, p, i, d * DAY + 7 * 60 + 30)).includes('out'));
+      expect(some.length / others.length).toBeGreaterThanOrEqual(0.1);
+    }
+  }, 60_000);
+
+  it('keeps children in, and the night', () => {
+    for (let i = 0; i < pop.count; i += 7) for (let d = 0; d < 7; d++) {
+      expect(whereIs(city, pop, i, d * DAY + 23 * 60 + 30)).toBe('home');
+      if (pop.age[i] < 18) expect(whereIs(city, pop, i, d * DAY + 7 * 60 + 30)).toBe('home');
+    }
+  });
+});
+
 describe('moved clues', () => {
   const movers = ring.members.filter((i) => pop.work[i] >= 0);
   const clueIds = (i: number): string[] => cluesAt(city, pop, ring, pop.plot[i], pop.dwelling[i]).filter((c) => c.owner === i).map((c) => c.id);
@@ -131,11 +179,28 @@ describe('moved clues', () => {
     expect(view.clues.filter((c) => c.owner.id === id(worker))).toEqual([]);
     const signs = view.things.filter((t) => TAKEN_LINES.includes(t.what));
     expect(signs.length).toBeGreaterThan(0);
+    expect(signs.every((s) => s.taken === true)).toBe(true);
     expect(signs.every((s) => s.clue === undefined && view.rooms.some((r) => r.id === s.room))).toBe(true);
     expect(found(ask(ring, q)).things.filter((t) => TAKEN_LINES.includes(t.what))).toEqual([]);
     // nothing moves in the home of someone outside the ring
     const other = strangers[0];
     expect(cluesAt(city, pop, ring, pop.plot[other], pop.dwelling[other], maxed())).toEqual([]);
+  });
+
+  it('leaves one sign for each person whose things were moved, however many share the home', () => {
+    let shared = 0;
+    for (let c = 0; c < 200; c++) {
+      const r = buildRing(city, pop, c);
+      const movedIn = r.members.filter((i) => pop.work[i] >= 0 && cluesAt(city, pop, r, pop.plot[i], pop.dwelling[i]).some((x) => x.owner === i));
+      for (const i of movedIn) {
+        const there = movedIn.filter((m) => homeOf(m) === homeOf(i));
+        if (there.length < 2) continue;
+        const view = found(ask(r, { kind: 'search', ...home(i), identified: there.map(id), t: on(2), acts: [] }, maxed()));
+        expect(view.things.filter((t) => t.taken).map((t) => t.owner).sort()).toEqual([...there].sort());
+        shared++;
+      }
+    }
+    expect(shared).toBeGreaterThan(0);
   });
 
   it('shows nothing moved in the answer to the day that caused it', () => {

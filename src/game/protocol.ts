@@ -65,7 +65,7 @@ export interface ClueNote {
 
 export type SearchAnswer =
   | { refused: string; mood: string }
-  | (Omit<HomeView, 'things'> & { things: (Thing & { clue?: string })[]; clues: ClueNote[]; mood: string });
+  | (Omit<HomeView, 'things'> & { things: (Thing & { clue?: string; taken?: true })[]; clues: ClueNote[]; mood: string });
 
 export interface StaffAnswer { total: number; people: { id: string; name: string; jobTitle: string }[]; identified: Identified[]; mood: string }
 

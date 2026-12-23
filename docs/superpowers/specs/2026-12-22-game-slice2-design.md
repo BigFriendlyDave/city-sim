@@ -29,6 +29,7 @@ claude.ai. Balance numbers are therefore the builder's call, and the user will t
 - **The ring's reactions** grow with heat:
   1. **Staying out.** Ring members are in less: they are away more often in the evenings and in the 07:00–09:00
      window.
+     - ordinary people also have occasional early and evening absences, so an absence is never proof (final review)
   2. **Moving clues.** A member whose home clues the player has not yet found moves them to their workplace. A search
      of the home then shows signs that something was taken away. The workplace can be searched with cause: someone the
      player knows works there. That is a new "Search premises" action, taking 60 minutes.

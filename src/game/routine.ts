@@ -2,12 +2,13 @@ import { deriveSeed } from '../core/rng';
 import type { City } from '../model/types';
 import { OCC_INFANT, OCC_PUPIL, OCC_STUDENT, OCC_WORKER } from '../people/types';
 import type { Population } from '../people/types';
-import { awayExtra, skippedTown } from './react';
+import { awayExtra, skippedTown, slotAt } from './react';
 import type { Ring } from './types';
 
 // Where a person is at a given minute of game time (minutes since day 1 00:00; day 1 is a Monday). Nothing is stored:
 // each person's habits are a hash of the city seed and their index.
-// Everyone is at home at night, from 23:00 to 07:00.
+// Everyone is at home at night, from 23:00 to 07:00. Adults also miss the odd early morning or evening, so that
+// nobody's absence is proof of anything.
 
 export type Whereabouts = 'home' | 'work' | 'school' | 'out';
 
@@ -20,10 +21,15 @@ const habit = (city: City, i: number, label: string, n: number): number =>
 
 /** Where person i is; `react` is how an alarmed ring changes that for its members. */
 export function whereIs(city: City, pop: Population, i: number, t: number, react?: { ring: Ring; step: number; since: number | null }): Whereabouts {
-  if (!react) return habitually(city, pop, i, t);
-  if (skippedTown(react.ring, t, react.since) === i) return 'out';
+  if (react && skippedTown(react.ring, t, react.since) === i) return 'out';
   const at = habitually(city, pop, i, t);
-  return at === 'home' && awayExtra(react.ring, i, react.step, t) ? 'out' : at;
+  return at === 'home' && (occasionallyOut(city, pop, i, t) || (react && awayExtra(react.ring, i, react.step, t))) ? 'out' : at;
+}
+
+/** An adult's own absences: each has a rate of 1, 2 or 3 of the week's fourteen mornings and evenings. */
+function occasionallyOut(city: City, pop: Population, i: number, t: number): boolean {
+  const slot = slotAt(t);
+  return slot !== null && pop.age[i] >= 18 && habit(city, i, `away:${Math.floor(t / DAY)}:${slot}`, 14) < 1 + habit(city, i, 'absences', 3);
 }
 
 function habitually(city: City, pop: Population, i: number, t: number): Whereabouts {

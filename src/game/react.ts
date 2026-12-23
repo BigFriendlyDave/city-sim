@@ -34,15 +34,23 @@ export function reactionAt(city: City, pop: Population, ring: Ring, acts: Act[],
 const roll = (ring: Ring, label: string): number =>
   deriveSeed((deriveSeed(ring.citySeed, 'react') ^ Math.imul(ring.caseSeed + 1, 0x9e3779b1)) >>> 0, label);
 
-/** On how many mornings and evenings in seven a member stays out, by mood step. */
-const OUT_IN_SEVEN = [0, 2, 4, 5] as const;
+/** The stretch of the day in which people can be unexpectedly out: 07:00 to 09:00, or 18:00 to 23:00. */
+export function slotAt(t: number): 'morning' | 'evening' | null {
+  const m = t % DAY;
+  return m >= 7 * 60 && m < 9 * 60 ? 'morning' : m >= 18 * 60 && m < 23 * 60 ? 'evening' : null;
+}
 
-/** Is member i out at a time they would otherwise be home: 07:00 to 09:00, or 18:00 to 23:00? */
+/**
+ * On how many mornings and evenings in fourteen a member stays out on top of their own absences (see routine.ts), by
+ * mood step. Low enough that a member is never much more than three and a half times as likely to be out as anyone.
+ */
+const OUT_IN_FOURTEEN = [0, 2, 5, 6] as const;
+
+/** Is member i kept out by the ring's alarm at a time they would otherwise be home? */
 export function awayExtra(ring: Ring, i: number, step: number, t: number): boolean {
   if (!ring.level.has(i)) return false;
-  const m = t % DAY;
-  const slot = m >= 7 * 60 && m < 9 * 60 ? 'morning' : m >= 18 * 60 && m < 23 * 60 ? 'evening' : null;
-  return slot !== null && roll(ring, `out:${i}:${Math.floor(t / DAY)}:${slot}`) % 7 < OUT_IN_SEVEN[step];
+  const slot = slotAt(t);
+  return slot !== null && roll(ring, `out:${i}:${Math.floor(t / DAY)}:${slot}`) % 14 < OUT_IN_FOURTEEN[step];
 }
 
 /** Has member i moved the clues in their home to where they work? */
