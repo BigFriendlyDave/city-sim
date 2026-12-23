@@ -160,3 +160,16 @@ describe('saving', () => {
     for (const x of broken) expect(load(JSON.stringify(x), 7, 4000), JSON.stringify(x).slice(0, 80)).toBeNull();
   });
 });
+
+describe('where a clue was found', () => {
+  it('marks a premises clue with the business, and no other', () => {
+    const premises = record(start(), { kind: 'premises', businessId: 'b', identified: [], t: 540, acts: [] },
+      { label: 'Somewhere Works', clues: [note('p1', 'a', 'b'), note('p2', 'a', 'c')] } as never);
+    expect(premises.clues.p1.at).toBe('Somewhere Works');
+    expect(premises.clues.p2.at).toBe('Somewhere Works');
+    const home = searched(start(), note('h1', 'a', 'b'), note('h2', 'a', 'c'));
+    expect('at' in home.clues.h1 || 'at' in home.clues.h2).toBe(false);
+    expect(load(save(premises), 7, 4000)).toEqual(premises);
+    expect(load(save({ ...premises, clues: { p1: { ...premises.clues.p1, at: 3 as never } } }), 7, 4000)).toBeNull();
+  });
+});

@@ -38,10 +38,11 @@ export interface UIHooks {
   /** The toolbar's Case button: open or close the case panel. */
   toggleCase(): void;
   /**
-   * A building panel's staff list is asked for. Null when no case is under way: it is free. Otherwise the case's own
-   * staff list, which takes time: resolves false if it was refused.
+   * A building panel's staff list is about to be shown. Null when there is no case to ask. While a case is in progress,
+   * whether or not its panel is open, a list read where the detective is takes time and settles clues (the case's own
+   * staff list); one read from elsewhere is free and settles nothing.
    */
-  caseStaff(businessId: string): Promise<boolean> | null;
+  caseStaff(businessId: string): Promise<StaffRead> | null;
   /** A building panel has an empty box for the case (both null when that panel is gone). */
   casePlot(plot: Plot | null, box: HTMLElement | null): void;
 }
@@ -65,6 +66,9 @@ export interface UI {
   /** A searched home's floor plan, with the clue things marked. */
   showSearch(search: HomeSearch): void;
 }
+
+/** What came of asking for a staff list during a case: 'free' when no case is in progress after all. */
+export type StaffRead = { how: 'free' | 'remote' | 'read' } | { how: 'refused'; reason: string };
 
 export interface HomeSearch {
   plotId: string;
@@ -504,17 +508,18 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
           if (seq !== panelSeq) return;
           if (a.total === 0) { count.textContent = 'no staff'; return; }
           count.textContent = '';
-          let paid = false;
           const toggle = link(staffLabel(a.total), 'staff', () => {
-            const cost = staff.hidden && !paid ? hooks.caseStaff(b.id) : null;
-            if (!cost) { staff.hidden = !staff.hidden; return; }
-            void cost.then((read) => {
-              if (seq !== panelSeq || !read) return;
-              paid = true;
-              staff.hidden = false;
+            const asked = staff.hidden ? hooks.caseStaff(b.id) : null;
+            if (!asked) { staff.hidden = !staff.hidden; said.hidden = true; return; }
+            void asked.then((r) => {
+              if (seq !== panelSeq) return;
+              said.textContent = r.how === 'remote' ? 'Go there to read it properly — only a list read on the spot settles a clue.'
+                : r.how === 'refused' ? r.reason : '';
+              said.hidden = !said.textContent;
+              staff.hidden = r.how === 'refused';
             });
           });
-          toggle.title = 'During a case, reading a staff list takes 30 minutes';
+          toggle.title = 'During a case, a list read on the spot takes 30 minutes';
           count.append(toggle);
           for (const p of a.people) {
             const s = el('li');
@@ -527,7 +532,9 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
           count.textContent = 'staff unavailable';
         });
       });
-      li.append(staff);
+      const said = el('p', undefined, 'note staffsaid');
+      said.hidden = true;
+      li.append(said, staff);
       ul.append(li);
     }
     const h = el('h3'); h.textContent = 'Businesses';

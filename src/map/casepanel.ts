@@ -10,7 +10,7 @@ import type { Journey } from '../transit/planner';
 import { caseKey } from './casekey';
 import { businessesOf } from './plotinfo';
 import { journeyRows } from './transit';
-import type { HomeSearch } from './ui';
+import type { HomeSearch, StaffRead } from './ui';
 
 // The case on the page: the case panel (clock, accusation, notebook) and the case's part of a building panel (going
 // there, and what can be done on the spot). All it knows is the player's state and the worker's answers.
@@ -33,7 +33,7 @@ export interface CasePanel {
   renderPlot(plot: Plot | null, box: HTMLElement | null): void;
   state(): CaseState | null;
   /** A staff list asked for from the building panel: see UIHooks.caseStaff. */
-  staffList(businessId: string): Promise<boolean> | null;
+  staffList(businessId: string): Promise<StaffRead>;
   destroy(): void;
 }
 
@@ -79,7 +79,6 @@ interface PlotView {
   journey?: Journey | null | 'planning';
   homes?: { label: string; dwelling: number; people: { id: string }[] }[];
   who?: WhoAnswer;
-  staff: Record<string, StaffAnswer>;
   said?: TalkAnswer;
 }
 
@@ -107,6 +106,9 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
   let moodDay: number | null = null;
   /** Where the notebook's people work, by person id: null while being asked, and for those with no job. */
   const jobs = new Map<string, string | null>();
+  let jobsAsked = 0;
+  /** The staff lists read since the detective got here, by business id: reading one again takes no time. */
+  const visit = new Map<string, StaffAnswer>();
   /** The saved case's ring is not the one this city now gives: the save is dropped and only a new case is offered. */
   let stale: number | null = null;
   let staleWhy = 'This case no longer matches the city; start a new case.';
@@ -235,6 +237,7 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
       const file = await deps.game({ kind: 'newCase', caseSeed });
       if (dead) return;
       commit(newState(file, city.seed, size));
+      visit.clear();
       moodDay = null;
       mood = '';
       stale = null;
@@ -258,7 +261,7 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
   function syncView(): void {
     if (!plot) { view = null; return; }
     if (view?.plotId !== plot.id) {
-      view = { plotId: plot.id, staff: {} };
+      view = { plotId: plot.id };
       deps.drawRoute(null);
     }
   }
@@ -291,6 +294,7 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
   function doTravel(v: PlotView, j: Journey): void {
     act(async (now) => {
       commit(travel(now, v.plotId, centre(plots.get(v.plotId)!), j.minutes));
+      visit.clear();
       v.journey = undefined;
       v.said = undefined;
       deps.drawRoute(null);
@@ -338,6 +342,7 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
 
   /** Open a searched place's plan, where its clues can be noted. */
   function showFound(found: Omit<HomeSearch, 'held' | 'hold'>, clues: ClueNote[]): void {
+    const at = found.premises ? found.view.label : undefined;
     const caseSeed = s!.file.caseSeed;
     deps.showSearch({
       ...found,
@@ -345,25 +350,30 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
       hold: (id) => {
         const c = clues.find((x) => x.id === id);
         if (dead || !c || s!.file.caseSeed !== caseSeed) return;
-        commit(hold(s!, c));
+        commit(hold(s!, c, at));
         render();
       },
     });
   }
 
-  /** Read a staff list; false if refused. Away from the business it pins nobody: a clue is settled by going there. */
-  async function readStaff(v: PlotView, businessId: string): Promise<boolean> {
-    let read = false;
-    await act(async (now) => {
-      const here = v.plotId === now.plotId;
-      const action = { kind: 'staff', businessId, held: here ? Object.keys(now.clues) : [], t: now.t, acts: now.acts } as const;
+  /** Read a staff list on the spot. The first time since getting here takes time; after that it takes none. */
+  async function readStaff(businessId: string): Promise<StaffRead> {
+    let out: StaffRead = { how: 'refused', reason: '' };
+    await run(async () => {
+      const again = visit.has(businessId);
+      if (!again && !allowed()) { out = { how: 'refused', reason: message }; return; }
+      const now = s!;
+      const action = { kind: 'staff', businessId, held: Object.keys(now.clues), t: now.t, acts: now.acts } as const;
       const answer = await deps.game(action);
       if (dead) return;
-      commit(record(s!, action, answer));
-      if (here) v.staff[businessId] = answer;
-      read = true;
+      const next = record(now, action, answer);
+      // read before: what it settles with the clues now held is noted, and that is all
+      commit(again ? { ...now, people: next.people, clues: next.clues } : next);
+      visit.set(businessId, answer);
+      out = { how: 'read' };
+      if (!again) await refreshWho();
     });
-    return read;
+    return out;
   }
 
   /** Ask where the notebook's people work, so that a premises search is offered only where there is cause. */
@@ -371,9 +381,12 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
     const missing = ids.filter((id) => !jobs.has(id));
     if (!missing.length) return;
     for (const id of missing) jobs.set(id, null);
+    jobsAsked++;
+    panel.dataset.jobs = '';
+    const answered = (): void => { if (!--jobsAsked) delete panel.dataset.jobs; };
     Promise.all(missing.map((id) => deps.workplace(id).then((b) => { jobs.set(id, b); })))
-      .then(() => { if (!dead) renderBox(); })
-      .catch(() => { for (const id of missing) jobs.delete(id); }); // asked again when the panel is next drawn
+      .then(() => { answered(); if (!dead) renderBox(); })
+      .catch(() => { answered(); for (const id of missing) jobs.delete(id); }); // asked again when the panel is next drawn
   }
 
   function whoList(v: PlotView, who: WhoAnswer): HTMLElement {
@@ -416,7 +429,6 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
     if (message && where === 'box' && (can.ok || message !== can.reason)) box.append(note(message, 'note warn'));
 
     if (v.plotId !== s.plotId) {
-      if (businessesOf(city, v.plotId).length) box.append(note('Reading a staff list takes 30 minutes.'));
       box.append(button('Go here', () => goHere(v), { cls: 'gobtn', disabled: !can.ok }));
       if (v.journey === 'planning') box.append(note('Planning…'));
       else if (v.journey !== undefined) {
@@ -462,9 +474,9 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
       if (firms.some((b) => !worked.has(b.id))) box.append(note('You have no cause to search premises unless someone you know of works there.'));
       for (const b of firms) {
         box.append(el('p', {}, `${b.name} `,
-          button('Staff list', () => void readStaff(v, b.id), { cls: 'staffbtn', disabled: !can.ok, data: { business: b.id } }), ' ',
+          button('Staff list', () => void readStaff(b.id), { cls: 'staffbtn', disabled: !can.ok, data: { business: b.id } }), ' ',
           button('Search premises', () => searchPremises(v, b.id), { cls: 'premisesbtn', disabled: !can.ok || !worked.has(b.id), data: { business: b.id } })));
-        const list = v.staff[b.id];
+        const list = visit.get(b.id);
         if (!list) continue;
         const ul = el('ul', { cls: 'stafflist' });
         for (const p of list.people) ul.append(el('li', {}, personLink(p.id, p.name), ` — ${p.jobTitle}${s.people[p.id] ? ' ✓' : ''}`));
@@ -514,12 +526,12 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
   }
 
   function clueRow(now: CaseState, c: CaseState['clues'][string]): HTMLLIElement {
-    const li = el('li', {}, `“${c.what}” — ${c.owner.name}’s home. `);
+    const li = el('li', {}, `“${c.what}” — ${c.at === undefined ? `${c.owner.name}’s home` : `back room at ${c.at} (${c.owner.name}’s)`}. `);
     const means = c.about?.id ?? c.target;
     if (c.about) li.append('Names ', personLink(c.about.id, c.about.name), '. ');
     else if (c.target) li.append('Means ', personLink(c.target, now.people[c.target]?.name ?? c.target), '. ');
     else if (c.firm !== null) {
-      li.append(`Who? Read the staff list at ${c.firm}`);
+      li.append(`Who? Go to ${c.firm} and read its staff list`);
       city.businesses.filter((b) => b.name === c.firm).forEach((b, i) => li.append(i ? ', ' : ': ', plotLink(b.plotId)));
       li.append('. ');
     } else if (c.address) li.append('Who? Visit ', plotLink(c.address.plotId, c.address.label), ' when they are in, and check Who’s in. ');
@@ -532,9 +544,9 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
     const nb = el('div', { id: 'notebook' }, el('h3', { text: 'Notebook' }), graph(now));
     const ties = el('ul', { cls: 'ties' });
     for (const t of provenTies(now)) {
-      const a = now.people[t.a], b = now.people[t.b];
+      const a = now.people[t.a], b = now.people[t.b], at = now.clues[t.clue].at;
       ties.append(el('li', {}, personLink(t.b, b.name), ' — tied to ', personLink(t.a, a.name),
-        el('span', { cls: 'note', text: ` (${HOW[b.how]}; clue at ${a.name}’s home, confirmed by testimony)` })));
+        el('span', { cls: 'note', text: ` (${HOW[b.how]}; ${at === undefined ? `clue at ${a.name}’s home` : `${a.name}’s clue — back room at ${at}`}, confirmed by testimony)` })));
     }
     nb.append(el('h3', { text: 'Proven ties' }), ties.childElementCount ? ties : note('None yet.'));
 
@@ -642,9 +654,12 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
       renderBox();
     },
     state: () => s,
-    staffList(businessId) {
-      if (panel.hidden || !s || s.over !== null || !view) return null;
-      return readStaff(view, businessId);
+    async staffList(businessId) {
+      await ready.catch(() => {}); // a saved case is known to stand, or not, only once the worker has its ring
+      if (dead || !s || s.over !== null) return { how: 'free' };
+      // from elsewhere nothing is settled and nothing is spent: a clue is settled by going there
+      if (city.businesses.find((b) => b.id === businessId)?.plotId !== s.plotId) return { how: 'remote' };
+      return readStaff(businessId);
     },
     destroy() {
       dead = true;

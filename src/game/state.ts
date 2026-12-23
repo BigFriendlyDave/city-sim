@@ -11,6 +11,8 @@ export interface HeldClue extends ClueNote {
   /** The id of the person a partial clue has been found to mean, once seen on a staff list or at an address. */
   target: string | null;
   confirmed: boolean;
+  /** The business in whose back room it was found; absent for a clue found at its owner's home. */
+  at?: string;
 }
 
 export interface CaseState {
@@ -92,9 +94,9 @@ function pin(s: CaseState, found: WhoAnswer['identified'], how: How): CaseState 
   return s;
 }
 
-/** Note a clue found in a home, and the people it names in full. */
-export function hold(s: CaseState, c: ClueNote): CaseState {
-  if (!s.clues[c.id]) s = { ...s, clues: { ...s.clues, [c.id]: { ...c, target: null, confirmed: false } } };
+/** Note a clue found in a home, or in the back room of the business `at`, and the people it names in full. */
+export function hold(s: CaseState, c: ClueNote, at?: string): CaseState {
+  if (!s.clues[c.id]) s = { ...s, clues: { ...s.clues, [c.id]: { ...c, target: null, confirmed: false, ...(at === undefined ? {} : { at }) } } };
   s = learn(s, c.owner, 'clue');
   return c.about ? learn(s, c.about, 'clue') : s;
 }
@@ -127,7 +129,8 @@ export function record<A extends Exclude<GameAction, { kind: 'newCase' }>>(s: Ca
       if ('refused' in a) return s;
       const q = action as Extract<GameAction, { kind: 'search' | 'premises' }>;
       const target = q.kind === 'premises' ? q.businessId : `${q.plotId}|${q.dwelling}`;
-      return advance(a.clues.reduce(hold, did(s, q.kind, target)), SEARCH);
+      const at = q.kind === 'premises' ? a.label : undefined;
+      return advance(a.clues.reduce((out, c) => hold(out, c, at), did(s, q.kind, target)), SEARCH);
     }
     case 'accuse': return (answer as Verdict).won ? { ...s, over: 'won' } : advance(s, WRONG);
     default: return s;
@@ -185,6 +188,7 @@ const isState = shape({
   clues: dictOf(shape({
     id: str, what: str, owner: shape(person), about: orNull(shape(person)), firm: orNull(str),
     address: orNull(shape({ plotId: str, dwelling: int, label: str })), target: orNull(str), confirmed: bool,
+    at: (x) => x === undefined || str(x),
   })),
   log: listOf(shape({ t: int, from: shape(person), text: str })),
   acts: listOf(shape({ t: int, kind: oneOf('talk', 'search', 'staff', 'premises'), target: str })),

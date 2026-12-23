@@ -360,7 +360,8 @@ const ui = createUI(document.getElementById('app')!, {
     if (armed) { void import('./map/streetview'); void import('./street/walk'); } // warm the chunks
     return armed;
   },
-  caseStaff: (id) => caseNow?.staffList(id) ?? null,
+  // a saved case counts before its panel has been opened, or even loaded
+  caseStaff: (id) => (casePanel ?? (hasSavedCase() ? loadCase() : null))?.then((p) => p.staffList(id)) ?? null,
   toggleCase: () => {
     if (!city) { showNotice('The city is still being made'); return; }
     if (caseNow) caseNow.toggle();
@@ -405,11 +406,13 @@ function loadCase(): Promise<CasePanel> | null {
   return casePanel;
 }
 
+function hasSavedCase(): boolean {
+  try { return !!city && localStorage.getItem(caseKey(city.seed, size)) !== null; } catch { return false; /* no storage */ }
+}
+
 /** A saved case is taken up again as soon as its city is back. */
 function resumeCase(c: City) {
-  let saved = false;
-  try { saved = localStorage.getItem(caseKey(c.seed, size)) !== null; } catch { /* no storage: nothing to resume */ }
-  if (saved) void loadCase()?.catch(() => {});
+  if (hasSavedCase()) void loadCase()?.catch(() => {});
 }
 
 function planJourney(from: SearchResult, to: SearchResult) {
