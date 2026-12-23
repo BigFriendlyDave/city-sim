@@ -123,7 +123,7 @@ The `station_entrance` transfer's road node is the entrance building's door node
 
 - **No overlap:** for seeds 1, 2, 4 and 1211232 at sizes 3000, 4000 and 15000, every subway and low-level station has exactly one entrance building, within 60 m (or the widened reach) of its platform, and no plot footprint overlaps another.
 - **Regression:** seed 1211232, Glenfield underground's entrance is a building, and no station marker position falls inside a home plot.
-- **Tenement share:** at least one tenement-district station uses a tenement entrance and at least one suburban station uses `subway_entrance`, at 15000. The tenement keeps its flats above.
+- **Tenement share:** at least one tenement-district station uses a tenement entrance and at least one suburban station uses `underground_entrance`, at 15000. The tenement keeps its flats above.
 - **Workplace:** each entrance has a `station` business with 3–8 staff.
 - **Journeys:** journey planner tests still pass, with walking to the entrance building.
 - **e2e:** the map shows the subway marker on its entrance building, and the street view at an entrance shows the sign.
