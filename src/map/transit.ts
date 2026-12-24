@@ -199,7 +199,8 @@ function walkStyle(ctx: CanvasRenderingContext2D): void {
 
 /**
  * An underground station's platform is apart from its entrance building: where a ride starts or ends there, the way on
- * foot goes through the door (walk end, door, platform). A change of train stays below ground.
+ * foot is joined from the door to the platform (the planner's walks already end at the door, and time them there; door
+ * to platform is drawn but not timed). A change of train stays below ground.
  */
 function doorWays(city: City, j: Journey): Vec2[][] {
   const legs = j.legs.filter((l) => l.kind !== 'wait');
@@ -247,6 +248,11 @@ export function drawJourney(ctx: CanvasRenderingContext2D, cam: Camera, j: Journ
   walkStyle(ctx);
   for (const way of doorWays(city, j)) line(way);
   ctx.setLineDash([]);
+  // a journey that starts or ends on a train does so at the station's door
+  const moves = j.legs.filter((l) => l.kind !== 'wait');
+  const head = moves[0], tail = moves[moves.length - 1];
+  if (head?.kind === 'ride') first = entranceOf(city, head.board)?.at ?? first;
+  if (tail?.kind === 'ride') last = entranceOf(city, tail.alight)?.at ?? last;
   for (const p of [first, last]) {
     if (!p) continue;
     const q = cam.toScreen(p.x, p.y);

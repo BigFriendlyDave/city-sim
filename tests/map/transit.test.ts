@@ -348,6 +348,20 @@ describe('a journey drawn through a station\'s door', () => {
     void doorB;
   });
 
+  it('puts the journey\'s end dots at the doors, not the platforms', () => {
+    const { doorA, doorB, ride } = setup();
+    const cam = new Camera(city.size);
+    cam.resize(800, 600);
+    const arcs: [number, number][] = [];
+    const ctx = {
+      strokeStyle: '', fillStyle: '', lineWidth: 1, lineCap: '', lineJoin: '',
+      save() {}, restore() {}, closePath() {}, fill() {}, stroke() {}, setLineDash() {}, beginPath() {}, moveTo() {}, lineTo() {},
+      arc(x: number, y: number) { arcs.push([x, y]); },
+    };
+    drawJourney(ctx as unknown as CanvasRenderingContext2D, cam, { legs: [ride], minutes: 2 }, city);
+    expect(arcs).toEqual([doorA, doorB].map((p) => { const q = cam.toScreen(p.x, p.y); return [q.x, q.y]; }));
+  });
+
   it('a tram or bus ride gets no connector', () => {
     const t = city.transit!.stops.filter((s) => !entranceOf(city, s.id));
     const route = city.transit!.routes.find((r) => r.mode === 'bus')!;

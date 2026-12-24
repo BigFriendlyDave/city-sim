@@ -1,4 +1,4 @@
-import { dist } from '../core/geom';
+import { dist, pointInPolygon } from '../core/geom';
 import type { Vec2 } from '../core/geom';
 import { SpatialGrid } from '../core/spatial';
 import type { City, TransitRoute } from '../model/types';
@@ -20,9 +20,15 @@ const SNAP_CANDS = 32;
 const WALK_MPM = (WALK_KMH * 1000) / 60;
 
 
+/** A point this near (m) a station's door is at it. */
+const DOOR_EPS = 0.5;
+
 /**
- * The planner's graph: road nodes 0..n-1 (walking), then one platform state per (route, direction, stop):
- * boarding from a stop's entrance costs half the headway, riding to the next stop its minutes, alighting nothing.
+ * The planner's graph: road nodes 0..n-1 (walking), then one platform state per (route, direction, stop), then one door
+ * state per underground stop. Boarding costs half the headway, riding to the next stop its minutes, alighting nothing.
+ * A surface stop is boarded from and alighted to its road node. An underground stop uses its door, which is walked to
+ * and from its road node in a straight line at walking speed, so a change between its lines, below ground, costs no
+ * walking. The way from the door down to the platform is not timed.
  */
 export interface JourneyGraph {
   city: City;
@@ -34,10 +40,14 @@ export interface JourneyGraph {
   idx: Int32Array;
   next: Int32Array;
   nextMin: Float64Array;
-  /** Road node of the platform's stop entrance. */
-  entrance: Int32Array;
-  /** Platform states boarded from each road node. */
+  /** State the platform is boarded from and alighted to: its stop's road node, or its door state. */
+  mouth: Int32Array;
+  /** Platform states boarded from each road node or door state. */
   board: Map<number, number[]>;
+  /** The underground stations' doors: door state n + platforms + i is at doors[i].at, off road node doors[i].node. */
+  doors: { at: Vec2; node: number; footprint: Vec2[] | null }[];
+  /** Door states walked to from each road node. */
+  doorsAt: Map<number, number[]>;
   /** Track vertex index of each route's stops. */
   stopAt: number[][];
   nodeGrid: SpatialGrid<number>;
@@ -54,8 +64,21 @@ export function buildJourneyGraph(city: City): JourneyGraph {
   let P = 0;
   for (const r of t.routes) P += 2 * r.stopIds.length;
   const route = new Int32Array(P), dir = new Int8Array(P), idx = new Int32Array(P), next = new Int32Array(P).fill(-1);
-  const nextMin = new Float64Array(P), entrance = new Int32Array(P);
+  const nextMin = new Float64Array(P), mouth = new Int32Array(P);
   const board = new Map<number, number[]>();
+  const doors: JourneyGraph['doors'] = [];
+  const doorsAt = new Map<number, number[]>();
+  const doorOf = new Map<string, number>();
+  for (const pl of city.plots) {
+    const e = pl.entrance, s = e && stopById.get(e.stop);
+    if (!e || !s) continue;
+    const state = n + P + doors.length;
+    // an own building is all station; a host's ground floor is only the station at its door
+    doors.push({ at: e.door, node: s.entrance, footprint: pl.type === 'underground_entrance' ? pl.footprint : null });
+    doorOf.set(s.id, state);
+    const l = doorsAt.get(s.entrance);
+    if (l) l.push(state); else doorsAt.set(s.entrance, [state]);
+  }
   const stopAt: number[][] = [];
   let base = 0;
   t.routes.forEach((r, ri) => {
@@ -64,13 +87,13 @@ export function buildJourneyGraph(city: City): JourneyGraph {
       for (let i = 0; i < m; i++) {
         const p = base + off + i;
         route[p] = ri; dir[p] = d; idx[p] = i;
-        entrance[p] = stopById.get(r.stopIds[i])!.entrance;
+        mouth[p] = doorOf.get(r.stopIds[i]) ?? stopById.get(r.stopIds[i])!.entrance;
         const j = i + d;
         if (j >= 0 && j < m) { next[p] = n + base + off + j; nextMin[p] = r.minutes[d > 0 ? i : j]; }
         else if (r.loop) { const jj = (j + m) % m; next[p] = n + base + off + jj; nextMin[p] = r.minutes[d > 0 ? i : jj]; }
         if (next[p] >= 0) {
-          const l = board.get(entrance[p]);
-          if (l) l.push(p); else board.set(entrance[p], [p]);
+          const l = board.get(mouth[p]);
+          if (l) l.push(p); else board.set(mouth[p], [p]);
         }
       }
     }
@@ -92,7 +115,7 @@ export function buildJourneyGraph(city: City): JourneyGraph {
     if (wg.adjStart[i + 1] > wg.adjStart[i]) nodeGrid.insert(i, { minX: wg.xs[i], minY: wg.ys[i], maxX: wg.xs[i], maxY: wg.ys[i] });
   }
   const water = rasterise(city.water.map((b) => b.polygon), city.size);
-  return { city, wg, n, route, dir, idx, next, nextMin, entrance, board, stopAt, nodeGrid, water };
+  return { city, wg, n, route, dir, idx, next, nextMin, mouth, board, doors, doorsAt, stopAt, nodeGrid, water };
 }
 
 /**
@@ -113,6 +136,20 @@ export function snapPoint(g: JourneyGraph, p: Vec2): { node: number; metres: num
   if (!cands.length) return null;
   const pick = cands.find((c) => !g.water.segmentWet(from, { x: g.wg.xs[c.id], y: g.wg.ys[c.id] })) ?? cands[0];
   return { node: pick.id, metres: extra + pick.d };
+}
+
+/**
+ * Where a journey's end joins the graph: at a station's door, or in its own building, that station's door state (so it
+ * never boards another because of how the point snaps); anywhere else the road node it snaps to.
+ */
+function endState(g: JourneyGraph, p: Vec2): { state: number; metres: number } | null {
+  for (let i = 0; i < g.doors.length; i++) {
+    const { at, footprint } = g.doors[i];
+    const metres = dist(p, at);
+    if (metres <= DOOR_EPS || (footprint && pointInPolygon(p, footprint))) return { state: g.n + g.route.length + i, metres };
+  }
+  const s = snapPoint(g, p);
+  return s && { state: s.node, metres: s.metres };
 }
 
 /** The nearest dry point to a point in the water, searched in growing square rings of 10 m cells up to SNAP_R. */
@@ -151,19 +188,22 @@ function ridePath(r: TransitRoute, at: number[], i0: number, stops: number, d: n
 /** The fastest journey from `from` to `to` over walking and the transit routes; null if either point cannot be reached. */
 export function planJourney(g: JourneyGraph, from: Vec2, to: Vec2): Journey | null {
   if (from.x === to.x && from.y === to.y) return { legs: [], minutes: 0 };
-  const sa = snapPoint(g, from), sb = snapPoint(g, to);
+  const sa = endState(g, from), sb = endState(g, to);
   if (!sa || !sb) return null;
   const { wg, n } = g;
-  const total = n + g.route.length;
+  /** The first door state. */
+  const D = n + g.route.length;
+  const total = D + g.doors.length;
+  const doorMin = (i: number): number => dist(g.doors[i].at, { x: wg.xs[g.doors[i].node], y: wg.ys[g.doors[i].node] }) / WALK_MPM;
   const best = new Float64Array(total).fill(Infinity);
   const pred = new Int32Array(total).fill(-1);
-  /** How a state was reached: 0 walk (predEdge = adjacency index), 1 board, 2 ride, 3 alight. */
+  /** How a state was reached: 0 walk (predEdge = adjacency index), 1 board, 2 ride, 3 alight, 4 between road and door. */
   const how = new Int8Array(total);
   const predEdge = new Int32Array(total).fill(-1);
   const done = new Uint8Array(total);
   const h = new MinHeap();
-  best[sa.node] = sa.metres / WALK_MPM;
-  h.push(best[sa.node], sa.node);
+  best[sa.state] = sa.metres / WALK_MPM;
+  h.push(best[sa.state], sa.state);
   const relax = (v: number, c: number, u: number, k: number, e: number): void => {
     if (c < best[v]) { best[v] = c; pred[v] = u; how[v] = k; predEdge[v] = e; h.push(c, v); }
   };
@@ -172,22 +212,26 @@ export function planJourney(g: JourneyGraph, from: Vec2, to: Vec2): Journey | nu
     const u = h.pop();
     if (done[u] || c > best[u]) continue;
     done[u] = 1;
-    if (u === sb.node) break;
-    if (u < n) {
-      for (let k = wg.adjStart[u]; k < wg.adjStart[u + 1]; k++) relax(wg.adj[k], c + wg.adjLen[k] / WALK_MPM, u, 0, k);
-      const bs = g.board.get(u);
-      if (bs) for (const p of bs) relax(n + p, c + g.city.transit!.routes[g.route[p]].headway / 2, u, 1, -1);
-    } else {
+    if (u === sb.state) break;
+    if (u >= n && u < D) {
       const p = u - n;
       if (g.next[p] >= 0) relax(g.next[p], c + g.nextMin[p], u, 2, -1);
-      relax(g.entrance[p], c, u, 3, -1);
+      relax(g.mouth[p], c, u, 3, -1);
+      continue;
     }
+    if (u < n) {
+      for (let k = wg.adjStart[u]; k < wg.adjStart[u + 1]; k++) relax(wg.adj[k], c + wg.adjLen[k] / WALK_MPM, u, 0, k);
+      const ds = g.doorsAt.get(u);
+      if (ds) for (const v of ds) relax(v, c + doorMin(v - D), u, 4, -1);
+    } else relax(g.doors[u - D].node, c + doorMin(u - D), u, 4, -1);
+    const bs = g.board.get(u);
+    if (bs) for (const p of bs) relax(n + p, c + g.city.transit!.routes[g.route[p]].headway / 2, u, 1, -1);
   }
-  if (!done[sb.node]) return null;
+  if (!done[sb.state]) return null;
 
   // the chain of states from the start
   const chain: number[] = [];
-  for (let v = sb.node; v >= 0; v = pred[v]) chain.push(v);
+  for (let v = sb.state; v >= 0; v = pred[v]) chain.push(v);
   chain.reverse();
   const t = g.city.transit!;
   const legs: Leg[] = [];
@@ -195,7 +239,10 @@ export function planJourney(g: JourneyGraph, from: Vec2, to: Vec2): Journey | nu
   const endWalk = (): void => {
     if (walk.length > 1 && walkMin > 0) legs.push({ kind: 'walk', from: walk[0], to: walk[walk.length - 1], minutes: walkMin, path: walk });
   };
-  walk.push({ x: wg.xs[sa.node], y: wg.ys[sa.node] });
+  const pointOf = (v: number): Vec2 => (v < n ? { x: wg.xs[v], y: wg.ys[v] } : g.doors[v - D].at);
+  /** Add a point to the walk, unless it is already there. */
+  const step = (q: Vec2): void => { const e = walk[walk.length - 1]; if (q.x !== e.x || q.y !== e.y) walk.push(q); };
+  step(pointOf(sa.state));
   let ride: { p: number; stops: number; minutes: number } | null = null;
   for (let i = 1; i < chain.length; i++) {
     const v = chain[i], u = chain[i - 1];
@@ -204,6 +251,9 @@ export function planJourney(g: JourneyGraph, from: Vec2, to: Vec2): Journey | nu
       const pts = e.a === u ? e.pts : [...e.pts].reverse();
       for (let j = 1; j < pts.length; j++) walk.push(pts[j]);
       walkMin += wg.adjLen[predEdge[v]] / WALK_MPM;
+    } else if (how[v] === 4) {
+      step(pointOf(v));
+      walkMin += doorMin((u < n ? v : u) - D);
     } else if (how[v] === 1) {
       endWalk();
       const p = v - n, r = t.routes[g.route[p]];
@@ -221,11 +271,11 @@ export function planJourney(g: JourneyGraph, from: Vec2, to: Vec2): Journey | nu
         path: ridePath(r, g.stopAt[ri], i0, ride!.stops, d),
       });
       ride = null;
-      walk = [{ x: wg.xs[v], y: wg.ys[v] }];
+      walk = [pointOf(v)];
       walkMin = 0;
     }
   }
-  walk.push(to);
+  step(to);
   walkMin += sb.metres / WALK_MPM;
   endWalk();
   let minutes = 0;
