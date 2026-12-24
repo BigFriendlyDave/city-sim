@@ -135,3 +135,12 @@ export function formatAddress(p: Plot, unit?: string): string {
   }
   return unit ? `${unit}, ${base}` : base;
 }
+
+/**
+ * The address where a plot stands for someone's home: as formatAddress, but without the name of a station whose
+ * entrance the building holds.
+ */
+export function homeAddress(p: Plot, unit?: string): string {
+  const a = p.address;
+  return formatAddress(p.entrance && a.number !== undefined ? { ...p, address: { ...a, name: undefined } } : p, unit);
+}

@@ -1,4 +1,4 @@
-import { formatAddress } from '../gen/addressing';
+import { formatAddress, homeAddress } from '../gen/addressing';
 import { subUnits } from '../gen/units';
 import type { City, Plot } from '../model/types';
 import { businessesOf, plotRows } from './plotinfo';
@@ -466,7 +466,7 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
       const body = el('div');
       for (const g of homes) {
         const t = el('div', undefined, 'flat');
-        if (homes.length > 1 || g.label !== formatAddress(plot)) t.append(`${g.label} · `);
+        if (homes.length > 1 || g.label !== homeAddress(plot)) t.append(`${g.label} · `);
         t.append(link('Floor plan', 'floorlink', () => openHome(plot.id, g.dwelling), { plot: plot.id, dwelling: String(g.dwelling) }));
         body.append(t);
         const ul = el('ul', undefined, 'plain');
