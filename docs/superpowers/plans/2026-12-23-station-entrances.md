@@ -20,6 +20,8 @@
 - Names: "<Name> subway station" (subway); the existing `stationName` form, e.g. "Glenfield Station" (low-level).
 - Generation at 15000 stays within 5% of the time before the branch.
 - Surface stations, tram stops, bus stops and subway routes do not change.
+- An underground station's road node is the walkable node by its door (no water, no surface track between), even where an interchange is lost; trams and buses are still planned from the old nodes.
+- Journeys: an end at a station's door, or in its own building, is that station; the door to road walk is timed at boarding and alighting; a change below ground is not charged.
 - No real Glasgow names. No model identifiers in code or commits.
 
 ## Review Focus

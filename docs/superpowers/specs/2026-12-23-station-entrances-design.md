@@ -155,4 +155,6 @@ The `station_entrance` transfer's road node is the entrance building's door node
 
 **Replaces "Transfers and walking":** the entrance's road node is the nearest walkable node to the door that can be walked to from the station's old entrance node, with no water between it and the door or platform and no surface track between it and the door; only where no node passes is the old one kept. An interchange with a rail stop (150 m walk) may be lost by this. Trams and buses are still planned from the old nodes, so their stops do not move.
 
+**Journeys:** a journey end at a station's door, or inside its own entrance building, starts or ends at that station: it never boards another because of how the point snaps to a road. A host's plot itself (its centre, travel in a case, a resident's home) snaps as any building does. Every underground stop is boarded from and alighted to its door; the walk between the door and its road node is timed at walking speed and drawn, at both ends, for any journey using the station. A change between lines below ground is not charged, and the way from door to platform is not timed.
+
 **Saved cases:** `CaseState.v` becomes 3, so every older save shows the "no longer matches" prompt rather than sometimes loading against different people.
