@@ -580,6 +580,36 @@ export class RoadGraph implements Graph {
     return this.candidates(box);
   }
 
+  /** A copy with the same ids, which later additions to this graph leave alone. */
+  clone(): RoadGraph {
+    const out = new RoadGraph(this.size, this.cell);
+    for (const n of this.nodes) out.addNode(n);
+    for (const e of this.edges) out.addEdge(e.a, e.b, e.pts.slice(), e.cls, e.width, e.bridge, -1, e.streetId);
+    out.adj = this.adj.map((l) => l.slice());
+    out.origin = this.origin.slice();
+    out.deadNode = this.deadNode.slice();
+    out.deadEdge = this.deadEdge.slice();
+    return out;
+  }
+
+  /**
+   * A separate graph of the live edges touching box, with their nodes, both in their present order: a polyline added
+   * inside the box comes out there as it would here, so a caller can look before adding it.
+   */
+  excerpt(box: BBox): RoadGraph {
+    const out = new RoadGraph(this.size, this.cell);
+    const ids = this.candidates(box);
+    const nodes = new Set<number>();
+    for (const id of ids) nodes.add(this.edges[id].a).add(this.edges[id].b);
+    const map = new Map<number, number>();
+    for (const n of [...nodes].sort((a, b) => a - b)) map.set(n, out.addNode(this.nodes[n]));
+    for (const id of ids) {
+      const e = this.edges[id];
+      out.addEdge(map.get(e.a)!, map.get(e.b)!, e.pts.slice(), e.cls, e.width, e.bridge, -1, e.streetId);
+    }
+    return out;
+  }
+
   /** Tombstone edges (see class doc); nodes left with no edges are tombstoned too. */
   removeEdges(ids: readonly number[]): void {
     for (const eid of ids) {

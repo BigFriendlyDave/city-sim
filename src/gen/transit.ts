@@ -46,9 +46,10 @@ export function buildTransit(seed: number, p: Pipeline): TransitNetwork {
   // their stops stay where they were; interchanges below are found from the real entrances.
   const planned = [...rail.stops, ...ug.stops].map((s) => ({ ...s, entrance: p.plannedEntrances.get(s.id) ?? s.entrance }));
   // trams come last: they read the stations but change neither
-  const tram = planTrams(seed, p, planned);
+  const roads = { ...p, g: p.transitRoads ?? p.g };
+  const tram = planTrams(seed, roads, planned);
   // buses last: they read every other stop but change none
-  const bus = planBuses(seed, p, [...planned, ...tram.stops]);
+  const bus = planBuses(seed, roads, [...planned, ...tram.stops]);
   const routes = [...rail.routes, ...ug.routes, ...tram.routes, ...bus.routes];
   const stops = [...rail.stops, ...ug.stops, ...tram.stops, ...bus.stops];
   return { routes, stops, interchanges: findInterchanges(stops, buildWalkGraph(p.g)) };

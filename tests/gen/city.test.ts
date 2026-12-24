@@ -78,8 +78,9 @@ describe('generateCity', () => {
     // underground station a building (generator version 12: converted and new plots, station entrances in the digest; open ground near a platform before a street far from it), and again when
     // the entrances got staff and a station host gave up one flat or its shop (dwellings, business units, businesses), and again
     // when every entrance took the road node by its door, interchange or not (only 4@6000 of these changes), and again when a house
-    // became the last ground an entrance takes and 60-120 m the nearest of host, frontage and vacant plot (only 1@6000)
-    for (const [seed, size, h] of [[1, 4000, 1335755148], [1, 6000, 4202755656], [4, 6000, 3158117840]]) {
+    // became the last ground an entrance takes and 60-120 m the nearest of host, frontage and vacant plot (only 1@6000), and again when
+    // cut-off surface stations got a second footpath and streets list every piece their edges were cut into (generator version 13)
+    for (const [seed, size, h] of [[1, 4000, 658416089], [1, 6000, 421764865], [4, 6000, 3923266646]]) {
       expect(hashCity({ ...generateCity(seed, { size }), version: 3, transit: null }), `${seed}@${size}`).toBe(h);
     }
   }, 600_000);
@@ -98,8 +99,8 @@ describe('generateCity', () => {
     expect(c.transit).not.toBeNull();
   }, 120_000);
 
-  it('generator version is 12', () => {
-    expect(GENERATOR_VERSION).toBe(12);
+  it('generator version is 13', () => {
+    expect(GENERATOR_VERSION).toBe(13);
   });
 
   it('full size seed 1 finishes within 12 s (logs stage timings) with at least 150,000 plots', () => {
