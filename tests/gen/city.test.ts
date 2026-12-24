@@ -80,7 +80,7 @@ describe('generateCity', () => {
     // when every entrance took the road node by its door, interchange or not (only 4@6000 of these changes), and again when a house
     // became the last ground an entrance takes and 60-120 m the nearest of host, frontage and vacant plot (only 1@6000), and again when
     // cut-off surface stations got a second footpath and streets list every piece their edges were cut into (generator version 13)
-    for (const [seed, size, h] of [[1, 4000, 658416089], [1, 6000, 421764865], [4, 6000, 3923266646]]) {
+    for (const [seed, size, h] of [[1, 4000, 579564028], [1, 6000, 526649915], [4, 6000, 1790051687]]) {
       expect(hashCity({ ...generateCity(seed, { size }), version: 3, transit: null }), `${seed}@${size}`).toBe(h);
     }
   }, 600_000);

@@ -9,11 +9,15 @@ straight line that is over 600 m on foot. The cause is the railway itself, not r
 spec wrongly says; that sentence is to be corrected.
 
 ## Goals
-- A surface station with a street node within 300 m in a straight line, but over 600 m on foot, gets one second path to
-  the nearest such node by path length, at most 450 m long.
+- A surface station with a street node within 300 m in a straight line, but over 600 m on foot, gets one second way out
+  to the nearest such node, at most 450 m long.
+- Where that way goes along an existing street or footpath (another station's exit included), it uses it: new path is
+  laid only for the parts with none, and none runs beside one (within their half widths) beyond what a junction needs.
+  The 450 m and the 600 m are for the whole way.
+- Trams and buses are planned on the roads as they stood before, so their routes and stops do not move.
 - The path avoids buildings, water, motorways, road bridges and surface railway track. Within 24 m of the station it may
   cross the station's own line: that is the way out on the far side, on the level.
-- It bends round buildings. No building is removed or changed for it. Where nothing fits, the station stays as it is.
+- New path bends round buildings. No building is removed or changed for it. Where nothing fits, the station stays as it is.
 - The map, street view and journey planner show and use it like any other footpath.
 
 ## Non-goals and limits

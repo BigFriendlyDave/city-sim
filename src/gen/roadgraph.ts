@@ -558,6 +558,11 @@ export class RoadGraph implements Graph {
     }
   }
 
+  /** The edge this one was split from, or -1. */
+  originOf(edgeId: number): number {
+    return this.origin[edgeId];
+  }
+
   isRemoved(edgeId: number): boolean {
     return this.deadEdge[edgeId] === 1;
   }

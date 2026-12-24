@@ -46,7 +46,7 @@ export function buildTransit(seed: number, p: Pipeline): TransitNetwork {
   // their stops stay where they were; interchanges below are found from the real entrances.
   const planned = [...rail.stops, ...ug.stops].map((s) => ({ ...s, entrance: p.plannedEntrances.get(s.id) ?? s.entrance }));
   // trams come last: they read the stations but change neither
-  const roads = { ...p, g: p.transitRoads ?? p.g };
+  const roads = { ...p, g: p.transitRoads };
   const tram = planTrams(seed, roads, planned);
   // buses last: they read every other stop but change none
   const bus = planBuses(seed, roads, [...planned, ...tram.stops]);
