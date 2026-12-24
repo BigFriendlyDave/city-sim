@@ -625,8 +625,15 @@ export function createUI(root: HTMLElement, hooks: UIHooks): UI {
         });
         buttons.push(b);
       }
-      if (info.street) row('Entrance', info.street);
+      if (info.doorLine) row('Entrance', info.doorLine);
       panel.append(dl);
+      const door = info.plotId;
+      if (door) {
+        const links = el('p', undefined, 'svrow');
+        links.append(link('Street view', 'streetlink', () => hooks.streetViewPlot(door)), ' · ',
+          link('Building and staff', 'buildinglink', () => hooks.openPlot(door, false)));
+        panel.append(links);
+      }
       if (buttons.length) {
         const list = el('div', undefined, 'routes');
         list.append(...buttons);

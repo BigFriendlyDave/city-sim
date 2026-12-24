@@ -769,6 +769,63 @@ try {
   assert(panelText.includes(station) && /Lines? L/.test(panelText) && panelText.includes('Entrance'), 'station panel incomplete: ' + panelText);
   console.log('station panel:', panelText);
 
+  // a subway station stands at its entrance building: its marker, its panel, and its sign in the street view
+  await page.waitForFunction(() => window.__city.transit !== null, null, { timeout: 120000 });
+  const sub = await page.evaluate(() => {
+    const c = window.__city;
+    const inside = (p, f) => f.reduce((r, a, i) => { const b = f[(i + f.length - 1) % f.length]; return (a.y > p.y) !== (b.y > p.y) && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x ? !r : r; }, false);
+    const nearRoad = (p) => c.roads.edges.some((e) => e.pts.some((q) => Math.hypot(q.x - p.x, q.y - p.y) < 25));
+    const plot = c.plots.find((p) => p.type === 'underground_entrance' && p.entrance.line === 'subway' && nearRoad(p.entrance.door));
+    const f = plot.footprint, door = plot.entrance.door;
+    const mid = { x: (f[0].x + f[2].x) / 2, y: (f[0].y + f[2].y) / 2 };
+    const l = Math.hypot(mid.x - door.x, mid.y - door.y);
+    const under = { x: door.x + (mid.x - door.x) / l, y: door.y + (mid.y - door.y) / l };
+    return {
+      id: plot.id, door, mid, name: c.transit.stops.find((s) => s.id === plot.entrance.stop).name,
+      under: c.plots.filter((p) => inside(under, p.footprint)).map((p) => p.id),
+    };
+  });
+  assert(sub.under.length === 1 && sub.under[0] === sub.id, 'the building under the marker is its entrance: ' + sub.under);
+  const clickWorld = async (p) => {
+    await page.evaluate(([x, y]) => { window.__cam.cx = x; window.__cam.cy = y; window.__cam.mpp = 0.25; }, [sub.door.x, sub.door.y]);
+    await frames(page);
+    const q = await page.evaluate(([x, y]) => window.__cam.toScreen(x, y), [p.x, p.y]);
+    await page.mouse.click(q.x, q.y);
+  };
+  const heading = () => page.textContent('#panel h2');
+  for (const [what, p] of [['marker', sub.door], ['building', sub.mid]]) {
+    await page.fill('#search', '');
+    await page.evaluate(() => window.__debug.openPlot(window.__city.plots[0].id));
+    await clickWorld(p);
+    assert((await heading()) === `${sub.name} Subway`, `clicking the ${what} opens the station: ${await heading()}`);
+  }
+  assert((await page.textContent('#panel')).includes('Entrance'), 'the panel says where the entrance is');
+  await page.click('#panel a.streetlink');
+  await page.waitForFunction(() => window.__debug.streetView?.frames > 0, null, { timeout: 60000 });
+  assert((await page.evaluate(() => window.__debug.streetView.plotIds)).includes(sub.id), 'the entrance is drawn');
+  await frames(page);
+  // the SUBWAY sign is in the middle of the view: a good patch of its orange
+  const png = (await page.screenshot()).toString('base64');
+  const orange = await page.evaluate(async (b64) => {
+    const img = new Image();
+    img.src = 'data:image/png;base64,' + b64;
+    await img.decode();
+    const c = document.createElement('canvas');
+    c.width = img.width; c.height = img.height;
+    const g = c.getContext('2d');
+    g.drawImage(img, 0, 0);
+    const d = g.getImageData(0, 0, c.width, c.height).data;
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4) if (Math.abs(d[i] - 0xe8) < 6 && Math.abs(d[i + 1] - 0x73) < 6 && Math.abs(d[i + 2] - 0x1a) < 6) n++;
+    return n;
+  }, png);
+  assert(orange > 500, `the SUBWAY sign shows in the street view (${orange} px)`);
+  await page.click('#streetview .svmap');
+  await clickWorld(sub.door);
+  await page.click('#panel a.buildinglink');
+  assert((await page.textContent('#panel')).includes('subway station)'), 'the building panel lists the station and its staff');
+  console.log('subway entrance OK:', sub.name, 'sign pixels', orange);
+
   // ---- people: a tenement's residents, a person card, relatives, the workplace and its staff, search, a new seed
   const scratch = process.env.SCRATCH_DIR ?? '/tmp/claude-0/s/814423481296/scratchpad';
   mkdirSync(scratch, { recursive: true });
@@ -966,7 +1023,8 @@ try {
   await page.waitForSelector('#results:not([hidden]) .row.person', { timeout: 60000 });
   await page.locator('#results .row.person').first().dispatchEvent('mousedown');
   await page.waitForSelector('#panel .card', { timeout: 10000 });
-  assert((await page.textContent('#panel h2')).endsWith(surname), 'the searched card has the surname ' + surname);
+  // the search is by prefix: a longer surname (Johnstone for Johnston) is a right answer too
+  assert((await page.textContent('#panel h2')).includes(' ' + surname), 'the searched card has the surname ' + surname);
 
   // a new seed while a plan is open: the plan goes with the card
   await page.click('#panel a.floorlink');

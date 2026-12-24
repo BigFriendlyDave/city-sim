@@ -3,7 +3,7 @@ import { bbox, dist, pointAtChainage } from '../core/geom';
 import type { Vec2 } from '../core/geom';
 import { SpatialGrid } from '../core/spatial';
 import { COLORS, STATION_MIN_Z, STATION_NAME_MIN_Z, STATION_R_PX, UNDERGROUND_MIN_Z } from './style';
-import { stationEntrance } from './picking';
+import { stationAt } from './picking';
 import type { City, District, Plot, RailNode, Street, WaterBody } from '../model/types';
 
 /** Label visibility by zoom level (Camera.zoomLevel). */
@@ -265,44 +265,16 @@ function dataFor(city: City): LabelData {
   return d;
 }
 
-/** Marker for one station: surface = filled disc, underground = ring plus a square entrance glyph at street level. */
-function drawStationMarker(ctx: CanvasRenderingContext2D, cam: Camera, n: RailNode, entrance: Vec2 | null): void {
-  const s = cam.toScreen(n.x, n.y);
+/** Marker for one station: surface = filled disc, underground = ring, at its entrance. */
+function drawStationMarker(ctx: CanvasRenderingContext2D, cam: Camera, at: Vec2, underground: boolean): void {
+  const s = cam.toScreen(at.x, at.y);
   ctx.lineWidth = 2;
   ctx.beginPath();
   ctx.arc(s.x, s.y, STATION_R_PX, 0, Math.PI * 2);
-  if (n.station!.underground) {
-    ctx.fillStyle = COLORS.stationFill;
-    ctx.strokeStyle = COLORS.station;
-    ctx.fill();
-    ctx.stroke();
-    if (entrance) {
-      const e = cam.toScreen(entrance.x, entrance.y);
-      ctx.setLineDash([3, 2]);
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(s.x, s.y);
-      ctx.lineTo(e.x, e.y);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.fillStyle = COLORS.station;
-      ctx.strokeStyle = COLORS.stationFill;
-      ctx.lineWidth = 1.5;
-      ctx.fillRect(e.x - 4, e.y - 4, 8, 8);
-      ctx.strokeRect(e.x - 4, e.y - 4, 8, 8);
-      ctx.fillStyle = COLORS.stationFill;
-      ctx.beginPath();
-      ctx.moveTo(e.x - 2, e.y - 1.5);
-      ctx.lineTo(e.x + 2, e.y - 1.5);
-      ctx.lineTo(e.x, e.y + 1.5);
-      ctx.fill();
-    }
-  } else {
-    ctx.fillStyle = COLORS.station;
-    ctx.strokeStyle = COLORS.stationFill;
-    ctx.fill();
-    ctx.stroke();
-  }
+  ctx.fillStyle = underground ? COLORS.stationFill : COLORS.station;
+  ctx.strokeStyle = underground ? COLORS.station : COLORS.stationFill;
+  ctx.fill();
+  ctx.stroke();
 }
 
 import { onScreen, Placed } from './placed';
@@ -435,20 +407,20 @@ export function drawLabels(ctx: CanvasRenderingContext2D, city: City, cam: Camer
   }
 
   if (z >= STATION_MIN_Z) {
-    const stations = data.stations.filter((n) => z >= (n.station!.underground ? UNDERGROUND_MIN_Z : STATION_MIN_Z)
-      && n.x >= view.minX && n.x <= view.maxX && n.y >= view.minY && n.y <= view.maxY);
+    const stations = data.stations.filter((n) => z >= (n.station!.underground ? UNDERGROUND_MIN_Z : STATION_MIN_Z))
+      .map((n) => ({ n, at: stationAt(city, n) }))
+      .filter(({ at }) => at.x >= view.minX && at.x <= view.maxX && at.y >= view.minY && at.y <= view.maxY);
     ctx.font = `600 11px ${FONT}`;
     ctx.textAlign = 'left';
-    for (const n of stations) {
-      const ent = n.station!.underground ? stationEntrance(city, n) : null;
-      drawStationMarker(ctx, cam, n, ent);
+    for (const { n, at } of stations) {
+      drawStationMarker(ctx, cam, at, n.station!.underground);
       if (z < STATION_NAME_MIN_Z) continue;
-      const s = cam.toScreen(n.x, n.y);
+      const s = cam.toScreen(at.x, at.y);
       const w = textWidth(ctx, n.station!.name);
       const box = { x0: s.x + STATION_R_PX + 2, y0: s.y - 8, x1: s.x + STATION_R_PX + 6 + w, y1: s.y + 8 };
       if (!onScreen(box, cam) || !placed.free(box)) continue;
       placed.add(box);
-      log.addStation(n.station!.name, n);
+      log.addStation(n.station!.name, at);
       ctx.save();
       ctx.translate(s.x + STATION_R_PX + 4, s.y);
       halo(ctx, n.station!.name, COLORS.stationText);

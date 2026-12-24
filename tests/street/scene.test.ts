@@ -93,7 +93,8 @@ describe('buildScene (seed 1 at 15000)', () => {
     let signs = 0;
     for (const s of scenes) for (const b of s.buildings) {
       const p = byId.get(b.plotId)!;
-      if ((p.type === 'shop' || p.type === 'shop_with_flats') && names.has(p.id)) { expect(names.get(p.id)).toContain(b.sign); signs++; }
+      if (p.entrance) expect(b.sign).toBe(p.address.name);
+      else if ((p.type === 'shop' || p.type === 'shop_with_flats') && names.has(p.id)) { expect(names.get(p.id)).toContain(b.sign); signs++; }
       else if (p.type !== 'shop' && p.type !== 'shop_with_flats') expect(b.sign).toBeNull();
       expect(b.doors.length).toBeGreaterThan(0);
       if (p.address.number !== undefined) expect(b.doors[0].label).toBe(`${p.address.number}`);
@@ -119,7 +120,8 @@ describe('buildScene (seed 1 at 15000)', () => {
     let stations = 0, stops = 0, waters = 0;
     // the 20 viewpoints plus targeted ones: beside underground entrances, trams and the river
     const targets: Vec2[] = [];
-    for (const n of city.rail.nodes) if (n.station?.underground) for (const t of city.transfers) if (t.railNode === n.id) { const r = city.roads.nodes.find((q) => q.id === t.roadNode); if (r) targets.push(r); }
+    const doors = new Map(city.plots.filter((p) => p.entrance).map((p) => [p.entrance!.stop, p.entrance!.door]));
+    for (const n of city.rail.nodes) if (n.station?.underground) targets.push(doors.get(`r${n.id}`)!);
     for (const st of city.transit!.stops) if (st.id.startsWith('u')) targets.push(st.at);
     for (const r of city.transit!.routes.filter((q) => q.mode === 'tram')) targets.push(r.track[Math.floor(r.track.length / 2)]);
     for (const w of city.water) if (w.kind !== 'dock') targets.push(w.centreline[Math.floor(w.centreline.length / 2)]);
@@ -130,24 +132,17 @@ describe('buildScene (seed 1 at 15000)', () => {
       const s = allScenes[k];
       const near = (p: Vec2): boolean => dist(p, v.pos) <= R - 10;
       const has = (p: Vec2): boolean => s.markers.some((m) => same(m.at, p));
-      const ents = new Map<number, Vec2>();
-      for (const t of city.transfers) {
-        if (t.kind !== 'station_entrance' || t.railNode === undefined || ents.has(t.railNode)) continue;
-        const r = city.roads.nodes.find((q) => q.id === t.roadNode);
-        if (r) ents.set(t.railNode, r);
-      }
       for (const n of city.rail.nodes) {
         if (!n.station) continue;
-        const at = n.station.underground ? ents.get(n.id) : n;
+        const at = n.station.underground ? doors.get(`r${n.id}`)! : n;
         if (at && near(at)) { expect(has(at)).toBe(true); stations++; }
         // an underground station is never marked at its own (ground-level) node position
         if (n.station.underground && (!at || !same(at, n)) && near(n)) expect(has(n)).toBe(false);
       }
       for (const st of city.transit!.stops) {
         const modes = st.routeIds.map((id) => city.transit!.routes.find((r) => r.id === id)!.mode);
-        // underground stops, and rail stops on an underground station node, are marked at their street entrance
-        const rn = st.railNode === undefined ? undefined : city.rail.nodes.find((q) => q.id === st.railNode);
-        const at = modes.includes('underground') ? city.roads.nodes.find((q) => q.id === st.entrance)! : rn?.station?.underground ? ents.get(rn.id) ?? st.at : st.at;
+        // underground stops, and rail stops on an underground station node, are marked at their entrance door
+        const at = doors.get(st.id) ?? st.at;
         if (near(at)) { expect(has(at)).toBe(true); stops++; }
         const expected = modes.includes('underground') || modes.includes('rail') ? 'station' : modes.includes('tram') ? 'tram_stop' : 'bus_stop';
         if (near(at)) expect(s.markers.some((m) => same(m.at, at) && m.kind === expected)).toBe(true);
@@ -231,5 +226,60 @@ describe('buildScene (seed 1 at 15000)', () => {
     const median = times[Math.floor(times.length / 2)];
     console.log(`buildScene median ${median.toFixed(1)} ms, max ${times[times.length - 1].toFixed(1)} ms over ${times.length} viewpoints`);
     expect(median).toBeLessThan(150);
+  });
+});
+
+describe('station entrances in the street view', () => {
+  let c: City;
+  beforeAll(() => { c = generateCity(4, { size: 4000 }); }, 120_000);
+  const entrances = () => c.plots.filter((p) => p.entrance);
+
+  it('an own building: one storey, flat roof, the station\'s name over its one door', () => {
+    const own = entrances().filter((p) => p.type === 'underground_entrance');
+    expect(own.length).toBeGreaterThan(0);
+    for (const p of own) {
+      const look = lookOf(c, p)!;
+      expect(look).toMatchObject({ storeys: 1, roof: 'flat', sign: p.address.name });
+      expect(look.doors.length).toBe(1);
+      expect(dist(look.doors[0].at, p.entrance!.door)).toBeLessThan(0.01);
+      expect(look.entrance).toEqual({ at: p.entrance!.door, label: p.entrance!.line === 'subway' ? 'SUBWAY' : 'RAILWAY' });
+    }
+  });
+
+  it('a host has the station\'s sign over the door bay, and keeps its storeys', () => {
+    const hosts = entrances().filter((p) => p.type !== 'underground_entrance');
+    expect(hosts.length).toBeGreaterThan(1);
+    for (const p of hosts) {
+      const look = lookOf(c, p)!;
+      expect(look.sign).toBe(p.address.name);
+      expect(look.entrance!.at).toEqual(p.entrance!.door);
+      expect(look.storeys).toBeGreaterThanOrEqual(3);
+    }
+    expect(lookOf(c, c.plots.find((p) => p.type === 'tenement' && !p.entrance)!)!.entrance).toBeNull();
+  });
+
+  it('the scene puts the doorway on the ground at the door', () => {
+    for (const p of entrances()) {
+      const door = p.entrance!.door;
+      const b = buildScene(c, { pos: door }).buildings.find((x) => x.plotId === p.id)!;
+      const z = b.entrance!.z!;
+      expect(z).toBeGreaterThanOrEqual(b.base);
+      expect(z).toBeLessThanOrEqual(b.base + b.plinth);
+      const g = heightAt(c.terrain, door.x, door.y);
+      // never below the true ground (the drawn mesh may stand a little above it, and must not bury the doorway)
+      expect(z).toBeGreaterThanOrEqual(Math.min(g, b.base + b.plinth) - 1e-9);
+      expect(z).toBeLessThan(g + 1.5);
+    }
+  });
+
+  it('the station marker stands at the door, marked as an entrance', () => {
+    for (const p of entrances()) {
+      const door = p.entrance!.door;
+      const s = buildScene({ ...c, transit: p.entrance!.line === 'subway' ? c.transit : null }, { pos: door });
+      const m = s.markers.filter((k) => k.kind === 'station' && same(k.at, door));
+      expect(m.length, p.address.name).toBe(1);
+      expect(m[0].entrance).toBe(true);
+      expect(p.address.name).toContain(m[0].text);
+    }
   });
 });

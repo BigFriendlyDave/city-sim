@@ -3,6 +3,7 @@ import { dist } from '../core/geom';
 import type { Vec2 } from '../core/geom';
 import { SpatialGrid } from '../core/spatial';
 import type { City, TransitNetwork, TransitStop } from '../model/types';
+import { stopAt } from './picking';
 import { onScreen } from './placed';
 import type { Box, Placed } from './placed';
 import { stopMode } from './search';
@@ -41,12 +42,16 @@ export interface StopLabel { stopId: string; text: string; x: number; y: number;
 interface StopIndex { rapid: SpatialGrid<TransitStop>; bus: SpatialGrid<TransitStop>; busColour: string }
 const stopIndices = new WeakMap<TransitNetwork, StopIndex>();
 
-function stopIndexFor(t: TransitNetwork, size: number): StopIndex {
+function stopIndexFor(city: City, t: TransitNetwork): StopIndex {
   let ix = stopIndices.get(t);
   if (ix) return ix;
+  const size = city.size;
   ix = { rapid: new SpatialGrid<TransitStop>(size, 250), bus: new SpatialGrid<TransitStop>(size, 250), busColour: t.routes.find((r) => r.mode === 'bus')?.colour ?? COLORS.stationText };
   for (const stop of t.stops) {
-    if (stop.railNode === undefined) (stopMode(t, stop) === 'bus' ? ix.bus : ix.rapid).insert(stop, { minX: stop.at.x, minY: stop.at.y, maxX: stop.at.x, maxY: stop.at.y });
+    if (stop.railNode !== undefined) continue;
+    // named where its marker is: a subway stop at its entrance
+    const at = stopAt(city, stop);
+    (stopMode(t, stop) === 'bus' ? ix.bus : ix.rapid).insert({ ...stop, at }, { minX: at.x, minY: at.y, maxX: at.x, maxY: at.y });
   }
   stopIndices.set(t, ix);
   return ix;
@@ -67,7 +72,7 @@ export function placeStopLabels(city: City, cam: Camera, z: number, which: 'rapi
   const t = city.transit;
   if (!t || z < (bus ? BUS_NAME_MIN_Z : STOP_NAME_MIN_Z)) return [];
   const tl = cam.toWorld(-40, -40), br = cam.toWorld(cam.w + 40, cam.h + 40);
-  const ix = stopIndexFor(t, city.size);
+  const ix = stopIndexFor(city, t);
   const cands = ix[which].query({ minX: tl.x, minY: tl.y, maxX: br.x, maxY: br.y })
     .filter((s) => s.at.x >= tl.x && s.at.x <= br.x && s.at.y >= tl.y && s.at.y <= br.y);
   cands.sort((a, b) => b.routeIds.length - a.routeIds.length || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));

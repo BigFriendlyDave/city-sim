@@ -25,8 +25,8 @@ interface Ctx {
   streetName: Map<string, string>;
   roadNodes: Map<number, Vec2>;
   railNodeById: Map<number, RailNode>;
-  /** rail/underground station entrance by rail node id */
-  entrance: Map<number, Vec2>;
+  /** underground station entrance doors by stop id */
+  doors: Map<string, Vec2>;
   /** water level per centreline vertex by body id */
   levels: Map<string, number[]>;
 }
@@ -48,15 +48,11 @@ function ctxOf(city: City): Ctx {
   for (const n of city.roads.nodes) roadNodes.set(n.id, { x: n.x, y: n.y });
   const railNodeById = new Map<number, RailNode>();
   for (const n of city.rail.nodes) railNodeById.set(n.id, n);
-  const entrance = new Map<number, Vec2>();
-  for (const t of city.transfers) {
-    if (t.kind !== 'station_entrance' || t.railNode === undefined || entrance.has(t.railNode)) continue;
-    const r = roadNodes.get(t.roadNode);
-    if (r) entrance.set(t.railNode, r);
-  }
+  const doors = new Map<string, Vec2>();
+  for (const p of city.plots) if (p.entrance) doors.set(p.entrance.stop, p.entrance.door);
   const levels = new Map<string, number[]>();
   for (const wi of waterInfo(city)) levels.set(wi.body.id, wi.levels);
-  c = { plots, roads, rail, water: city.water.map((body) => ({ body, box: boxOf(body.polygon) })), streetName, roadNodes, railNodeById, entrance, levels };
+  c = { plots, roads, rail, water: city.water.map((body) => ({ body, box: boxOf(body.polygon) })), streetName, roadNodes, railNodeById, doors, levels };
   cache.set(city, c);
   return c;
 }
@@ -199,7 +195,9 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
       if (h < lo) lo = h;
       if (h > hi) hi = h;
     }
-    buildings.push({ plotId: pl.id, footprint: pl.footprint, base: lo, plinth: hi - lo, ...look });
+    // a station's doorway is at street level, not up on the plinth the walls stand on
+    const way = look.entrance && { ...look.entrance, z: Math.min(hi, Math.max(lo, surface(look.entrance.at))) };
+    buildings.push({ plotId: pl.id, footprint: pl.footprint, base: lo, plinth: hi - lo, ...look, entrance: way });
   }
   buildings.sort((a, b) => (a.plotId < b.plotId ? -1 : a.plotId > b.plotId ? 1 : 0));
 
@@ -246,12 +244,15 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     }
   }
 
-  // stations: an underground station is marked at its street entrance, never at its (underground) node
+  // stations: an underground station is marked at its entrance door, never at its (underground) node
+  const station = (at: Vec2 | undefined, text: string, door: boolean): void => {
+    if (!at || dist(at, c) > radius) return;
+    markers.push({ kind: 'station', at: { x: at.x, y: at.y }, z: ground(city, at), text, ...(door ? { entrance: true as const } : {}) });
+  };
   for (const nd of city.rail.nodes) {
     if (!nd.station) continue;
-    const at = nd.station.underground ? ctx.entrance.get(nd.id) : { x: nd.x, y: nd.y };
-    if (!at || dist(at, c) > radius) continue;
-    markers.push({ kind: 'station', at: { x: at.x, y: at.y }, z: ground(city, at), text: nd.station.name });
+    const under = nd.station.underground;
+    station(under ? ctx.doors.get(`r${nd.id}`) : { x: nd.x, y: nd.y }, nd.station.name, under);
   }
   if (transit) {
     const modeOf = new Map<string, TransitMode>();
@@ -259,14 +260,10 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     for (const s of transit.stops) {
       if (s.railNode !== undefined && ctx.railNodeById.get(s.railNode)?.station) continue; // marked from its station above
       const modes = s.routeIds.map((id) => modeOf.get(id));
-      let kind: SceneMarker['kind'];
-      let at: Vec2 | undefined = s.at;
-      if (modes.includes('underground') || modes.includes('rail')) {
-        kind = 'station';
-        at = modes.includes('underground') ? ctx.roadNodes.get(s.entrance) : s.at;
-      } else kind = modes.includes('tram') ? 'tram_stop' : 'bus_stop';
-      if (!at || dist(at, c) > radius) continue;
-      markers.push({ kind, at: { x: at.x, y: at.y }, z: ground(city, at), text: s.name });
+      if (modes.includes('underground')) { station(ctx.doors.get(s.id), s.name, true); continue; }
+      if (modes.includes('rail')) { station(s.at, s.name, false); continue; }
+      if (dist(s.at, c) > radius) continue;
+      markers.push({ kind: modes.includes('tram') ? 'tram_stop' : 'bus_stop', at: { x: s.at.x, y: s.at.y }, z: ground(city, s.at), text: s.name });
     }
   }
 

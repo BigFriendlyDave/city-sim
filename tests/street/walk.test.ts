@@ -3,7 +3,7 @@ import { dist, pointAtChainage, polylineLength } from '../../src/core/geom';
 import type { Vec2 } from '../../src/core/geom';
 import { generateCity } from '../../src/gen/city';
 import { heightAt } from '../../src/gen/terrain';
-import type { City, GEdge } from '../../src/model/types';
+import type { City, GEdge, Plot } from '../../src/model/types';
 import { deckHeight } from '../../src/street/deck';
 import { placeLabel, stepsFrom, viewpointAt, viewpointFacing } from '../../src/street/walk';
 import type { Viewpoint } from '../../src/street/types';
@@ -244,5 +244,40 @@ describe.each([0, 1])('street walk (city %i)', (k) => {
     expect(v1).toEqual(v2);
     expect(stepsFrom(c, v1)).toEqual(stepsFrom(c, v2));
     expect(placeLabel(c, v1)).toEqual(placeLabel(c, v2));
+  });
+});
+
+describe('the view of a station entrance', () => {
+  let c: City;
+  beforeAll(() => { c = generateCity(4, { size: 4000 }); }, 120_000);
+  const front = (p: Plot, q: Vec2): number => {
+    const [a, b, , e] = p.footprint;
+    const nx = a.x - e.x, ny = a.y - e.y, l = Math.hypot(nx, ny);
+    void b;
+    return ((q.x - p.entrance!.door.x) * nx + (q.y - p.entrance!.door.y) * ny) / l;
+  };
+
+  it('stands in front of the door, near enough to read the sign, looking at it', () => {
+    let open = 0, road = 0;
+    for (const p of c.plots.filter((q) => q.entrance)) {
+      const v = viewpointFacing(c, p)!;
+      expect(v, p.address.name).toBeTruthy();
+      expect(front(p, v.pos), p.address.name).toBeGreaterThan(1);
+      expect(dist(v.pos, p.entrance!.door), p.address.name).toBeLessThan(40);
+      expect(angDiff(v.heading, Math.atan2(p.entrance!.door.y - v.pos.y, p.entrance!.door.x - v.pos.x)), p.address.name).toBeLessThan(0.4);
+      if (v.open) open++; else road++;
+    }
+    expect(open).toBeGreaterThan(0); // some stand free, far from any street
+    expect(road).toBeGreaterThan(open);
+  });
+
+  it('from open ground there is one step, back to the street', () => {
+    const p = c.plots.filter((q) => q.entrance).find((q) => viewpointFacing(c, q)!.open)!;
+    const v = viewpointFacing(c, p)!;
+    const steps = stepsFrom(c, v);
+    expect(steps.length).toBe(1);
+    expect(steps[0].to.open).toBeUndefined();
+    expect(viewpointAt(c, steps[0].to.pos, 1)).not.toBeNull();
+    expect(stepsFrom(c, steps[0].to).length).toBeGreaterThan(0);
   });
 });

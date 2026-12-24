@@ -79,3 +79,20 @@ describe('plotRows businesses', () => {
     expect(rows.length).toBe(p.businessUnits);
   });
 });
+
+describe('plotRows for station entrances', () => {
+  const c = generateCity(4, { size: 4000 });
+  it('a host lists the station among its businesses', () => {
+    const p = c.plots.find((q) => q.entrance && q.type === 'tenement')!;
+    const rows = plotRows(p, c);
+    expect(value(rows, 'Building')).toBe('Tenement');
+    expect(rows).toContainEqual(['Business', expect.stringMatching(new RegExp(`^${p.address.name} \\((subway|railway) station\\)$`))]);
+  });
+
+  it('an own building is an underground entrance with its station', () => {
+    const p = c.plots.find((q) => q.type === 'underground_entrance')!;
+    const rows = plotRows(p, c);
+    expect(value(rows, 'Building')).toBe('Underground entrance');
+    expect(rows.filter((r) => r[0] === 'Business').length).toBe(1);
+  });
+});

@@ -6,7 +6,7 @@ import { CityClient, type WorkerLike } from './worker/client';
 import type { City, Plot, RailNode, TransitNetwork, TransitRoute, TransitStop } from './model/types';
 import { formatAddress } from './gen/addressing';
 import { drawLabels } from './map/labels';
-import { makePicker, makeStationPicker } from './map/picking';
+import { entranceOf, makePicker, makeStationPicker, stationAt, stopAt } from './map/picking';
 import { SearchIndex, type SearchResult } from './map/search';
 import { createUI } from './map/ui';
 import { plotIdOfPerson } from './map/peoplepanel';
@@ -60,8 +60,11 @@ let pickStation: ((p: { x: number; y: number }, mpp: number, z?: number) => Rail
 let index: SearchIndex | null = null;
 let selected: Plot | null = null;
 let pickStop: ((p: { x: number; y: number }, mpp: number, z?: number) => TransitStop | null) | null = null;
-/** The selected station: an underground or tram stop, or a rail node (whose stop may not have arrived yet). */
-let selectedStation: { stop: TransitStop | null; node?: RailNode; at: { x: number; y: number } } | null = null;
+/**
+ * The selected station: an underground or tram stop, a rail node (whose stop may not have arrived yet), or a subway
+ * station's entrance plot before the network has arrived.
+ */
+let selectedStation: { stop: TransitStop | null; node?: RailNode; plot?: Plot; at: { x: number; y: number } } | null = null;
 /** The route picked from a stop's panel, drawn across the map until the panel closes. */
 let pickedRoute: TransitRoute | null = null;
 let drawnOnce = false;
@@ -209,14 +212,27 @@ function select(p: Plot | null) {
 }
 function selectStation(n: RailNode) {
   selected = null;
-  selectedStation = { stop: null, node: n, at: { x: n.x, y: n.y } };
+  selectedStation = { stop: null, node: n, at: city ? stationAt(city, n) : { x: n.x, y: n.y } };
   ui.showStop(city ? stopInfo(city, null, n) : null);
   dirty = true;
 }
 function selectStop(s: TransitStop) {
   selected = null;
-  selectedStation = { stop: s, at: s.at };
+  selectedStation = { stop: s, at: city ? stopAt(city, s) : s.at };
   ui.showStop(city ? stopInfo(city, s) : null);
+  dirty = true;
+}
+/** The station panel for an entrance building. */
+function selectEntrance(p: Plot) {
+  if (!city || !p.entrance) return;
+  const id = p.entrance.stop;
+  const n = p.entrance.line === 'rail' ? city.rail.nodes.find((q) => `r${q.id}` === id) : undefined;
+  if (n) { selectStation(n); return; }
+  const s = city.transit?.stops.find((q) => q.id === id);
+  if (s) { selectStop(s); return; }
+  selected = null;
+  selectedStation = { stop: null, plot: p, at: p.entrance.door };
+  ui.showStop(stopInfo(city, null, undefined, p));
   dirty = true;
 }
 const endPointer = (e: PointerEvent) => {
@@ -225,8 +241,14 @@ const endPointer = (e: PointerEvent) => {
     if (armed) { disarm(); enterStreet((m) => m.viewpointAt(city!, w)); pointers.delete(e.pointerId); down = null; return; }
     // a station or stop marker sits over whatever plot is underneath, so it wins; between the two, the nearer
     const z = cam.zoomLevel(dpr);
-    const hit = nearerPick(w, pickStop?.(w, cam.mpp, z) ?? null, pickStation?.(w, cam.mpp, z) ?? null);
-    if (hit && 'routeIds' in hit) selectStop(hit); else if (hit) selectStation(hit); else select(pick(w));
+    const hit = nearerPick(w, pickStop?.(w, cam.mpp, z) ?? null, pickStation?.(w, cam.mpp, z) ?? null, city ?? undefined);
+    if (hit && 'routeIds' in hit) selectStop(hit);
+    else if (hit) selectStation(hit);
+    else {
+      // a station's own building stands for the station
+      const p = pick(w);
+      if (p?.type === 'underground_entrance' && p.entrance) selectEntrance(p); else select(p);
+    }
   }
   if (pointers.size <= 1) down = null;
   pointers.delete(e.pointerId);
@@ -305,8 +327,9 @@ function flyToResult(r: SearchResult) {
   }
   if (r.stopId !== undefined) {
     const s = city.transit?.stops.find((q) => q.id === r.stopId);
+    const e = entranceOf(city, r.stopId);
     cam.flyTo(r.at, 0.3);
-    if (s) selectStop(s); else dirty = true;
+    if (s) selectStop(s); else if (e) selectEntrance(e.plot); else dirty = true;
     return;
   }
   if (r.stationId !== undefined) {
@@ -448,6 +471,7 @@ function onTransit(t: TransitNetwork) {
   setTimeout(() => warm.search('a', 1), 300); // rebuild the index with the stops off the next keystroke
   pickStop = makeStopPicker(city);
   if (selectedStation?.node) selectStation(selectedStation.node);
+  else if (selectedStation?.plot) selectEntrance(selectedStation.plot);
   dirty = true;
 }
 

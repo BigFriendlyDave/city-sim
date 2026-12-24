@@ -54,6 +54,32 @@ export function textTexture(THREE: Three, text: string, fg = '#1b1b1b', bg = '#f
   return tex;
 }
 
+/** The word over a station's way in, its name under it. Colours: the subway loop's orange, the map's station blue. */
+const ENTRANCE_COLOUR = { SUBWAY: '#e8731a', RAILWAY: '#2f5d8c' } as const;
+const SIGN_ASPECT = 8 / 3;
+
+function entranceTexture(THREE: Three, label: keyof typeof ENTRANCE_COLOUR, name: string): ThreeNs.Texture | null {
+  if (!hasDocument()) return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 512 / SIGN_ASPECT;
+  const g = canvas.getContext('2d');
+  if (!g) return null;
+  g.fillStyle = ENTRANCE_COLOUR[label];
+  g.fillRect(0, 0, canvas.width, canvas.height);
+  g.fillStyle = '#ffffff';
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.font = 'bold 96px sans-serif';
+  g.fillText(label, 256, 76, 480);
+  g.font = 'bold 48px sans-serif';
+  g.fillText(name.replace(/\s(subway station|Station)$/, ''), 256, 154, 480);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
 // ---- geometry accumulation (city coordinates in, three.js coordinates out) ----
 
 class Builder {
@@ -170,6 +196,11 @@ function materialCache(THREE: Three) {
       const t = tex(`t${text}`, () => textTexture(THREE, text));
       return get(`s|${t ? text : ''}`, () => new THREE.MeshBasicMaterial({ color: t ? '#ffffff' : '#f3efe2', side: THREE.DoubleSide, ...(t ? { map: t } : {}) }));
     },
+    entrance: (label: keyof typeof ENTRANCE_COLOUR, name: string): ThreeNs.Material => {
+      const t = tex(`e${label}${name}`, () => entranceTexture(THREE, label, name));
+      // lit from inside: unaffected by the sun
+      return get(`e|${label}|${t ? name : ''}`, () => new THREE.MeshBasicMaterial({ color: t ? '#ffffff' : ENTRANCE_COLOUR[label], side: THREE.DoubleSide, ...(t ? { map: t } : {}) }));
+    },
     textTex: (text: string): ThreeNs.Texture | null => tex(`t${text}`, () => textTexture(THREE, text)),
   };
 }
@@ -179,6 +210,8 @@ const ROOF_PITCH = 0.3; // ridge height as a share of the span across the ridge,
 const ROOF_MAX = 4; // a big shed gets a shallow roof, not one taller than its walls
 const DOOR_W = 1;
 const DOOR_H = 2.1;
+/** A station's way in: the widest it is on its own building and on a host's front. */
+const ENTRANCE_W = 4.4, HOST_ENTRANCE_W = 3.2;
 
 function buildingMesh(THREE: Three, mats: ReturnType<typeof materialCache>, bd: SceneBuilding): ThreeNs.Mesh[] {
   const F = bd.footprint;
@@ -232,7 +265,37 @@ function buildingMesh(THREE: Three, mats: ReturnType<typeof materialCache>, bd: 
   const fdx = F[1].x - F[0].x;
   const fdy = F[1].y - F[0].y;
   const flen = Math.hypot(fdx, fdy) || 1;
+  // a station's way in: how far along the front, and half its width, kept on the front and clear of other doors
+  let way: { at: Vec2; t: number; half: number } | null = null;
+  if (bd.entrance) {
+    const along = (p: Vec2): number => ((p.x - F[0].x) * fdx + (p.y - F[0].y) * fdy) / flen;
+    const t = along(bd.entrance.at);
+    let half = Math.min((bd.storeys === 1 ? ENTRANCE_W : HOST_ENTRANCE_W) / 2, t - 0.1, flen - t - 0.1);
+    for (const d of bd.doors) {
+      const gap = Math.abs(along(d.at) - t);
+      if (gap > DOOR_W) half = Math.min(half, gap - DOOR_W / 2 - 0.1);
+    }
+    way = { at: bd.entrance.at, t, half: Math.max(half, 0.8) };
+  }
+  /** An upright panel on the front, `half` wide each side of `at`, from y0 to y1, `proud` of the wall, in group g. */
+  const panel = (to: Builder, g: number, at: Vec2, half: number, y0: number, y1: number, proud: number): void => {
+    // left to right as seen from outside: along the viewer's right, (front.y, -front.x) in map coordinates
+    const ux = front.y * half, uy = -front.x * half;
+    const ox = front.x * proud, oy = front.y * proud;
+    to.quad(g, to.vert(at.x - ux + ox, at.y - uy + oy, y0, 0, 0), to.vert(at.x + ux + ox, at.y + uy + oy, y0, 1, 0),
+      to.vert(at.x + ux + ox, at.y + uy + oy, y1, 1, 1), to.vert(at.x - ux + ox, at.y - uy + oy, y1, 0, 1));
+  };
+  // the ground at the door: the doorway stands on it, however high the plinth
+  const sill = bd.entrance?.z ?? top0;
+  if (way) {
+    // the surround covers the window or shop front behind, with the open doorway in it; both run down to the lowest
+    // ground, so nothing floats (what is below the ground is hidden by it)
+    panel(b, 3, way.at, way.half, bd.base, sill + DOOR_H + 0.2, 0.04);
+    panel(b, 2, way.at, way.half * 0.7, bd.base, sill + DOOR_H, 0.05);
+  }
   for (const d of bd.doors) {
+    // a house door where the station now is has gone into it
+    if (way && Math.abs(((d.at.x - way.at.x) * fdx + (d.at.y - way.at.y) * fdy) / flen) <= DOOR_W) continue;
     const ux = (fdx / flen) * (DOOR_W / 2);
     const uy = (fdy / flen) * (DOOR_W / 2);
     const ox = front.x * 0.03;
@@ -240,11 +303,20 @@ function buildingMesh(THREE: Three, mats: ReturnType<typeof materialCache>, bd: 
     b.quad(2, b.vert(d.at.x - ux + ox, d.at.y - uy + oy, top0), b.vert(d.at.x + ux + ox, d.at.y + uy + oy, top0), b.vert(d.at.x + ux + ox, d.at.y + uy + oy, top0 + DOOR_H), b.vert(d.at.x - ux + ox, d.at.y - uy + oy, top0 + DOOR_H));
   }
 
-  const mesh: ThreeNs.Mesh = new THREE.Mesh(b.build(THREE), [mats.wall(bd.wall, bd.windows.perStorey), mats.plain(bd.roofColour), mats.plain('#3a2a22')]);
+  const materials = [mats.wall(bd.wall, bd.windows.perStorey), mats.plain(bd.roofColour), mats.plain('#3a2a22')];
+  if (bd.entrance) materials.push(mats.plain('#d9d6cc'));
+  const mesh: ThreeNs.Mesh = new THREE.Mesh(b.build(THREE), materials);
   mesh.userData = { kind: 'building', plotId: bd.plotId, storeys: bd.storeys, windows: bd.windows, doors: bd.doors, roof: bd.roof, };
   const meshes = [mesh];
 
-  if (bd.sign) {
+  if (bd.sign && bd.entrance && way) {
+    const s = new Builder();
+    const y0 = sill + DOOR_H + 0.2;
+    panel(s, 0, way.at, way.half, y0, y0 + (2 * way.half) / SIGN_ASPECT, 0.07);
+    const sm: ThreeNs.Mesh = new THREE.Mesh(s.build(THREE), mats.entrance(bd.entrance.label, bd.sign));
+    sm.userData = { kind: 'marker', plotId: bd.plotId, text: bd.sign, label: bd.entrance.label };
+    meshes.push(sm);
+  } else if (bd.sign) {
     const m = mid(F[0], F[1]);
     const w = Math.min(flen * 0.8, 6);
     // text runs left to right as seen from outside, facing the wall: along the viewer's right, (front.y, -front.x) in map
@@ -335,6 +407,14 @@ export function sceneToObject(THREE: Three, scene: Scene): ThreeNs.Group {
   // markers: a post (or a box for a station) at the stated x, y, with the text kept in userData and drawn as a sprite in the browser
   const geos = new Map<string, ThreeNs.BufferGeometry>();
   for (const mk of scene.markers) {
+    // an underground station's entrance is its building, with its sign: a marker box would stand in the doorway
+    if (mk.entrance) {
+      const o = new THREE.Object3D();
+      o.position.set(mk.at.x, mk.z, mk.at.y);
+      o.userData = { kind: 'marker', marker: mk.kind, text: mk.text };
+      root.add(o);
+      continue;
+    }
     const spec = MARKER[mk.kind];
     let geo = geos.get(mk.kind);
     if (!geo) { geo = new THREE.BoxGeometry(...spec.size); geos.set(mk.kind, geo); }

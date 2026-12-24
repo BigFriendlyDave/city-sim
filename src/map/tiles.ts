@@ -3,6 +3,7 @@ import { SpatialGrid } from '../core/spatial';
 import type { City, GEdge, Plot, TransitNetwork, TransitRoute } from '../model/types';
 import { CAMPUS_TYPES, CIVIC_TYPES, COLORS, FOOTPRINT_MIN_Z, NEUTRAL_TYPES, ROAD_ORDER, ROAD_STYLE, SHOP_TYPES, TINT_FADE_Z, TUNNEL_MIN_Z, PORTAL_TICK_PX, WATER_MIN_PX, TRAM_SIDE_PX, TRAM_STOP_BORDER, TRAM_STOP_EDGE, TRAM_STOP_MIN_Z, TRAM_STOP_PX, TRAM_TRACK_W, BUS_MIN_Z, BUS_LINE_W, BUS_STOP_R, BUS_STOP_RING } from './style';
 import { stopMode } from './search';
+import { stopAt } from './picking';
 
 export const MAX_Z = 9;
 const now = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now());
@@ -75,7 +76,8 @@ export class TileCache {
 
   /** Draw this network's underground routes from now on; every cached tile is dropped and re-rendered on request. */
   setTransit(t: TransitNetwork): void {
-    const at = new Map(t.stops.map((s) => [s.id, s.at]));
+    // subway stops are marked at their entrances, not on the platforms under the track
+    const at = new Map(t.stops.map((s) => [s.id, stopAt(this.city, s)]));
     this.underground = t.routes
       .filter((r) => r.mode === 'underground' && r.track.length >= 2)
       .map((r) => ({ colour: r.colour, track: { item: r.track, box: boxOf(r.track) }, stops: r.stopIds.map((id) => at.get(id)!).filter((p) => p) }));

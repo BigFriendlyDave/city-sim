@@ -5,6 +5,7 @@ import { normaliseStreetName } from '../gen/names';
 import { subUnits } from '../gen/units';
 import type { City, Plot, TransitMode, TransitNetwork, TransitStop } from '../model/types';
 import { districtCentroid } from './labels';
+import { entranceOf, stationAt } from './picking';
 
 export interface SearchResult { label: string; at: Vec2; personId?: string; plotId?: string; streetId?: string; districtId?: number; stationId?: number; stopId?: string }
 
@@ -46,6 +47,9 @@ export const subwayLabel = (name: string): string => `${name} Subway`;
 
 export const stationLabel = (name: string): string => (/\s(Station|Central)$/.test(name) ? name : `${name} Station`);
 
+/** An entrance building's station name without its "subway station" or "Station". */
+export const stationBase = (name: string): string => name.replace(/\s(subway station|Station)$/, '');
+
 /** A stop's mode: that of its first route (a stop serves one mode); a stop with no known route is rail or underground. */
 export function stopMode(t: TransitNetwork, s: TransitStop): TransitMode {
   const r = s.routeIds.length ? t.routes.find((x) => x.id === s.routeIds[0]) : undefined;
@@ -65,11 +69,14 @@ export class SearchIndex {
 
   constructor(private readonly city: City) {}
 
-  /** Adds the network's underground, tram and bus stops, keyed by name (rail stops are already here as stations). */
+  /**
+   * Adds the network's underground, tram and bus stops, keyed by name. Rail stops are already here as stations, and so
+   * are subway stations, from their entrance buildings.
+   */
   addTransit(t: TransitNetwork): void {
     this.extra = [];
     for (const st of t.stops) {
-      if (st.railNode !== undefined) continue;
+      if (st.railNode !== undefined || entranceOf(this.city, st.id)) continue;
       const k = norm(st.name);
       if (k) this.extra.push({ key: k, label: stopLabel(t, st), at: { x: st.at.x, y: st.at.y }, stopId: st.id });
     }
@@ -98,7 +105,17 @@ export class SearchIndex {
       if (!k) continue;
       const label = stationLabel(n.station!.name);
       stationLabels.add(label);
-      out.push({ key: k, label, at: { x: n.x, y: n.y }, stationId: n.id });
+      const at = stationAt(city, n);
+      out.push({ key: k, label, at, stationId: n.id });
+      const full = norm(entranceOf(city, `r${n.id}`)?.plot.address.name ?? '');
+      if (full && full !== k) out.push({ key: full, label, at, stationId: n.id });
+    }
+    // a subway station is known from its entrance building, before the network arrives
+    for (const p of city.plots) {
+      const e = p.entrance;
+      if (e?.line !== 'subway') continue;
+      const base = stationBase(p.address.name!);
+      for (const k of [norm(base), norm(p.address.name!)]) out.push({ key: k, label: subwayLabel(base), at: { x: e.door.x, y: e.door.y }, stopId: e.stop });
     }
     for (const s of city.streets) {
       const k = norm(s.name);
@@ -137,14 +154,17 @@ export class SearchIndex {
       const label = formatAddress(p);
       // a station plot shares its text with the station itself: one result, the station
       if (p.type === 'station' && stationLabels.has(label)) continue;
+      // nor is a station's own entrance building a second result; a host is found by its number and street only
+      if (p.type === 'underground_entrance' && p.entrance) continue;
       const at = plotCentre(p);
-      if (a.name) out.push({ key: norm(a.name), label, at, plot: p });
+      const name = p.entrance ? undefined : a.name;
+      if (name) out.push({ key: norm(name), label, at, plot: p });
       if (a.number === undefined) {
-        if (a.name) out.push({ key: norm(`${a.name} ${a.street}`), label, at, plot: p });
+        if (name) out.push({ key: norm(`${name} ${a.street}`), label, at, plot: p });
         continue;
       }
       out.push({ key: `${a.number} ${street}`, label, at, plot: p });
-      if (a.name) out.push({ key: norm(`${a.name} ${a.number} ${a.street}`), label, at, plot: p });
+      if (name) out.push({ key: norm(`${name} ${a.number} ${a.street}`), label, at, plot: p });
       if (a.numberTo !== undefined) out.push({ key: `${a.numberTo} ${street}`, label, at, plot: p });
     }
     // each business by its name, at its building (a building's own name is already indexed above)
@@ -190,8 +210,10 @@ export class SearchIndex {
         return;
       }
       const id = en.plot ? `p${en.plot.id}` : en.streetId !== undefined ? `s${en.streetId}` : en.stationId !== undefined ? `t${en.stationId}` : en.stopId !== undefined ? `u${en.stopId}` : en.universityId !== undefined ? `v${en.universityId}` : `d${en.districtId}`;
-      if (seen.has(id + en.key)) return;
-      seen.add(id + en.key);
+      // a station listed under two names is still one result
+      const once = en.stationId !== undefined || en.stopId !== undefined ? id : id + en.key;
+      if (seen.has(once)) return;
+      seen.add(once);
       const r: SearchResult = { label: en.label, at: en.at };
       if (en.plot) r.plotId = en.plot.id;
       if (en.streetId !== undefined) r.streetId = en.streetId;

@@ -1,10 +1,11 @@
+import { projectToPolyline } from '../core/geom';
 import type { Vec2 } from '../core/geom';
 import { SpatialGrid } from '../core/spatial';
-import type { City, RailNode, TransitMode, TransitRoute, TransitStop } from '../model/types';
+import type { City, Plot, RailNode, TransitMode, TransitRoute, TransitStop } from '../model/types';
 import type { Journey } from '../transit/planner';
 import type { Camera } from './camera';
-import { entranceStreet, roadNodeById } from './picking';
-import { stationLabel, stopLabel, stopMode } from './search';
+import { entranceOf, stationAt, stopAt } from './picking';
+import { stationLabel, stationBase, stopLabel, stopMode, subwayLabel } from './search';
 import { BUS_MIN_Z, STATION_PICK_PX, TRAM_STOP_MIN_Z } from './style';
 
 const CELL = 100;
@@ -20,8 +21,22 @@ export interface StopInfo {
   mode: TransitMode; // 'rail' for a rail node before transit arrives
   underground: boolean;
   routes: StopRouteInfo[]; // empty while transit is null
-  entrance: Vec2 | null;
-  street: string | null;
+  entrance: Vec2 | null; // underground: the entrance's door
+  street: string | null; // underground: the street the entrance is addressed to
+  doorLine: string | null; // underground: the panel's "Entrance" row
+  plotId: string | null; // underground: the entrance's building
+}
+
+/** A door further than this from its street's line is "off" it (m). */
+const OFF_STREET_M = 40;
+
+/** How the panel says where an entrance is: the number and street, the street, or "Off <street>" for one set well back. */
+function doorLine(city: City, plot: Plot): string {
+  const a = plot.address;
+  if (a.number !== undefined) return `${a.number}${a.numberTo !== undefined ? `–${a.numberTo}` : ''} ${a.street}`;
+  const st = city.streets.find((s) => s.id === plot.streetId);
+  const off = !!st && st.line.length >= 2 && projectToPolyline(st.line, plot.entrance!.door).dist > OFF_STREET_M;
+  return off ? `Off ${a.street}` : a.street;
 }
 
 /** The transit stop at a rail station node, or null (no transit yet, or not a station). */
@@ -30,14 +45,15 @@ export function stopForRailNode(city: City, nodeId: number): TransitStop | null 
 }
 
 /**
- * What the station panel shows. Pass the stop, or null and the rail node clicked (transit may not have arrived yet:
- * then routes is empty). Entrances are shown for stations below ground, as before.
+ * What the station panel shows. Pass the stop, or null and the rail node clicked, or null and a subway station's
+ * entrance plot (transit may not have arrived yet: then routes is empty).
  */
-export function stopInfo(city: City, stop: TransitStop | null, node?: RailNode): StopInfo {
+export function stopInfo(city: City, stop: TransitStop | null, node?: RailNode, plot?: Plot): StopInfo {
   const s = stop ?? (node ? stopForRailNode(city, node.id) : null);
   const rn = node ?? (s?.railNode !== undefined ? city.rail.nodes.find((n) => n.id === s.railNode) : undefined);
   const isRail = !!rn || s?.railNode !== undefined;
-  const name = s?.name ?? rn?.station?.name ?? '';
+  const id = s?.id ?? (rn ? `r${rn.id}` : plot?.entrance?.stop);
+  const name = s?.name ?? rn?.station?.name ?? stationBase(plot?.address.name ?? '');
   const mode: TransitMode = s && city.transit ? stopMode(city.transit, s) : isRail ? 'rail' : 'underground';
   const underground = isRail ? !!rn?.station?.underground : mode === 'underground';
   const routes: StopRouteInfo[] = [];
@@ -57,18 +73,13 @@ export function stopInfo(city: City, stop: TransitStop | null, node?: RailNode):
       routes.push({ id: r.id, name: r.name, colour: r.colour, mode: r.mode, every: r.headway, prev: at(i - 1), next: at(i + 1) });
     }
   }
-  let entrance: Vec2 | null = null;
-  let street: string | null = null;
-  if (underground) {
-    const road = s ? s.entrance : city.transfers.find((x) => x.kind === 'station_entrance' && x.railNode === rn?.id)?.roadNode;
-    const q = road !== undefined ? roadNodeById(city, road) : undefined;
-    if (q) {
-      entrance = { x: q.x, y: q.y };
-      street = entranceStreet(city, q.id, entrance);
-    }
-  }
-  const label = s && city.transit ? stopLabel(city.transit, s) : stationLabel(name);
-  return { name, label, mode, underground, routes, entrance, street };
+  const e = underground && id !== undefined ? entranceOf(city, id) : null;
+  const label = s && city.transit ? stopLabel(city.transit, s) : isRail ? stationLabel(name) : subwayLabel(name);
+  return {
+    name, label, mode, underground, routes,
+    entrance: e?.at ?? null, street: e?.plot.address.street ?? null,
+    doorLine: e ? doorLine(city, e.plot) : null, plotId: e?.plot.id ?? null,
+  };
 }
 
 /**
@@ -81,18 +92,21 @@ export function makeStopPicker(city: City): (p: Vec2, mpp: number, z?: number) =
   const stops = (t?.stops ?? []).filter((s) => s.railNode === undefined);
   const tram = new Set(stops.filter((s) => stopMode(t!, s) === 'tram').map((s) => s.id));
   const bus = new Set(stops.filter((s) => stopMode(t!, s) === 'bus').map((s) => s.id));
-  const grid = new SpatialGrid<TransitStop>(city.size, CELL);
-  for (const s of stops) grid.insert(s, { minX: s.at.x, minY: s.at.y, maxX: s.at.x, maxY: s.at.y });
+  const grid = new SpatialGrid<{ s: TransitStop; at: Vec2 }>(city.size, CELL);
+  for (const s of stops) {
+    const at = stopAt(city, s);
+    grid.insert({ s, at }, { minX: at.x, minY: at.y, maxX: at.x, maxY: at.y });
+  }
   return (p, mpp, z) => {
     const trams = z === undefined || z >= TRAM_STOP_MIN_Z;
     const buses = z === undefined || z >= BUS_MIN_Z;
     const r = STATION_PICK_PX * mpp;
     let best: TransitStop | null = null;
     let bestD = Infinity;
-    for (const s of grid.query({ minX: p.x - r, minY: p.y - r, maxX: p.x + r, maxY: p.y + r })) {
+    for (const { s, at } of grid.query({ minX: p.x - r, minY: p.y - r, maxX: p.x + r, maxY: p.y + r })) {
       if (!trams && tram.has(s.id)) continue;
       if (!buses && bus.has(s.id)) continue;
-      const d = Math.hypot(s.at.x - p.x, s.at.y - p.y);
+      const d = Math.hypot(at.x - p.x, at.y - p.y);
       if (d > r || d > bestD || (d === bestD && best && s.id > best.id)) continue;
       best = s;
       bestD = d;
@@ -105,9 +119,10 @@ export function makeStopPicker(city: City): (p: Vec2, mpp: number, z?: number) =
  * A click near both a non-rail stop and a rail station takes the nearer of the two (a station on a tie): tram stops
  * sit beside the stations they are named after, and must not hide them.
  */
-export function nearerPick(p: Vec2, stop: TransitStop | null, station: RailNode | null): TransitStop | RailNode | null {
+export function nearerPick(p: Vec2, stop: TransitStop | null, station: RailNode | null, city?: City): TransitStop | RailNode | null {
   if (!stop || !station) return stop ?? station;
-  const ds = Math.hypot(stop.at.x - p.x, stop.at.y - p.y), dn = Math.hypot(station.x - p.x, station.y - p.y);
+  const a = city ? stopAt(city, stop) : stop.at, b = city ? stationAt(city, station) : station;
+  const ds = Math.hypot(a.x - p.x, a.y - p.y), dn = Math.hypot(b.x - p.x, b.y - p.y);
   return ds < dn ? stop : station;
 }
 
@@ -147,7 +162,7 @@ function stopPoints(r: TransitRoute, city: City): Vec2[] {
   let pts = routeStops.get(r);
   if (!pts) {
     const at = new Map((city.transit?.stops ?? []).map((s) => [s.id, s.at]));
-    pts = r.stopIds.map((id) => at.get(id)).filter((p): p is Vec2 => !!p);
+    pts = r.stopIds.map((id) => entranceOf(city, id)?.at ?? at.get(id)).filter((p): p is Vec2 => !!p);
     routeStops.set(r, pts);
   }
   return pts;
