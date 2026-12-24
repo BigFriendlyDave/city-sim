@@ -2,11 +2,11 @@ import { describe, it, expect, beforeAll } from 'vitest';
 import { generateCity, runPipeline } from '../../src/gen/city';
 import type { Pipeline } from '../../src/gen/city';
 import { buildJourneyGraph, planJourney, snapPoint } from '../../src/transit/planner';
-import type { JourneyGraph } from '../../src/transit/planner';
+import type { Journey, JourneyGraph, Leg } from '../../src/transit/planner';
 import { buildWalkGraph, walkPath } from '../../src/transit/walk';
 import type { WalkGraph } from '../../src/transit/walk';
 import { makeRng } from '../../src/core/rng';
-import type { City } from '../../src/model/types';
+import type { City, Plot } from '../../src/model/types';
 import type { Vec2 } from '../../src/core/geom';
 import type { Water } from '../../src/gen/water';
 
@@ -223,4 +223,119 @@ describe('buses in the planner', () => {
     }
     expect(rodeBus).toBe(true);
   }, 120_000);
+});
+
+describe('journeys through a station door', () => {
+  const cities = new Map<string, { c: City; g: JourneyGraph; doors: Map<string, { door: Vec2; plot: Plot; node: Vec2 }> }>();
+  const load = (seed: number, size: number) => {
+    const key = `${seed}@${size}`;
+    let v = cities.get(key);
+    if (v) return v;
+    const c = generateCity(seed, { size });
+    const g = buildJourneyGraph(c);
+    const doors = new Map<string, { door: Vec2; plot: Plot; node: Vec2 }>();
+    for (const p of c.plots) {
+      const stop = p.entrance && c.transit!.stops.find((s) => s.id === p.entrance!.stop);
+      if (stop) doors.set(stop.id, { door: p.entrance!.door, plot: p, node: c.roads.nodes[stop.entrance] });
+    }
+    v = { c, g, doors };
+    cities.set(key, v);
+    return v;
+  };
+  const centre = (p: Plot): Vec2 => ({ x: (p.footprint[0].x + p.footprint[2].x) / 2, y: (p.footprint[0].y + p.footprint[2].y) / 2 });
+  const length = (path: Vec2[]): number => path.slice(1).reduce((s, q, i) => s + d(path[i], q), 0);
+  const firstRide = (j: Journey) => {
+    const i = j.legs.findIndex((l) => l.kind === 'ride');
+    const before = j.legs.slice(0, i).filter((l) => l.kind === 'walk').reduce((s, l) => s + l.minutes, 0);
+    return { ride: j.legs[i] as Extract<Leg, { kind: 'ride' }> | undefined, before };
+  };
+  /**
+   * A trip from station `id`'s door, along its own line only (no other line is offered, so none can be quicker), to the
+   * far end of it.
+   */
+  const along = (v: ReturnType<typeof load>, id: string): Journey => {
+    const t = v.c.transit!;
+    const r = t.routes.find((x) => x.stopIds.includes(id))!;
+    const i = r.stopIds.indexOf(id), m = r.stopIds.length;
+    const to = r.stopIds[r.loop ? (i + Math.floor(m / 2)) % m : i < m / 2 ? m - 1 : 0];
+    const g = buildJourneyGraph({ ...v.c, transit: { ...t, routes: [r] } });
+    return planJourney(g, v.doors.get(id)!.door, v.doors.get(to)?.door ?? t.stops.find((s) => s.id === to)!.at)!;
+  };
+
+  for (const [seed, size] of [[4, 4000], [1211232, 15000]]) {
+    it(`from every underground door a trip boards that station (${seed}@${size})`, () => {
+      const v = load(seed, size);
+      expect(v.doors.size).toBeGreaterThan(3);
+      const bad: string[] = [];
+      let rode = 0;
+      for (const [id, e] of v.doors) {
+        const j = along(v, id);
+        const { ride, before } = firstRide(j);
+        // a short low-level line can be slower than walking the whole way: then nothing at all is boarded
+        if (!ride && e.plot.entrance!.line === 'rail') continue;
+        rode++;
+        if (ride?.board !== id || before > d(e.door, e.node) / WALK_MPM + 1e-9) bad.push(`${id} ${e.plot.address.name}: boards ${ride?.board} after ${before.toFixed(1)} min`);
+      }
+      expect(bad).toEqual([]);
+      expect(rode).toBeGreaterThan(v.doors.size / 2);
+    }, 300_000);
+  }
+
+  it('Culfield West Subway and Glenfield Subway board at once', () => {
+    const v = load(1211232, 15000);
+    for (const name of ['Culfield West', 'Glenfield']) {
+      const id = v.c.transit!.stops.find((s) => s.id.startsWith('u') && s.name === name)!.id;
+      const j = along(v, id);
+      expect(j.legs[0], name).toMatchObject({ kind: 'wait', stopId: id });
+    }
+  }, 300_000);
+
+  it('a point in an entrance building means its station; a host plot\'s centre does not', () => {
+    const v = load(1211232, 15000);
+    const far = { x: 7500, y: 7500 };
+    let own = 0, host = 0;
+    for (const [, e] of v.doors) {
+      if (e.plot.type === 'underground_entrance') {
+        own++;
+        const a = planJourney(v.g, centre(e.plot), far)!, b = planJourney(v.g, e.door, far)!;
+        expect(a.minutes, e.plot.id).toBeCloseTo(b.minutes + d(centre(e.plot), e.door) / WALK_MPM, 9);
+      } else if (host < 4) {
+        host++;
+        const from = centre(e.plot), j = planJourney(v.g, from, far)!;
+        const node = snapPoint(v.g, from)!.node;
+        const first = j.legs[0];
+        expect(first.kind, e.plot.id).toBe('walk');
+        if (first.kind === 'walk') expect(first.path[1], e.plot.id).toEqual(v.c.roads.nodes[node] && { x: v.g.wg.xs[node], y: v.g.wg.ys[node] });
+      }
+    }
+    expect(own).toBeGreaterThan(0);
+    expect(host).toBeGreaterThan(0);
+  }, 300_000);
+
+  // a walk leg is walked on its drawn path at walking speed, door included, whether boarding or alighting
+  it('the walk between door and road is timed, and drawn, on boarding and alighting', () => {
+    const v = load(1211232, 15000);
+    const ids = [...v.doors.keys()];
+    const at = (p: Vec2, q: Vec2) => d(p, q) < 1e-9;
+    let on = 0, off = 0;
+    for (let i = 0; i < ids.length; i++) {
+      // between road points some way from two stations
+      const a = v.c.roads.nodes[v.c.transit!.stops.find((s) => s.id === ids[i])!.entrance];
+      const b = v.c.roads.nodes[v.c.transit!.stops.find((s) => s.id === ids[(i + 7) % ids.length])!.entrance];
+      const from = v.c.roads.nodes[v.g.wg.adj[v.g.wg.adjStart[a.id]]], to = v.c.roads.nodes[v.g.wg.adj[v.g.wg.adjStart[b.id]]];
+      const j = planJourney(v.g, from, to)!;
+      const legs = j.legs.filter((l) => l.kind !== 'wait');
+      for (const [k, l] of legs.entries()) {
+        if (l.kind === 'walk') expect(l.minutes).toBeCloseTo(length(l.path) / WALK_MPM, 6);
+        if (l.kind !== 'ride') continue;
+        const inDoor = v.doors.get(l.board), outDoor = v.doors.get(l.alight);
+        const before = legs[k - 1], after = legs[k + 1];
+        if (inDoor && before?.kind === 'walk') { expect(at(before.to, inDoor.door), `${i} board ${l.board}`).toBe(true); on++; }
+        if (outDoor && after?.kind === 'walk') { expect(at(after.from, outDoor.door), `${i} alight ${l.alight}`).toBe(true); off++; }
+      }
+      expect(j.minutes).toBeCloseTo(j.legs.reduce((s, l) => s + l.minutes, 0), 9);
+    }
+    expect(on).toBeGreaterThan(5);
+    expect(off).toBeGreaterThan(5);
+  }, 300_000);
 });

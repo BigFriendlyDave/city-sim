@@ -5,8 +5,8 @@ import type * as ThreeNs from 'three';
 import type { City } from '../model/types';
 import type { Vec2 } from '../core/geom';
 import type { Step, Viewpoint } from '../street/types';
-import { placeLabel, stepsFrom } from '../street/walk';
-import { buildScene } from '../street/scene';
+import { angleBetween, keyStep, placeLabel, stepsFrom } from '../street/walk';
+import { arrowHeight, buildScene } from '../street/scene';
 import { disposeObject, sceneToObject } from './street3d';
 import { showNotice } from './notice';
 
@@ -18,7 +18,6 @@ const KEY_TURN = Math.PI / 36;
 const ARROW_AHEAD = 6;
 /** A click this close (CSS px) to an arrow's centre takes that step. */
 const ARROW_PICK_PX = 60;
-const TWO_PI = Math.PI * 2;
 
 export interface StreetViewHandle { close(): void }
 
@@ -41,13 +40,6 @@ function webglAvailable(): boolean {
     gl.getExtension('WEBGL_lose_context')?.loseContext();
     return true;
   } catch { return false; }
-}
-
-/** Smallest absolute difference between two headings. */
-function angleBetween(a: number, b: number): number {
-  let d = (a - b) % TWO_PI;
-  if (d < 0) d += TWO_PI;
-  return d > Math.PI ? TWO_PI - d : d;
 }
 
 const nextPaint = (): Promise<void> => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
@@ -79,9 +71,15 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
   mapBtn.type = 'button';
   mapBtn.className = 'svmap';
   mapBtn.textContent = 'Map';
+  // from open ground the way back is behind the viewer: a button leads there
+  const roadBtn = document.createElement('button');
+  roadBtn.type = 'button';
+  roadBtn.className = 'svroad';
+  roadBtn.textContent = 'Back to the road';
+  roadBtn.hidden = true;
   const labelEl = document.createElement('div');
   labelEl.className = 'svlabel';
-  root.append(loading, mapBtn, labelEl);
+  root.append(loading, mapBtn, roadBtn, labelEl);
   document.body.append(root);
 
   let teardown: () => void = () => {};
@@ -212,11 +210,10 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
       plotIds = sc.buildings.map((b) => b.plotId);
       for (const m of arrowMeshes) scene3.remove(m);
       steps = stepsFrom(city, cur);
-      const ground = cur.z - 1.7;
+      roadBtn.hidden = !cur.open;
       arrowMeshes = steps.map((s) => {
         const m = new THREE.Mesh(arrowGeo, arrowMat);
-        const f = ARROW_AHEAD / 10; // the step's end is 10 m on: its ground height, a fraction of the way
-        m.position.set(cur.pos.x + Math.cos(s.heading) * ARROW_AHEAD, ground + (s.to.z - cur.z) * f + 0.12, cur.pos.y + Math.sin(s.heading) * ARROW_AHEAD);
+        m.position.set(cur.pos.x + Math.cos(s.heading) * ARROW_AHEAD, arrowHeight(city, sc.ground, cur, s, ARROW_AHEAD), cur.pos.y + Math.sin(s.heading) * ARROW_AHEAD);
         m.rotation.y = -s.heading; // local +X (the arrow's tip) to (cos h, 0, sin h)
         m.renderOrder = 2;
         scene3.add(m);
@@ -232,20 +229,16 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
       heading = s.to.heading;
       rebuild();
     };
-    const nearestStep = (h: number): Step | null => {
-      let best: Step | null = null, bd = Infinity;
-      for (const s of steps) {
-        const d = angleBetween(s.heading, h);
-        if (d < bd) { bd = d; best = s; }
-      }
-      return best;
-    };
+    roadBtn.addEventListener('click', () => {
+      roadBtn.blur(); // so Enter or space afterwards does not press it again
+      if (cur.open && steps.length) stepTo(steps[0]);
+    });
 
     keyHandler = (key) => {
       if (key === 'ArrowLeft') { setLook(heading - KEY_TURN, pitch); return true; }
       if (key === 'ArrowRight') { setLook(heading + KEY_TURN, pitch); return true; }
       if (key === 'ArrowUp' || key === 'ArrowDown') {
-        const s = nearestStep(key === 'ArrowUp' ? heading : heading + Math.PI);
+        const s = keyStep(cur, steps, heading, key);
         if (s) stepTo(s);
         return true;
       }

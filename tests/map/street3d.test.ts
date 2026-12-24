@@ -233,3 +233,66 @@ describe('sceneToObject', () => {
     expect(cw).toBeGreaterThan(0);
   }, 120_000);
 });
+
+describe('station entrances', () => {
+  const host = (over: Partial<SceneBuilding>): SceneBuilding => ({
+    plotId: 'h', footprint: [{ x: 0, y: 0 }, { x: 12, y: 0 }, { x: 12, y: 10 }, { x: 0, y: 10 }], base: 0, plinth: 0, height: 4, storeys: 1,
+    roof: 'flat', wall: '#8b4b3a', roofColour: '#6b6e72', windows: { perStorey: 3 }, doors: [{ at: { x: 6, y: 0 }, label: '' }],
+    sign: 'Finfield subway station', entrance: { at: { x: 6, y: 0 }, label: 'SUBWAY' }, ...over,
+  });
+  const built = (bd: SceneBuilding) => sceneToObject(THREE, { ...scene, centre: { x: 0, y: 0 }, buildings: [bd], markers: [], roads: [], lines: [], water: [] });
+  const signOf = (g: THREE.Group) => g.children.find((o) => o.userData.kind === 'marker' && o.userData.plotId === 'h') as THREE.Mesh;
+
+  it('draws the sign over the door bay, above the door, on the outside of the wall and within the front', () => {
+    for (const [at, doors, height] of [
+      [{ x: 6, y: 0 }, [{ at: { x: 6, y: 0 }, label: '' }], 4],
+      [{ x: 2, y: 0 }, [{ at: { x: 6, y: 0 }, label: '12' }], 9.6],
+    ] as const) {
+      const g = built(host({ height, doors: [...doors], entrance: { at, label: 'SUBWAY' } }));
+      const sign = signOf(g);
+      expect(sign.userData).toMatchObject({ text: 'Finfield subway station', label: 'SUBWAY' });
+      const b = box(sign);
+      expect((b.min.x + b.max.x) / 2).toBeCloseTo(at.x, 3);
+      expect(b.min.x).toBeGreaterThanOrEqual(0);
+      expect(b.max.x).toBeLessThanOrEqual(12);
+      expect(b.min.y).toBeGreaterThanOrEqual(2.1);
+      expect(b.max.y).toBeLessThanOrEqual(4);
+      expect(b.max.z).toBeLessThan(0); // the front faces -z
+    }
+  });
+
+  it('on a slope the doorway reaches the ground at the door, and the sign sits over it', () => {
+    // the walls stand on a 2.4 m plinth; the ground at the door is 0.4 m up it
+    const g = built(host({ base: 0, plinth: 2.4, height: 9.6, entrance: { at: { x: 6, y: 0 }, label: 'SUBWAY', z: 0.4 } }));
+    const b = box(signOf(g));
+    expect(b.min.y).toBeCloseTo(0.4 + 2.3, 3);
+    const mesh = buildingsOf(g)[0];
+    const pos = mesh.geometry.getAttribute('position'), idx = mesh.geometry.getIndex()!;
+    for (const group of mesh.geometry.groups.filter((x) => x.materialIndex === 2 || x.materialIndex === 3)) {
+      const ys = [...Array(group.count).keys()].map((i) => pos.getY(idx.getX(group.start + i)));
+      expect(Math.min(...ys)).toBeCloseTo(0, 3); // never floating
+      expect(Math.max(...ys)).toBeLessThanOrEqual(0.4 + 2.3 + 1e-6);
+    }
+  });
+
+  it('keeps the sign clear of a neighbouring close door', () => {
+    const g = built(host({ height: 9.6, doors: [{ at: { x: 4.6, y: 0 }, label: '12' }], entrance: { at: { x: 2, y: 0 }, label: 'SUBWAY' } }));
+    expect(box(signOf(g)).max.x).toBeLessThanOrEqual(4.6 - 0.5);
+  });
+
+  it('text reads left to right from outside', () => {
+    const sign = signOf(built(host({})));
+    const pos = sign.geometry.getAttribute('position'), uv = sign.geometry.getAttribute('uv');
+    const xs = [0, 1].map((u) => [...Array(uv.count).keys()].filter((i) => uv.getX(i) === u).map((i) => pos.getX(i))[0]);
+    // seen from -z looking +z, +x is on the viewer's left
+    expect(xs[0]).toBeGreaterThan(xs[1]);
+  });
+
+  it('draws no box or post for an entrance marker, but keeps its name', () => {
+    const g = sceneToObject(THREE, { ...scene, buildings: [], markers: [{ kind: 'station', at: { x: scene.centre.x, y: scene.centre.y }, z: 5, text: 'Finfield', entrance: true }] });
+    const m = g.children.find((o) => o.userData.text === 'Finfield')!;
+    expect(m).toBeTruthy();
+    expect((m as THREE.Mesh).isMesh).toBeFalsy();
+    expect(m.position.x).toBeCloseTo(scene.centre.x, 3);
+  });
+});

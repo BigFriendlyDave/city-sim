@@ -4,6 +4,7 @@ import { formatAddress } from '../../src/gen/addressing';
 import { subUnits } from '../../src/gen/units';
 import { SearchIndex, stationLabel } from '../../src/map/search';
 import { districtCentroid } from '../../src/map/labels';
+import { entranceOf } from '../../src/map/picking';
 import { dist, projectToPolyline } from '../../src/core/geom';
 import type { City, Plot } from '../../src/model/types';
 
@@ -104,14 +105,17 @@ describe('SearchIndex', () => {
     const bad: string[] = [];
     let n = 0;
     city.plots.forEach((p, i) => {
-      if (i % 5 !== 0 || p.type === 'gap_site' || p.type === 'car_park') return;
+      if ((i % 5 !== 0 && !p.entrance) || p.type === 'gap_site' || p.type === 'car_park') return;
       const us = subUnits(p);
       for (const u of us.length ? [us[0], us[us.length - 1], undefined] : [undefined]) {
         const a = formatAddress(p, u);
         const r = idx.search(a);
         n++;
         // a station plot's address is the station itself: the station result stands for it
-        const ok = (r[0]?.plotId === p.id || (p.type === 'station' && r[0]?.stationId !== undefined)) && r[0]?.label === a;
+        // and so is a station's own entrance building, under the station's label
+        const ok = p.type === 'underground_entrance'
+          ? r[0]?.stopId === p.entrance!.stop || `r${r[0]?.stationId}` === p.entrance!.stop
+          : (r[0]?.plotId === p.id || (p.type === 'station' && r[0]?.stationId !== undefined)) && r[0]?.label === a;
         if (!ok) bad.push(`${a} -> ${r[0]?.label ?? 'none'}`);
       }
     });
@@ -139,13 +143,13 @@ describe('SearchIndex stations', () => {
   const railCity = generateCity(4, { size: 4000 });
   const railIdx = new SearchIndex(railCity);
 
-  it('finds an underground station by name, at the station node', () => {
+  it('finds an underground station by name, at its entrance', () => {
     const n = railCity.rail.nodes.find((x) => x.station?.underground)!;
     expect(n).toBeTruthy();
     const r = railIdx.search(n.station!.name.toLowerCase()).filter((x) => x.stationId === n.id);
     expect(r).toHaveLength(1);
     expect(r[0].label).toBe(stationLabel(n.station!.name));
-    expect(dist(r[0].at, n)).toBeLessThan(1);
+    expect(r[0].at).toEqual(entranceOf(railCity, `r${n.id}`)!.at);
   });
 
   it('finds every station by name', () => {
@@ -194,12 +198,13 @@ describe('underground stops', () => {
     const i = new SearchIndex(c);
     const loop = c.transit!.routes.find((r) => r.loop)!;
     const s = c.transit!.stops.find((x) => x.id === loop.stopIds[0])!;
-    expect(i.search(s.name, 20).some((r) => r.stopId === s.id)).toBe(false);
+    // a subway station is known from its entrance building, before the network arrives
+    expect(i.search(s.name, 20).filter((r) => r.stopId === s.id).length).toBe(1);
     i.addTransit(c.transit!);
     const hit = i.search(s.name, 20).find((r) => r.stopId === s.id)!;
     expect(hit).toBeTruthy();
     expect(hit.label).toBe(`${s.name} Subway`);
-    expect(hit.at).toEqual(s.at);
+    expect(hit.at).toEqual(entranceOf(c, s.id)!.at);
   }, 120000);
 });
 
@@ -296,5 +301,71 @@ describe('business search', () => {
     const res = idx.search(prefix, 50);
     const hit = res.find((r) => r.plotId === b.plotId && r.label.startsWith(b.name));
     expect(hit, b.name).toBeDefined();
+  });
+});
+
+describe('underground stations are found once, at their entrances', () => {
+  const c = generateCity(4, { size: 4000 });
+  const before = new SearchIndex(c);
+  const after = new SearchIndex(c);
+  after.addTransit(c.transit!);
+  const entrances = c.plots.filter((p) => p.entrance);
+
+  it('one result for the station, whether asked by name or by the entrance\'s full name, and none for its building or staff', () => {
+    expect(entrances.some((p) => p.entrance!.line === 'subway')).toBe(true);
+    expect(entrances.some((p) => p.entrance!.line === 'rail')).toBe(true);
+    expect(entrances.some((p) => p.type === 'underground_entrance')).toBe(true);
+    for (const idx of [before, after]) {
+      for (const p of entrances) {
+        const e = p.entrance!;
+        const name = p.address.name!;
+        const base = name.replace(/ (subway station|Station)$/, '');
+        const rail = e.line === 'rail';
+        const label = rail ? name : `${base} Subway`;
+        // a low-level station's own name ends in "Station"; a subway station is asked both ways
+        for (const q of rail ? [name] : [base, name]) {
+          const rs = idx.search(q, 20);
+          const own = rs.filter((r) => r.label === label);
+          expect(own.length, `${q}: ${rs.map((r) => r.label).join('; ')}`).toBe(1);
+          expect(own[0].at).toEqual(entranceOf(c, e.stop)!.at);
+          if (rail) expect(`r${own[0].stationId}`).toBe(e.stop);
+          else expect(own[0].stopId).toBe(e.stop);
+          // neither the building (as a plot) nor its business adds a second entry
+          for (const r of rs) if (r.plotId === p.id) expect.fail(`${q} also gives ${r.label}`);
+        }
+      }
+    }
+  });
+
+  it('the address each entrance plot shows finds it once: the station for its own building, the plot for a host', () => {
+    for (const idx of [before, after]) {
+      for (const p of entrances) {
+        const e = p.entrance!;
+        const a = formatAddress(p);
+        const rs = idx.search(a, 20);
+        const isStation = (r: (typeof rs)[number]): boolean => r.stopId === e.stop || `r${r.stationId}` === e.stop;
+        expect(rs.filter((r) => isStation(r) || r.plotId === p.id).length, `${a}: ${rs.map((r) => r.label).join('; ')}`).toBe(1);
+        if (p.type === 'underground_entrance') expect(isStation(rs[0]), a).toBe(true);
+        else {
+          expect(rs[0]?.plotId, a).toBe(p.id);
+          expect(rs[0].label).toBe(a);
+          // and by name, number and street, or name and street, as any named building
+          const n = p.address.name!;
+          for (const q of [`${n} ${p.address.number} ${p.address.street}`, `${n} ${p.address.street}`]) {
+            expect(idx.search(q, 20).some((r) => r.plotId === p.id), q).toBe(true);
+          }
+        }
+      }
+    }
+  });
+
+  it('a host is still found by its number and street, an own building is not a plot result', () => {
+    const host = entrances.find((p) => p.type !== 'underground_entrance')!;
+    expect(before.search(`${host.address.number} ${host.address.street}`).some((r) => r.plotId === host.id)).toBe(true);
+  });
+
+  it('searches with no transit and in a city with no subway', () => {
+    const none = new SearchIndex({ ...c, transit: null, plots: c.plots.filter((p) => !p.entrance), businesses: [] });
+    expect(() => none.search('a', 20)).not.toThrow();
   });
 });

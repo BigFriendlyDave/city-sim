@@ -7,6 +7,8 @@ import { drawLabels, NameLog, placeStopLabels, placeWaterLabels, Placed, RIVER_M
 import { generateCity } from '../../src/gen/city';
 import { stopMode } from '../../src/map/search';
 import { stopLabelDx } from '../../src/map/stoplabels';
+import { entranceOf } from '../../src/map/picking';
+import { SELECT_R_PX, STATION_R_PX } from '../../src/map/style';
 import type { Box, StopLabel } from '../../src/map/labels';
 import type { City, TransitStop } from '../../src/model/types';
 import type { WaterBody } from '../../src/model/types';
@@ -223,7 +225,7 @@ describe('stop labels', () => {
     expect(log.near('Marlow', { x: 1073, y: 1000 }, 150)).toBe(true);
     expect(log.near('Finfield', { x: 1300, y: 1000 }, 150)).toBe(false);
     const stops: TransitStop[] = [{ id: 'u1', name: 'Finfield', at: { x: 3073, y: 3000 }, routeIds: ['r1'] } as unknown as TransitStop];
-    const fake = { size: 6000, transit: { stops, routes: [{ id: 'r1', mode: 'tram', colour: '#000', stopIds: ['u1'] }] } } as unknown as City;
+    const fake = { size: 6000, plots: [], transit: { stops, routes: [{ id: 'r1', mode: 'tram', colour: '#000', stopIds: ['u1'] }] } } as unknown as City;
     const cam = mkCam(fake); cam.flyTo({ x: 3000, y: 3000 }, 6000 / (256 * 2 ** 6));
     const l2 = new NameLog(); l2.addStation('Finfield Station', { x: 3000, y: 3000 });
     expect(placeStopLabels(fake, cam, 6, 'rapid', rapidMeas, new Placed(), l2)).toEqual([]);
@@ -236,7 +238,7 @@ describe('stop labels', () => {
       { id: 'z', name: 'Busy Cross', at: { x: 3000, y: 3005 }, routeIds: ['r1', 'r2'] },
     ] as unknown as TransitStop[];
     const routes = [{ id: 'r1', mode: 'tram', colour: '#000', stopIds: ['a', 'z'] }, { id: 'r2', mode: 'tram', colour: '#000', stopIds: ['z'] }];
-    const fake = { size: 6000, transit: { stops, routes } } as unknown as City;
+    const fake = { size: 6000, plots: [], transit: { stops, routes } } as unknown as City;
     const cam = mkCam(fake); cam.flyTo({ x: 3000, y: 3000 }, 6000 / (256 * 2 ** 6));
     const out = placeStopLabels(fake, cam, 6, 'rapid', rapidMeas, new Placed(), new NameLog());
     expect(out.map((l) => l.stopId)).toEqual(['z']);
@@ -245,7 +247,7 @@ describe('stop labels', () => {
   it('a label wholly off screen never hides a same-named stop on screen', () => {
     const mk = (id: string): TransitStop => ({ id, name: 'Goldfinch Road', at: { x: 0, y: 0 }, routeIds: ['r1'] }) as unknown as TransitStop;
     const stops = [mk('a'), mk('b')];
-    const fake = { size: 6000, transit: { stops, routes: [{ id: 'r1', mode: 'tram', colour: '#000', stopIds: ['a', 'b'] }] } } as unknown as City;
+    const fake = { size: 6000, plots: [], transit: { stops, routes: [{ id: 'r1', mode: 'tram', colour: '#000', stopIds: ['a', 'b'] }] } } as unknown as City;
     const cam = mkCam(fake); cam.flyTo({ x: 3000, y: 3000 }, 6000 / (256 * 2 ** 6));
     const off = cam.toWorld(cam.w + 20, 400), on = cam.toWorld(cam.w - 60, 400);
     stops[0].at = { x: off.x, y: off.y }; // 'a' sorts first, so it would hide 'b'
@@ -421,5 +423,97 @@ describe('university names', () => {
     drawLabels(r.ctx, crowded, at(crowded, c, 4));
     expect(r.drawn.some((d) => d.text === 'CROWDED')).toBe(true);
     expect(r.drawn.some((d) => isUni(d) && d.text === u.name)).toBe(false);
+  });
+});
+
+describe('underground station markers and names stand at the entrances', () => {
+  const c = generateCity(4, { size: 4000 });
+  const nodes = c.rail.nodes.filter((n) => n.station?.underground);
+
+  const record = () => {
+    const arcs: [number, number, number][] = [], texts: { t: string; x: number; y: number }[] = [], dashes: number[][] = [], rects: number[][] = [];
+    const st: Record<string, unknown> = {};
+    let origin = [0, 0];
+    const ctx = new Proxy(st, {
+      get: (o, k: string) => {
+        if (k === 'measureText') return (s: string) => ({ width: s.length * 6 });
+        if (k === 'translate') return (x: number, y: number) => { origin = [x, y]; };
+        if (k === 'fillText') return (t: string) => { texts.push({ t, x: origin[0], y: origin[1] }); };
+        if (k === 'arc') return (x: number, y: number, r: number) => { arcs.push([x, y, r]); };
+        if (k === 'setLineDash') return (d: number[]) => { if (d.length) dashes.push(d); };
+        if (k === 'fillRect') return (...a: number[]) => { rects.push(a); };
+        return k in o ? o[k] : () => undefined;
+      },
+      set: (o, k: string, v) => { o[k] = v; return true; },
+    }) as unknown as CanvasRenderingContext2D;
+    return { ctx, arcs, texts, dashes, rects };
+  };
+
+  it('a low-level station: ring and name at the door, no dashed line or second glyph', () => {
+    expect(nodes.length).toBeGreaterThan(0);
+    for (const n of nodes) {
+      const at = entranceOf(c, `r${n.id}`)!.at;
+      const cam = new Camera(c.size);
+      cam.resize(1280, 800);
+      cam.flyTo(at, c.size / (256 * 2 ** 6));
+      const r = record();
+      drawLabels(r.ctx, { ...c, transit: null }, cam);
+      const q = cam.toScreen(at.x, at.y);
+      expect(r.arcs.some(([x, y, rad]) => rad === STATION_R_PX && Math.hypot(x - q.x, y - q.y) < 0.01), n.station!.name).toBe(true);
+      const p = cam.toScreen(n.x, n.y);
+      if (Math.hypot(p.x - q.x, p.y - q.y) > 1) expect(r.arcs.some(([x, y]) => Math.hypot(x - p.x, y - p.y) < 0.01)).toBe(false);
+      const label = r.texts.find((t) => t.t === n.station!.name);
+      expect(label, n.station!.name).toBeTruthy();
+      expect(Math.hypot(label!.x - (q.x + STATION_R_PX + 4), label!.y - q.y)).toBeLessThan(0.01);
+      expect(r.dashes).toEqual([]);
+      expect(r.rects).toEqual([]);
+    }
+  });
+
+  it('the selected station\'s name stands clear of the selection ring, for every kind of station', () => {
+    const clear = SELECT_R_PX + 4;
+    const view = (p: { x: number; y: number }) => {
+      const cam = new Camera(c.size);
+      cam.resize(1280, 800);
+      cam.flyTo(p, c.size / (256 * 2 ** 6));
+      return cam;
+    };
+    // a rail station (drawn with the rail nodes)
+    const n = nodes[0], at = entranceOf(c, `r${n.id}`)!.at;
+    const cam = view(at), q = cam.toScreen(at.x, at.y);
+    for (const [selected, dx] of [[at, clear], [undefined, STATION_R_PX + 4], [{ x: at.x + 50, y: at.y }, STATION_R_PX + 4]] as const) {
+      const r = record();
+      drawLabels(r.ctx, { ...c, transit: null }, cam, selected);
+      const label = r.texts.find((t) => t.t === n.station!.name)!;
+      expect(label.x - q.x).toBeCloseTo(dx, 6);
+    }
+    // subway, tram and bus stops
+    for (const mode of ['underground', 'tram', 'bus'] as const) {
+      const all = c.transit!.stops.filter((s) => s.railNode === undefined && stopMode(c.transit!, s) === mode);
+      if (mode !== 'tram') expect(all.length).toBeGreaterThan(0);
+      let seen = false;
+      for (const s of all) {
+        const p = entranceOf(c, s.id)?.at ?? s.at;
+        const which = mode === 'bus' ? 'bus' : 'rapid';
+        const l = placeStopLabels(c, view(p), 6, which, (t) => t.length * 6, new Placed(), new NameLog(), p).find((x) => x.stopId === s.id);
+        if (!l) continue;
+        expect(l.x - view(p).toScreen(p.x, p.y).x, mode).toBeCloseTo(clear, 6);
+        seen = true;
+        break;
+      }
+      expect(seen || all.length === 0, mode).toBe(true);
+    }
+  });
+
+  it('a subway stop is named beside its door', () => {
+    const s = c.transit!.stops.find((x) => x.id.startsWith('u'))!;
+    const at = entranceOf(c, s.id)!.at;
+    const cam = new Camera(c.size);
+    cam.resize(1280, 800);
+    cam.flyTo(at, c.size / (256 * 2 ** 6));
+    const l = placeStopLabels(c, cam, 6, 'rapid', (t) => t.length * 6, new Placed(), new NameLog()).find((x) => x.stopId === s.id)!;
+    const q = cam.toScreen(at.x, at.y);
+    expect(l).toBeTruthy();
+    expect(Math.hypot(l.x - (q.x + stopLabelDx(false)), l.y - q.y)).toBeLessThan(0.01);
   });
 });

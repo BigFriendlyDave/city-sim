@@ -5,10 +5,14 @@ import { heightAt } from '../gen/terrain';
 import type { City, GEdge, Plot, RailEdge, RailNode, RoadClass, TransitMode, WaterBody } from '../model/types';
 import { CUT_BELOW_BANK, deckHeight, waterInfo } from './deck';
 import { lookOf } from './looks';
-import type { Scene, SceneBuilding, SceneLine, SceneMarker, SceneRoad, SceneWater } from './types';
+import type { Scene, SceneBuilding, SceneLine, SceneMarker, SceneRoad, SceneWater, Viewpoint } from './types';
+import { EYE_HEIGHT, STEP_LENGTH } from './walk';
+import { dcos, dsin } from '../core/dmath';
 
 export const SCENE_RADIUS = 250;
 const GROUND_STEP = 10;
+/** A step arrow lies this far above the ground. */
+const ARROW_LIFT = 0.12;
 const CELL = 100;
 /** Roads and lines get a point at least this often, so their height follows rising ground. */
 const ROAD_STEP = 5;
@@ -25,8 +29,8 @@ interface Ctx {
   streetName: Map<string, string>;
   roadNodes: Map<number, Vec2>;
   railNodeById: Map<number, RailNode>;
-  /** rail/underground station entrance by rail node id */
-  entrance: Map<number, Vec2>;
+  /** underground station entrance doors by stop id */
+  doors: Map<string, Vec2>;
   /** water level per centreline vertex by body id */
   levels: Map<string, number[]>;
 }
@@ -48,15 +52,11 @@ function ctxOf(city: City): Ctx {
   for (const n of city.roads.nodes) roadNodes.set(n.id, { x: n.x, y: n.y });
   const railNodeById = new Map<number, RailNode>();
   for (const n of city.rail.nodes) railNodeById.set(n.id, n);
-  const entrance = new Map<number, Vec2>();
-  for (const t of city.transfers) {
-    if (t.kind !== 'station_entrance' || t.railNode === undefined || entrance.has(t.railNode)) continue;
-    const r = roadNodes.get(t.roadNode);
-    if (r) entrance.set(t.railNode, r);
-  }
+  const doors = new Map<string, Vec2>();
+  for (const p of city.plots) if (p.entrance) doors.set(p.entrance.stop, p.entrance.door);
   const levels = new Map<string, number[]>();
   for (const wi of waterInfo(city)) levels.set(wi.body.id, wi.levels);
-  c = { plots, roads, rail, water: city.water.map((body) => ({ body, box: boxOf(body.polygon) })), streetName, roadNodes, railNodeById, entrance, levels };
+  c = { plots, roads, rail, water: city.water.map((body) => ({ body, box: boxOf(body.polygon) })), streetName, roadNodes, railNodeById, doors, levels };
   cache.set(city, c);
   return c;
 }
@@ -140,6 +140,40 @@ function clipRuns(pts: Vec2[], at: Vec2, r: number): Vec2[][] {
   return runs.filter((run) => run.length >= 2);
 }
 
+/** Height for a road or line point: the true ground, and never under the drawn ground mesh (its triangles and the bilinear surface). */
+function drawnHeight(city: City, g: Scene['ground'], p: Vec2): number {
+  const { x0, y0, step, n, z } = g;
+  let h = ground(city, p);
+  const fx = (p.x - x0) / step, fy = (p.y - y0) / step;
+  if (fx < 0 || fy < 0 || fx > n - 1 || fy > n - 1) return h;
+  const i = Math.min(n - 2, Math.floor(fx)), j = Math.min(n - 2, Math.floor(fy));
+  const u = fx - i, v = fy - j;
+  const z00 = z[j * n + i], z10 = z[j * n + i + 1], z01 = z[(j + 1) * n + i], z11 = z[(j + 1) * n + i + 1];
+  const bil = z00 + u * (z10 - z00) + v * (z01 - z00) + u * v * (z11 - z10 - z01 + z00);
+  const tri = u >= v ? z00 + u * (z10 - z00) + v * (z11 - z10) : z00 + u * (z11 - z01) + v * (z01 - z00);
+  if (bil > h) h = bil;
+  if (tri > h) h = tri;
+  return h;
+}
+
+/** The flat arrow's outline about its centre: along, across (m). */
+const ARROW_POINTS = [[0, 0], [1.6, 0], [-1.1, 1.3], [-1.1, -1.3]] as const;
+
+/**
+ * Height for the arrow of a step, drawn `ahead` metres from the viewer. A step along the road is about 10 m, so its
+ * height is that fraction of the way to the step's end. The step from open ground can be 100 m or more, over ground that
+ * rises in between: its arrow lies on the ground under it.
+ */
+export function arrowHeight(city: City, g: Scene['ground'], vp: Viewpoint, step: { heading: number; to: Viewpoint }, ahead: number): number {
+  if (!vp.open) return vp.z - EYE_HEIGHT + (step.to.z - vp.z) * (ahead / STEP_LENGTH) + ARROW_LIFT;
+  const cos = dcos(step.heading), sin = dsin(step.heading);
+  let top = -Infinity;
+  for (const [a, b] of ARROW_POINTS) {
+    top = Math.max(top, drawnHeight(city, g, { x: vp.pos.x + cos * (ahead + a) - sin * b, y: vp.pos.y + sin * (ahead + a) + cos * b }));
+  }
+  return top + ARROW_LIFT;
+}
+
 /**
  * Everything within `radius` of the viewpoint as plain data. Pure: the same city and viewpoint always give the same
  * scene, and a building's look never depends on the viewpoint.
@@ -172,20 +206,7 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     }
   }
 
-  /** Height for a road or line point: the true ground, and never under the drawn ground mesh (its triangles and the bilinear surface). */
-  const surface = (p: Vec2): number => {
-    let h = ground(city, p);
-    const fx = (p.x - box.minX) / GROUND_STEP, fy = (p.y - box.minY) / GROUND_STEP;
-    if (fx < 0 || fy < 0 || fx > n - 1 || fy > n - 1) return h;
-    const i = Math.min(n - 2, Math.floor(fx)), j = Math.min(n - 2, Math.floor(fy));
-    const u = fx - i, v = fy - j;
-    const z00 = z[j * n + i], z10 = z[j * n + i + 1], z01 = z[(j + 1) * n + i], z11 = z[(j + 1) * n + i + 1];
-    const bil = z00 + u * (z10 - z00) + v * (z01 - z00) + u * v * (z11 - z10 - z01 + z00);
-    const tri = u >= v ? z00 + u * (z10 - z00) + v * (z11 - z10) : z00 + u * (z11 - z01) + v * (z01 - z00);
-    if (bil > h) h = bil;
-    if (tri > h) h = tri;
-    return h;
-  };
+  const surface = (p: Vec2): number => drawnHeight(city, { x0: box.minX, y0: box.minY, step: GROUND_STEP, n, z }, p);
 
   // buildings
   const buildings: SceneBuilding[] = [];
@@ -199,7 +220,9 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
       if (h < lo) lo = h;
       if (h > hi) hi = h;
     }
-    buildings.push({ plotId: pl.id, footprint: pl.footprint, base: lo, plinth: hi - lo, ...look });
+    // a station's doorway is at street level, not up on the plinth the walls stand on
+    const way = look.entrance && { ...look.entrance, z: Math.min(hi, Math.max(lo, surface(look.entrance.at))) };
+    buildings.push({ plotId: pl.id, footprint: pl.footprint, base: lo, plinth: hi - lo, ...look, entrance: way });
   }
   buildings.sort((a, b) => (a.plotId < b.plotId ? -1 : a.plotId > b.plotId ? 1 : 0));
 
@@ -246,12 +269,15 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     }
   }
 
-  // stations: an underground station is marked at its street entrance, never at its (underground) node
+  // stations: an underground station is marked at its entrance door, never at its (underground) node
+  const station = (at: Vec2 | undefined, text: string, door: boolean): void => {
+    if (!at || dist(at, c) > radius) return;
+    markers.push({ kind: 'station', at: { x: at.x, y: at.y }, z: ground(city, at), text, ...(door ? { entrance: true as const } : {}) });
+  };
   for (const nd of city.rail.nodes) {
     if (!nd.station) continue;
-    const at = nd.station.underground ? ctx.entrance.get(nd.id) : { x: nd.x, y: nd.y };
-    if (!at || dist(at, c) > radius) continue;
-    markers.push({ kind: 'station', at: { x: at.x, y: at.y }, z: ground(city, at), text: nd.station.name });
+    const under = nd.station.underground;
+    station(under ? ctx.doors.get(`r${nd.id}`) : { x: nd.x, y: nd.y }, nd.station.name, under);
   }
   if (transit) {
     const modeOf = new Map<string, TransitMode>();
@@ -259,14 +285,10 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     for (const s of transit.stops) {
       if (s.railNode !== undefined && ctx.railNodeById.get(s.railNode)?.station) continue; // marked from its station above
       const modes = s.routeIds.map((id) => modeOf.get(id));
-      let kind: SceneMarker['kind'];
-      let at: Vec2 | undefined = s.at;
-      if (modes.includes('underground') || modes.includes('rail')) {
-        kind = 'station';
-        at = modes.includes('underground') ? ctx.roadNodes.get(s.entrance) : s.at;
-      } else kind = modes.includes('tram') ? 'tram_stop' : 'bus_stop';
-      if (!at || dist(at, c) > radius) continue;
-      markers.push({ kind, at: { x: at.x, y: at.y }, z: ground(city, at), text: s.name });
+      if (modes.includes('underground')) { station(ctx.doors.get(s.id), s.name, true); continue; }
+      if (modes.includes('rail')) { station(s.at, s.name, false); continue; }
+      if (dist(s.at, c) > radius) continue;
+      markers.push({ kind: modes.includes('tram') ? 'tram_stop' : 'bus_stop', at: { x: s.at.x, y: s.at.y }, z: ground(city, s.at), text: s.name });
     }
   }
 

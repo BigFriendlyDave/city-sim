@@ -8,7 +8,6 @@ import type { BusLine } from '../../src/gen/transit/bus';
 import { BUS_COLOUR, BUS_HEADWAYS, CAMPUS_STOP_M, COVER_M } from '../../src/gen/transit/bus';
 import { BUS_KMH, INTERCHANGE_M, buildTransit, minutesAt } from '../../src/gen/transit';
 import { railRoutes } from '../../src/gen/transit/rail';
-import { planUnderground } from '../../src/gen/transit/underground';
 import { planTrams } from '../../src/gen/transit/tram';
 import { MinHeap, walkFrom, buildWalkGraph } from '../../src/transit/walk';
 import type { City, TransitRoute, TransitStop } from '../../src/model/types';
@@ -420,8 +419,9 @@ describe('bus routes and stops', () => {
     const [, c] = cities[2];
     const p = pipe(1, 4000);
     const rail = railRoutes(p.rail, p.transfers);
-    const ug = planUnderground(1, p, rail.stops);
-    const tram = planTrams(1, p, [...rail.stops, ...ug.stops]);
+    // the underground is planned by the entrances stage, and trams read the stations' road nodes from before it
+    const ug = p.underground;
+    const tram = planTrams(1, p, [...rail.stops, ...ug.stops].map((s) => ({ ...s, entrance: p.plannedEntrances.get(s.id)! })));
     expect(c.transit!.routes.filter((r) => r.mode !== 'bus')).toEqual([...rail.routes, ...ug.routes, ...tram.routes]);
     expect(c.transit!.stops.filter((s) => !s.id.startsWith('b'))).toEqual([...rail.stops, ...ug.stops, ...tram.stops]);
   }, 120_000);

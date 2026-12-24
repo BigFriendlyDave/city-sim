@@ -45,6 +45,7 @@ const SPECS: Record<Exclude<BuildingType, 'gap_site' | 'car_park'>, Spec> = {
   fire_station: { storeys: [2, 2], sh: 4, roofs: [['flat', 1], ['hipped', 1]], walls: ['#a35c45', '#8f4f3f'], roofColour: GREY_FLAT, win: 0.7 },
   bus_depot: { storeys: [1, 1], sh: 6, roofs: [['flat', 1], ['pitched', 1]], walls: ['#9a9a94', '#8c8f8f'], roofColour: GREY_FLAT, win: 0.2 },
   rail_depot: { storeys: [1, 1], sh: 7, roofs: [['pitched', 1]], walls: ['#8f9a8f', '#8c8f8f'], roofColour: GREY_FLAT, win: 0.2 },
+  underground_entrance: { storeys: [1, 1], sh: 4, roofs: [['flat', 1]], walls: ['#8b4b3a', '#7d7f80'], roofColour: GREY_FLAT, win: 0.8 },
 };
 const RED = '#9c4a3a', BLOND = '#c9a46a';
 
@@ -92,11 +93,13 @@ export function lookOf(city: City, plot: Plot): Look | null {
   const roofColour = jitter(spec.roofColour, rng, 8);
   const perStorey = spec.win === 0 ? 0 : Math.max(2, Math.min(14, Math.round((frontLen(plot) / 3) * spec.win)));
   let sign: string | null = null;
-  if (plot.type === 'shop' || plot.type === 'shop_with_flats') {
+  const e = plot.entrance;
+  if (e) sign = plot.address.name ?? null;
+  else if (plot.type === 'shop' || plot.type === 'shop_with_flats') {
     const names = businessNames(city).get(plot.id);
     if (names && names.length > 0) sign = rng.pick(names);
   }
-  return { height: storeys * spec.sh, storeys, roof, wall, roofColour, windows: { perStorey }, doors: doorsOf(plot), sign };
+  return { height: storeys * spec.sh, storeys, roof, wall, roofColour, windows: { perStorey }, doors: doorsOf(plot), sign, entrance: e ? { at: e.door, label: e.line === 'subway' ? 'SUBWAY' : 'RAILWAY' } : null };
 }
 
 const namesCache = new WeakMap<City, Map<string, string[]>>();

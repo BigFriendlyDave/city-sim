@@ -1,4 +1,4 @@
-import { formatAddress } from '../gen/addressing';
+import { formatAddress, homeAddress } from '../gen/addressing';
 import type { Vec2 } from '../core/geom';
 import type { City, Plot } from '../model/types';
 import { GONE_LINE } from '../game/cluedata';
@@ -254,6 +254,8 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
   });
   const addressOf = (plotId: string): string => { const p = plots.get(plotId); return p ? formatAddress(p) : plotId; };
   const plotLink = (plotId: string, text = addressOf(plotId)): HTMLAnchorElement => link(text, 'plotlink', () => deps.openPlot(plotId));
+  /** A link to a plot standing for someone's home. */
+  const homeLink = (plotId: string): HTMLAnchorElement => { const p = plots.get(plotId); return plotLink(plotId, p ? homeAddress(p) : plotId); };
   const personLink = (id: string, name: string): HTMLAnchorElement => link(name, 'caseperson', () => deps.showPerson(id));
 
   // ---- the building panel's part ----
@@ -552,10 +554,10 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
 
     const people = el('ul', { cls: 'people' });
     for (const [id, p] of Object.entries(now.people)) {
-      people.append(el('li', {}, personLink(id, p.name), el('span', { cls: 'note', text: ` — ${HOW[p.how]}; ` }), plotLink(p.plotId)));
+      people.append(el('li', {}, personLink(id, p.name), el('span', { cls: 'note', text: ` — ${HOW[p.how]}; ` }), homeLink(p.plotId)));
     }
     const met = new Map(now.log.filter((l) => !now.people[l.from.id]).map((l) => [l.from.id, l.from]));
-    for (const p of met.values()) people.append(el('li', {}, personLink(p.id, p.name), el('span', { cls: 'note', text: ' — spoken to; ' }), plotLink(p.plotId)));
+    for (const p of met.values()) people.append(el('li', {}, personLink(p.id, p.name), el('span', { cls: 'note', text: ' — spoken to; ' }), homeLink(p.plotId)));
     nb.append(el('h3', { text: 'People' }), people);
 
     const clues = el('ul', { cls: 'clues' });

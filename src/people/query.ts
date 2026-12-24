@@ -1,4 +1,4 @@
-import { formatAddress } from '../gen/addressing';
+import { homeAddress } from '../gen/addressing';
 import { subUnits } from '../gen/units';
 import type { City, Plot } from '../model/types';
 import { GIVEN_NAMES, SURNAMES_P } from './peoplenames';
@@ -61,6 +61,7 @@ const SPECIFIC: Record<string, string[]> = {
   'printworks': T('print finisher', 'machine minder', 'compositor', 'print manager'),
   haulage: T('driver', 'HGV driver', 'transport planner', 'transport manager'),
   'railway station': T('ticket clerk', 'platform assistant', 'guard', 'station manager'),
+  'subway station': T('ticket clerk', 'platform assistant', 'station manager'),
   'primary school': T('classroom assistant', 'teacher', 'principal teacher', 'head teacher'),
   'secondary school': T('classroom assistant', 'teacher', 'principal teacher', 'depute head', 'head teacher'),
   church: T('church officer', 'organist', 'minister'),
@@ -196,7 +197,7 @@ function unitLabels(p: Plot): (string | undefined)[] {
 
 /** The address of dwelling `d` of a plot, with the flat. */
 export function dwellingLabel(p: Plot, d: number): string {
-  return formatAddress(p, unitLabels(p)[d]);
+  return homeAddress(p, unitLabels(p)[d]);
 }
 
 /** A plot's index from its id, or -1. */
@@ -227,7 +228,7 @@ export function residentsOfPlot(city: City, pop: Population, plotId: string): { 
   for (let k = k0; k < pop.homeKey[pi + 1]; k++) {
     const people = [];
     for (let i = pop.homeStart[k]; i < pop.homeStart[k + 1]; i++) people.push({ id: personId(city, pop, i), name: personName(pop, i), age: pop.age[i], role: ROLES[pop.role[i]] });
-    out.push({ label: formatAddress(plot, units[k - k0]), dwelling: k - k0, people });
+    out.push({ label: homeAddress(plot, units[k - k0]), dwelling: k - k0, people });
   }
   return out;
 }

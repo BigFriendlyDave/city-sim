@@ -119,10 +119,18 @@ describe('staffList', () => {
 describe('job titles', () => {
   it('every trade maps to at least one title', () => {
     const trades = [...RETAIL_TRADES, ...OFFICE_TRADES, ...INDUSTRIAL_TRADES, ...DISTRIBUTION_TRADES,
-      'railway station', 'primary school', 'secondary school', 'church', 'university', 'university department', 'library',
+      'railway station', 'subway station', 'primary school', 'secondary school', 'church', 'university', 'university department', 'library',
       "students' union", 'sports centre', 'halls of residence', 'hospital', 'council office', 'police station', 'fire station', 'bus depot', 'rail depot'];
     for (const t of trades) expect(TITLES[t]?.length, t).toBeGreaterThan(0);
     for (const b of city.businesses) expect(TITLES[b.trade]?.length, b.trade).toBeGreaterThan(0);
+  });
+  it('subway station staff have their own titles', () => {
+    expect(TITLES['subway station']).toEqual(['ticket clerk', 'platform assistant', 'station manager']);
+  });
+  it('every station entrance has at least one member of staff', () => {
+    const entrances = city.plots.filter((p) => p.entrance);
+    expect(entrances.length).toBeGreaterThan(0);
+    for (const p of entrances) expect(staffList(city, pop, `${p.id}#0`, 10).total, p.id).toBeGreaterThanOrEqual(1);
   });
   it('is deterministic and older staff are managers more often', () => {
     expect(jobTitle('solicitors', 'x.0.1', 5, 30)).toBe(jobTitle('solicitors', 'x.0.1', 5, 30));

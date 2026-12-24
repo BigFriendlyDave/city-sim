@@ -1,6 +1,6 @@
 import type { Vec2 } from '../core/geom';
 
-export const GENERATOR_VERSION = 11;
+export const GENERATOR_VERSION = 12;
 
 // ---- River courses (laid out by gen/courses.ts) ----
 export type Edge = 0 | 1 | 2 | 3; // 0 top (y=0), 1 right, 2 bottom, 3 left
@@ -74,9 +74,11 @@ export interface RailLine { id: string; kind: 'mainline' | 'lowlevel'; nodeIds: 
 export type DistrictType = 'centre' | 'tenement' | 'terrace' | 'villa' | 'scheme' | 'estate' | 'industrial' | 'docks' | 'business_park';
 export interface District { id: number; name: string; lean: 'business' | 'housing'; type: DistrictType; polygon: Vec2[]; cells: number[] /* raster cell ids */; area: number }
 export interface Street { id: string; name: string; word: string; edgeIds: number[]; line: Vec2[] /* oriented outward from centre */; length: number; cls: RoadClass; districtId: number; scale: number /* metres per number per side */; skip13: boolean }
-export type BuildingType = 'tenement' | 'terrace' | 'semi' | 'detached' | 'villa' | 'flats' | 'tower' | 'shop' | 'shop_with_flats' | 'office' | 'industrial' | 'warehouse' | 'school' | 'church' | 'station' | 'shopping_centre' | 'car_park' | 'gap_site' | 'university' | 'halls' | 'hospital' | 'council' | 'police' | 'fire_station' | 'bus_depot' | 'rail_depot';
+export type BuildingType = 'tenement' | 'terrace' | 'semi' | 'detached' | 'villa' | 'flats' | 'tower' | 'shop' | 'shop_with_flats' | 'office' | 'industrial' | 'warehouse' | 'school' | 'church' | 'station' | 'shopping_centre' | 'car_park' | 'gap_site' | 'university' | 'halls' | 'hospital' | 'council' | 'police' | 'fire_station' | 'bus_depot' | 'rail_depot' | 'underground_entrance';
 export interface Address { street: string; number?: number; numberTo?: number; name?: string; subUnits?: string[] }
-export interface Plot { id: string; streetId: string; side: 1 | -1; s0: number; s1: number /* frontage chainage */; footprint: Vec2[] /* 4 corners */; districtId: number; type: BuildingType; address: Address; dwellings: number; businessUnits: number; seed: number; campus?: Campus }
+export interface Plot { id: string; streetId: string; side: 1 | -1; s0: number; s1: number /* frontage chainage */; footprint: Vec2[] /* 4 corners */; districtId: number; type: BuildingType; address: Address; dwellings: number; businessUnits: number; seed: number; campus?: Campus; entrance?: Entrance }
+/** The street entrance a plot holds for an underground station: its stop ('u3', or 'r82' for a low-level rail node) and door. */
+export interface Entrance { stop: string; line: 'subway' | 'rail'; door: Vec2 }
 /** What a workplace is, for the map and for staffing. */
 export type WorkKind = 'shop' | 'office' | 'industrial' | 'warehouse' | 'shopping' | 'station' | 'school' | 'church' | 'university' | 'hospital' | 'council' | 'police' | 'fire' | 'depot';
 /** A named workplace: one per business unit, and one for every school, church and campus building. `size` is the expected staff before they are scaled to the people who live here. */

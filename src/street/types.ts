@@ -10,6 +10,8 @@ export interface Viewpoint {
   s: number;
   /** Radians, datan2(dy, dx) in world coordinates (0 = +x). */
   heading: number;
+  /** Standing on open ground off the road (before an entrance no street comes near); `edgeId` and `s` are the way back. */
+  open?: true;
 }
 /** A step the viewer can take. `heading` is the direction to show its arrow in; `to.heading` is the way of travel on arrival. */
 export interface Step { to: Viewpoint; heading: number; streetName: string | null }
@@ -34,13 +36,16 @@ export interface SceneBuilding {
   windows: { perStorey: number };
   /** Doors on the front (footprint edge 0→1), labelled with the house or close number from the plot's address ('' if it has none). */
   doors: { at: Vec2; label: string }[];
-  /** Business name on a shop front. */
+  /** Business name on a shop front; at a station entrance, the station's name. */
   sign: string | null;
+  /** A station's way in: where its doorway is, the word over it, and (in a scene) the ground at the door. */
+  entrance: { at: Vec2; label: 'SUBWAY' | 'RAILWAY'; z?: number } | null;
 }
 /** `z` is per point: ground, or the deck height on a bridge. */
 export interface SceneRoad { pts: Vec2[]; z: number[]; width: number; pavement: number; bridge: boolean; name: string | null }
 export interface SceneLine { kind: 'rail' | 'tram'; pts: Vec2[]; z: number[] }
-export interface SceneMarker { kind: 'station' | 'tram_stop' | 'bus_stop' | 'street_sign'; at: Vec2; z: number; text: string }
+/** `entrance`: an underground station's marker at its door; the building there is what is drawn. */
+export interface SceneMarker { kind: 'station' | 'tram_stop' | 'bus_stop' | 'street_sign'; at: Vec2; z: number; text: string; entrance?: true }
 export interface SceneWater { id: string /* the WaterBody id */; polygon: Vec2[] /* clipped to the scene square */; level: number }
 export interface Scene {
   centre: Vec2;

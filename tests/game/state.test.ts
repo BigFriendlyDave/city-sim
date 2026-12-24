@@ -108,7 +108,7 @@ describe('the notebook', () => {
 
 describe('the action history', () => {
   it('appends each talk, search and staff list, at the time it began', () => {
-    expect(start()).toMatchObject({ v: 2, acts: [] });
+    expect(start()).toMatchObject({ v: 3, acts: [] });
     let s = talked(start(), 'x', []);
     s = record(s, { kind: 'search', plotId: 'p', dwelling: 2, identified: [], t: s.t, acts: s.acts }, { clues: [], mood: '' } as never);
     s = staff(s, 'none', 'z');
@@ -123,7 +123,7 @@ describe('the action history', () => {
     expect(talked({ ...s, t: DAY }, 'x', []).acts).toEqual([]);
   });
 
-  it('saves and loads a long one, and refuses a version 1 save', () => {
+  it('saves and loads a long one, and refuses version 1 and 2 saves', () => {
     let s = start();
     for (let k = 0; k < 300; k++) s = talked({ ...s, t: 540 }, `p${k}`, []);
     expect(s.acts.length).toBe(300);
@@ -131,6 +131,8 @@ describe('the action history', () => {
     const { acts, ...old } = start();
     expect(acts).toEqual([]);
     expect(load(JSON.stringify({ ...old, v: 1 }), 7, 4000)).toBeNull();
+    // saved against the people of a city before its stations had staff and hosts gave up a flat
+    expect(load(JSON.stringify({ ...start(), v: 2 }), 7, 4000)).toBeNull();
   });
 });
 
@@ -152,7 +154,7 @@ describe('saving', () => {
     for (const bad of ['', 'nonsense', 'null', '[]', '{}', json.slice(0, -5)]) expect(load(bad, 7, 4000)).toBeNull();
     const s = played();
     const broken: unknown[] = [
-      { ...s, v: 1 }, { ...s, v: 3 }, { ...s, t: '1' }, { ...s, at: {} }, { ...s, over: 'maybe' }, { ...s, file: { ...s.file, start: null } },
+      { ...s, v: 2 }, { ...s, v: 4 }, { ...s, t: '1' }, { ...s, at: {} }, { ...s, over: 'maybe' }, { ...s, file: { ...s.file, start: null } },
       { ...s, people: { a: { name: 'x' } } }, { ...s, clues: { other: s.clues.c1 } }, { ...s, clues: { c1: { ...s.clues.c1, owner: null } } },
       { ...s, log: {} }, { ...s, acts: undefined }, { ...s, acts: {} }, { ...s, acts: [{ t: 540, kind: 'accuse', target: 'a' }] },
       { ...s, acts: [{ t: '540', kind: 'talk', target: 'a' }] }, { ...s, acts: [{ t: 540, kind: 'talk' }] },

@@ -1,4 +1,4 @@
-import { bbox, dist, pointAtChainage } from '../core/geom';
+import { bbox, dist, pointAtChainage, pointInPolygon } from '../core/geom';
 import type { Vec2 } from '../core/geom';
 import { datan2, dcos, dsin } from '../core/dmath';
 import { SpatialGrid } from '../core/spatial';
@@ -12,6 +12,10 @@ export const STEP_LENGTH = 10;
 export const SNAP_DIST = 150;
 const LABEL_RADIUS = 30;
 const FACING_SNAP = 60;
+/** An entrance is viewed from a road within DOOR_SNAP of a point DOOR_AHEAD in front of its door; else from open ground. */
+const DOOR_AHEAD = 8, DOOR_SNAP = 30;
+/** Open-ground standing points, metres in front of the door, best first. */
+const OPEN_BACK = [12, 9, 6, 3];
 const CELL = 100;
 const TWO_PI = 2 * Math.PI;
 
@@ -68,7 +72,7 @@ function make(city: City, info: EdgeInfo, s: number, dir: 1 | -1): Viewpoint {
 }
 
 interface Hit { info: EdgeInfo; s: number; d2: number }
-function nearest(ctx: Ctx, p: Vec2, maxDist: number, accept?: (e: GEdge) => boolean): Hit | null {
+function nearest(ctx: Ctx, p: Vec2, maxDist: number, accept?: (e: GEdge) => boolean, at?: (q: Vec2) => boolean): Hit | null {
   if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) return null;
   let best: Hit | null = null;
   for (const { info, i } of ctx.grid.query({ minX: p.x - maxDist, minY: p.y - maxDist, maxX: p.x + maxDist, maxY: p.y + maxDist })) {
@@ -80,6 +84,7 @@ function nearest(ctx: Ctx, p: Vec2, maxDist: number, accept?: (e: GEdge) => bool
     t = t < 0 ? 0 : t > 1 ? 1 : t;
     const ex = p.x - (a.x + dx * t), ey = p.y - (a.y + dy * t);
     const d2 = ex * ex + ey * ey;
+    if (at && !at({ x: a.x + dx * t, y: a.y + dy * t })) continue;
     // strict <: the first segment in insertion order (edge id, then index) wins ties
     if (d2 < (best ? best.d2 : maxDist * maxDist + 1e-9)) best = { info, s: info.cum[i - 1] + Math.sqrt(l2) * t, d2 };
   }
@@ -101,6 +106,7 @@ function frontMid(pl: Plot): Vec2 {
 /** Eye on the street in front of the plot (nearest point to the middle of its front edge), facing the building; null if no road is near. */
 export function viewpointFacing(city: City, plot: Plot): Viewpoint | null {
   const ctx = ctxOf(city);
+  if (plot.entrance) return viewpointAtDoor(city, ctx, plot);
   const m = frontMid(plot);
   const h = nearest(ctx, m, FACING_SNAP, (e) => e.streetId === plot.streetId) ?? nearest(ctx, m, FACING_SNAP);
   if (!h) return null;
@@ -109,6 +115,37 @@ export function viewpointFacing(city: City, plot: Plot): Viewpoint | null {
   for (const q of plot.footprint) { cx += q.x; cy += q.y; }
   cx /= plot.footprint.length; cy /= plot.footprint.length;
   vp.heading = datan2(cy - vp.pos.y, cx - vp.pos.x);
+  return vp;
+}
+
+/**
+ * Eye in front of a station entrance's door, looking at it (at the whole of its own building). Buildings on open ground
+ * may stand far from any street: then the eye is on the ground before the door.
+ */
+function viewpointAtDoor(city: City, ctx: Ctx, plot: Plot): Viewpoint | null {
+  const door = plot.entrance!.door;
+  const [a, , , e] = plot.footprint;
+  const l = dist(e, a) || 1;
+  const nx = (a.x - e.x) / l, ny = (a.y - e.y) / l;
+  const ahead = (m: number): Vec2 => ({ x: door.x + nx * m, y: door.y + ny * m });
+  const inFront = (q: Vec2): boolean => (q.x - door.x) * nx + (q.y - door.y) * ny > 1.5;
+  const target = ahead(DOOR_AHEAD);
+  const h = nearest(ctx, target, DOOR_SNAP, (r) => r.streetId === plot.streetId, inFront) ?? nearest(ctx, target, DOOR_SNAP, undefined, inFront);
+  let aim = door;
+  if (plot.type === 'underground_entrance') {
+    aim = { x: 0, y: 0 };
+    for (const q of plot.footprint) { aim.x += q.x / plot.footprint.length; aim.y += q.y / plot.footprint.length; }
+  }
+  let vp: Viewpoint;
+  if (h) vp = make(city, h.info, h.s, 1);
+  else {
+    const taken = (q: Vec2): boolean => city.plots.some((o) => o !== plot && o.type !== 'gap_site' && o.type !== 'car_park' && pointInPolygon(q, o.footprint));
+    const pos = ahead(OPEN_BACK.find((m) => !taken(ahead(m))) ?? OPEN_BACK[OPEN_BACK.length - 1]);
+    const back = nearest(ctx, pos, city.size);
+    if (!back) return null;
+    vp = { pos, z: heightAt(city.terrain, pos.x, pos.y) + EYE_HEIGHT, edgeId: back.info.e.id, s: back.s, heading: 0, open: true };
+  }
+  vp.heading = datan2(aim.y - vp.pos.y, aim.x - vp.pos.x);
   return vp;
 }
 
@@ -135,6 +172,12 @@ export function stepsFrom(city: City, vp: Viewpoint): Step[] {
   const ctx = ctxOf(city);
   const info = ctx.edges.get(vp.edgeId);
   if (!info) return [];
+  if (vp.open) {
+    // off the road: the one step is back to it
+    const to = make(city, info, vp.s, 1);
+    const sid = info.e.streetId;
+    return [{ to, heading: datan2(to.pos.y - vp.pos.y, to.pos.x - vp.pos.x), streetName: sid !== undefined ? ctx.streetName.get(sid) ?? null : null }];
+  }
   const steps: Step[] = [];
   for (const dir of [1, -1] as const) {
     const along = vp.s + dir * STEP_LENGTH;
@@ -152,6 +195,27 @@ export function stepsFrom(city: City, vp: Viewpoint): Step[] {
   }
   steps.sort((p, q) => turn(p.heading) - turn(q.heading) || p.to.edgeId - q.to.edgeId || p.to.s - q.to.s);
   return steps;
+}
+
+/** Smallest absolute difference between two headings. */
+export const angleBetween = (a: number, b: number): number => {
+  let d = (a - b) % TWO_PI;
+  if (d < 0) d += TWO_PI;
+  return d > Math.PI ? TWO_PI - d : d;
+};
+
+/**
+ * The step ArrowUp or ArrowDown takes for a viewer facing `heading`: the one nearest the way asked. From open ground the
+ * one step may be a long way, so it is taken only if it lies that side of the viewer.
+ */
+export function keyStep(vp: Viewpoint, steps: Step[], heading: number, key: 'ArrowUp' | 'ArrowDown'): Step | null {
+  const want = key === 'ArrowUp' ? heading : heading + Math.PI;
+  let best: Step | null = null, bd = Infinity;
+  for (const s of steps) {
+    const d = angleBetween(s.heading, want);
+    if (d < bd) { bd = d; best = s; }
+  }
+  return vp.open && bd > Math.PI / 2 ? null : best;
 }
 
 const COS_45 = 0.7071067811865476;

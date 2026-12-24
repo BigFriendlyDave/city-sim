@@ -262,3 +262,33 @@ describe('planLayout', () => {
     expect(median).toBeLessThan(5);
   });
 });
+
+describe('a tenement with a station on its ground floor', () => {
+  it('keeps the plan of every flat but 0/1, in all six shapes', () => {
+    const { city } = small;
+    const nobody = { homeKey: new Uint32Array(0) } as unknown as Population;
+    const ts = city.plots.map((p, i) => ({ p, i })).filter((x) => x.p.type === 'tenement' && !x.p.entrance).slice(0, 4);
+    expect(ts.length).toBe(4);
+    for (const { p, i } of ts) {
+      const was = p.dwellings;
+      try {
+        for (const floors of [3, 4, 5]) {
+          for (const doors of [2, 3]) {
+            p.dwellings = floors * doors;
+            const labels = subUnits(p);
+            const before = new Map(labels.map((u, d) => [u, planLayout(city, nobody, i, d)]));
+            p.entrance = { stop: 'u1', line: 'subway', door: { x: 0, y: 0 } };
+            p.dwellings = floors * doors - 1;
+            const after = subUnits(p);
+            expect(after).toEqual(labels.filter((u) => u !== '0/1'));
+            after.forEach((u, d) => expect(planLayout(city, nobody, i, d), `${p.id} ${floors}x${doors} ${u}`).toEqual(before.get(u)));
+            delete p.entrance;
+          }
+        }
+      } finally {
+        p.dwellings = was;
+        delete p.entrance;
+      }
+    }
+  });
+});

@@ -110,6 +110,8 @@ export const SPEC: Record<BuildingType, Spec> = {
   fire_station: { w: [25, 35], d: [25, 35], sb: [3, 5], gap: [0, 0] },
   bus_depot: { w: [80, 120], d: [60, 90], sb: [3, 5], gap: [0, 0] },
   rail_depot: { w: [100, 160], d: [40, 60], sb: [3, 5], gap: [0, 0] },
+  // A station's own street entrance (entrances stage), one storey.
+  underground_entrance: { w: [10, 14], d: [8, 12], sb: [1.5, 3], gap: [0, 0] },
 };
 /** Scheme and estate interiors are sparse: allow deeper plots there. */
 export const DEEP: Partial<Record<DistrictType, number>> = { scheme: 1.5, estate: 1.5 };

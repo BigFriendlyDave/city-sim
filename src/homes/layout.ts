@@ -1,6 +1,6 @@
 import { makeRng, deriveSeed } from '../core/rng';
 import type { Rng } from '../core/rng';
-import { subUnits } from '../gen/units';
+import { subUnits, TENEMENT_CLOSE_W } from '../gen/units';
 import type { City, Plot } from '../model/types';
 import { ROLE_CHILD, ROLE_HEAD, ROLE_PARENT, ROLE_PARTNER } from '../people/types';
 import type { Population } from '../people/types';
@@ -76,7 +76,6 @@ const CORRIDOR = 1.1;
 const HALLS_CORRIDOR = 1.2;
 const COL_MIN = 2.2;
 const DOOR_W = 0.8;
-const STAIR_W = 3;
 /** Depth of a three-door tenement's landing at the centre front; the middle flat lies behind it. */
 const TENEMENT_STAIR_DEPTH = 3.5;
 const BLOCK_CORRIDOR = 2;
@@ -128,10 +127,11 @@ function siteOf(p: Plot, d: number, residents: number, b: Rng): Site {
       const units = subUnits(p);
       const [fs, ds] = (units[d] ?? '0/1').split('/');
       const floor = Number(fs), door = Number(ds);
-      const doors = units.filter((u) => u.startsWith('0/')).length;
+      // counted on the first floor: a station's host is a flat short on the ground floor
+      const doors = units.filter((u) => u.startsWith('1/')).length;
       const Db = Math.min(D, 12.2 + b.next() * 1.3);
       if (doors <= 2) {
-        const s = (W - STAIR_W) / 2;
+        const s = (W - TENEMENT_CLOSE_W) / 2;
         return door === 1
           ? flatSite({ x: 0, y: 0, w: s, h: Db }, { edge: 'right', a0: 0, a1: Db }, floor, true)
           : flatSite({ x: W - s, y: 0, w: s, h: Db }, { edge: 'left', a0: 0, a1: Db }, floor, true);

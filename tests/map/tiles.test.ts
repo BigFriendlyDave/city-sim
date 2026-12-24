@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { generateCity } from '../../src/gen/city';
 import { TileCache, busSegments } from '../../src/map/tiles';
+import { entranceOf } from '../../src/map/picking';
 import { CAMPUS_TYPES, COLORS } from '../../src/map/style';
 import { BUS_COLOUR } from '../../src/gen/transit/bus';
 import type { City } from '../../src/model/types';
@@ -182,6 +183,8 @@ describe('TileCache', () => {
       const z = 4, span = city.size / (1 << z), k = 256 / span;
       const tx = Math.floor(s.at.x / span), ty = Math.floor(s.at.y / span);
       const px = (s.at.x - tx * span) * k, py = (s.at.y - ty * span) * k;
+      const door = entranceOf(city, s.id)!.at;
+      const dx = (door.x - tx * span) * k, dy = (door.y - ty * span) * k;
       const draw = (withTransit: boolean) => {
         const cache = new TileCache(city);
         if (withTransit) cache.setTransit(t);
@@ -197,8 +200,10 @@ describe('TileCache', () => {
       expect(track.some((x) => x.segs.some((g) => distToSeg(px, py, g) <= 6))).toBe(true);
       expect(track.every((x) => x.width === 3 && x.dash.join() === '6,4')).toBe(true);
       expect(strokes.filter((x) => x.colour === route.colour && x.segs.length === 0).every((x) => x.width === 2 && x.dash.length === 0)).toBe(true);
-      const ring = arcs.find((a) => Math.hypot(a.x - px, a.y - py) < 0.5)!;
+      // the ring stands at the station's entrance, and none at its platform
+      const ring = arcs.find((a) => Math.hypot(a.x - dx, a.y - dy) < 0.5)!;
       expect(ring).toMatchObject({ r: 4, fill: '#ffffff', stroke: route.colour, width: 2 });
+      if (Math.hypot(dx - px, dy - py) > 0.5) expect(arcs.some((a) => Math.hypot(a.x - px, a.y - py) < 0.5)).toBe(false);
     });
 
     it('setTransit drops the cached tiles', () => {

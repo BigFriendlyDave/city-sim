@@ -61,6 +61,8 @@ export const UNDERGROUND_MIN_Z = 5;
 export const STATION_NAME_MIN_Z = 5;
 /** Station marker radius and the pick radius around it (screen px); a portal tick's half-length (px). */
 export const STATION_R_PX = 4.5;
+/** Radius of the ring round the selected station (screen px). */
+export const SELECT_R_PX = 10;
 export const STATION_PICK_PX = 8;
 /** Tram stop markers are drawn, and tram stops picked, from this tile zoom. */
 export const TRAM_STOP_MIN_Z = 3;
@@ -84,6 +86,6 @@ export const TINT_FADE_Z = 5;
 export const NEUTRAL_TYPES = new Set(['gap_site', 'car_park']);
 /** University buildings and halls: drawn in COLORS.campus. */
 export const CAMPUS_TYPES = new Set(['university', 'halls']);
-/** Large employers (hospital, council, police, fire, depots): drawn in COLORS.civic. */
-export const CIVIC_TYPES = new Set(['hospital', 'council', 'police', 'fire_station', 'bus_depot', 'rail_depot']);
+/** Large employers (hospital, council, police, fire, depots) and stations' own entrance buildings: drawn in COLORS.civic. */
+export const CIVIC_TYPES = new Set(['hospital', 'council', 'police', 'fire_station', 'bus_depot', 'rail_depot', 'underground_entrance']);
 export const SHOP_TYPES = new Set(['shop', 'shop_with_flats', 'shopping_centre']);

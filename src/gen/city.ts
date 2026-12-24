@@ -22,6 +22,8 @@ import { assignUnits, residentsOf, subUnits, TARGET_RESIDENTS } from './units';
 import { buildBusinesses } from './business';
 import { buildTransfers } from './transfers';
 import { buildTransit } from './transit';
+import { buildEntrances } from './entrances';
+import type { UndergroundPlan } from './transit/underground';
 
 export { hashCity } from '../core/hash';
 
@@ -29,7 +31,7 @@ export const DEFAULT_SIZE = 15000;
 
 /** Pipeline stages in execution order (the one source of truth for the ordering). */
 export const STAGES = [
-  'terrain', 'water', 'centre', 'roads', 'rail', 'districts', 'local', 'streets', 'names', 'plots', 'addressing', 'transfers', 'units', 'businesses', 'transit',
+  'terrain', 'water', 'centre', 'roads', 'rail', 'districts', 'local', 'streets', 'names', 'plots', 'addressing', 'transfers', 'entrances', 'units', 'businesses', 'transit',
 ] as const;
 export type StageName = (typeof STAGES)[number];
 
@@ -70,6 +72,10 @@ export interface Pipeline {
   businesses: Business[];
   /** Plots turned into gap sites to make room for footpaths. */
   converted: number;
+  /** The subway plan, its stops entered from their entrance buildings (entrances stage). */
+  underground: UndergroundPlan;
+  /** Each rail and subway stop's road node before the entrances stage moved any (entrances stage). */
+  plannedEntrances: Map<string, number>;
   transit: TransitNetwork;
 }
 
@@ -161,6 +167,7 @@ export function runPipeline(seed: number, opts: RunOptions = {}): Partial<Pipeli
       p.transfers = buildTransfers(seed, p.g!, p.rail!, p.w!.graph, p.w!, p.centre!, p.plots!, p.streets!, stats);
       p.converted = stats.converted;
     },
+    entrances: () => { p.underground = buildEntrances(seed, p as Pipeline); },
     transit: () => { p.transit = buildTransit(seed, p as Pipeline); },
   };
   let tStage = now();

@@ -7,11 +7,12 @@ import { STEM_POOL, SURNAMES } from './namedata';
 
 // A named business for every workplace: each business unit of a plot, plus every school, church and campus
 // building (one business each). Shops, offices, industrial units, warehouses and shopping-centre units get invented
-// names; the large employers, schools, churches, stations and campus buildings take the building's own name.
+// names; the large employers, schools, churches, stations and campus buildings take the building's own name. A station
+// entrance, whatever its building, is that station's one business.
 
 type Range = readonly [number, number];
-const SIZE: Record<'shop' | 'office' | 'industrial' | 'warehouse' | 'shopping' | 'station' | 'school' | 'academy' | 'church' | 'hospital' | 'council' | 'chambers' | 'police' | 'fire' | 'depot', Range> = {
-  shop: [2, 10], office: [8, 80], industrial: [15, 120], warehouse: [10, 80], shopping: [4, 30], station: [3, 40],
+const SIZE: Record<'shop' | 'office' | 'industrial' | 'warehouse' | 'shopping' | 'station' | 'entrance' | 'school' | 'academy' | 'church' | 'hospital' | 'council' | 'chambers' | 'police' | 'fire' | 'depot', Range> = {
+  shop: [2, 10], office: [8, 80], industrial: [15, 120], warehouse: [10, 80], shopping: [4, 30], station: [3, 40], entrance: [3, 8],
   school: [20, 40], academy: [70, 120], church: [1, 4], hospital: [1500, 3500], council: [40, 150], chambers: [600, 1000],
   police: [50, 150], fire: [25, 60], depot: [150, 400],
 };
@@ -52,7 +53,7 @@ function makeName(r: Rng, group: 'retail' | 'office' | 'works', def: TradeDef, s
 }
 
 /** A building's own name as a business name: stations get "Station" unless the name already ends so. */
-const stationName = (n: string): string => (/\s(Station|Central)$/.test(n) ? n : `${n} Station`);
+export const stationName = (n: string): string => (/\s(Station|Central)$/.test(n) ? n : `${n} Station`);
 
 const WORK_TYPES: ReadonlySet<string> = new Set(['school', 'church', 'university']);
 const isWorkplace = (p: Plot): boolean => p.businessUnits > 0 || WORK_TYPES.has(p.type);
@@ -89,6 +90,10 @@ export function buildBusinesses(seed: number, plots: Plot[], streets: Street[], 
       used.add(`${name}|${def.trade}`);
       add(unit, name, def.trade, kind, range);
     };
+    if (p.entrance) {
+      add(0, own, p.entrance.line === 'subway' ? 'subway station' : 'railway station', 'station', SIZE.entrance);
+      continue;
+    }
     switch (p.type) {
       case 'shop': case 'shop_with_flats': {
         const wi = WEIGHT_INDEX[areaOf.get(p.streetId) ?? 'none'];
@@ -133,6 +138,7 @@ export function sizeRange(b: Business, plot: Plot): Range {
     case 'school': return b.trade === 'secondary school' ? SIZE.academy : SIZE.school;
     case 'council': return b.name === 'City Chambers' ? SIZE.chambers : SIZE.council;
     case 'university': return CAMPUS_SIZE[plot.campus?.use ?? 'main'];
+    case 'station': return plot.entrance ? SIZE.entrance : SIZE.station;
     default: return SIZE[b.kind];
   }
 }

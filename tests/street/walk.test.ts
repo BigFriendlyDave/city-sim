@@ -3,9 +3,10 @@ import { dist, pointAtChainage, polylineLength } from '../../src/core/geom';
 import type { Vec2 } from '../../src/core/geom';
 import { generateCity } from '../../src/gen/city';
 import { heightAt } from '../../src/gen/terrain';
-import type { City, GEdge } from '../../src/model/types';
+import type { City, GEdge, Plot } from '../../src/model/types';
 import { deckHeight } from '../../src/street/deck';
-import { placeLabel, stepsFrom, viewpointAt, viewpointFacing } from '../../src/street/walk';
+import { keyStep, placeLabel, stepsFrom, viewpointAt, viewpointFacing } from '../../src/street/walk';
+import { arrowHeight, buildScene } from '../../src/street/scene';
 import type { Viewpoint } from '../../src/street/types';
 
 const cities: City[] = [];
@@ -244,5 +245,92 @@ describe.each([0, 1])('street walk (city %i)', (k) => {
     expect(v1).toEqual(v2);
     expect(stepsFrom(c, v1)).toEqual(stepsFrom(c, v2));
     expect(placeLabel(c, v1)).toEqual(placeLabel(c, v2));
+  });
+});
+
+describe('the view of a station entrance', () => {
+  let c: City;
+  beforeAll(() => { c = generateCity(4, { size: 4000 }); }, 120_000);
+  const front = (p: Plot, q: Vec2): number => {
+    const [a, b, , e] = p.footprint;
+    const nx = a.x - e.x, ny = a.y - e.y, l = Math.hypot(nx, ny);
+    void b;
+    return ((q.x - p.entrance!.door.x) * nx + (q.y - p.entrance!.door.y) * ny) / l;
+  };
+
+  it('stands in front of the door, near enough to read the sign, looking at it', () => {
+    let open = 0, road = 0;
+    for (const p of c.plots.filter((q) => q.entrance)) {
+      const v = viewpointFacing(c, p)!;
+      expect(v, p.address.name).toBeTruthy();
+      expect(front(p, v.pos), p.address.name).toBeGreaterThan(1);
+      expect(dist(v.pos, p.entrance!.door), p.address.name).toBeLessThan(40);
+      expect(angDiff(v.heading, Math.atan2(p.entrance!.door.y - v.pos.y, p.entrance!.door.x - v.pos.x)), p.address.name).toBeLessThan(0.4);
+      if (v.open) open++; else road++;
+    }
+    expect(open).toBeGreaterThan(0); // some stand free, far from any street
+    expect(road).toBeGreaterThan(open);
+  });
+
+  it('from open ground, forward does not jump back to the street behind; back, or turning round, does', () => {
+    for (const p of c.plots.filter((q) => q.entrance)) {
+      const v = viewpointFacing(c, p)!;
+      if (!v.open) continue;
+      const steps = stepsFrom(c, v);
+      const round = steps[0].heading;
+      // arriving, the street is behind the viewer
+      expect(angDiff(v.heading, round), p.address.name).toBeGreaterThan(Math.PI / 2);
+      expect(keyStep(v, steps, v.heading, 'ArrowUp'), p.address.name).toBeNull();
+      expect(keyStep(v, steps, v.heading, 'ArrowDown')).toBe(steps[0]);
+      expect(keyStep(v, steps, round, 'ArrowUp')).toBe(steps[0]);
+      expect(keyStep(v, steps, round, 'ArrowDown')).toBeNull();
+    }
+  });
+
+  it('on a road, a key takes the step nearest the way asked, however far round', () => {
+    const p = c.plots.filter((q) => q.entrance).find((q) => !viewpointFacing(c, q)!.open)!;
+    const v = viewpointFacing(c, p)!;
+    const steps = stepsFrom(c, v);
+    for (const h of [0, 1.5, 3, 4.5]) {
+      for (const [key, want] of [['ArrowUp', h], ['ArrowDown', h + Math.PI]] as const) {
+        const best = [...steps].sort((a, b) => angDiff(a.heading, want) - angDiff(b.heading, want))[0];
+        expect(keyStep(v, steps, h, key)).toBe(best);
+      }
+    }
+  });
+
+  it('the arrow lies on the ground where it is drawn, however long the step', () => {
+    let buried = 0, open = 0;
+    for (const city of [c, generateCity(1, { size: 4000 })]) {
+      for (const p of city.plots.filter((q) => q.entrance)) {
+        const v = viewpointFacing(city, p)!;
+        const sc = buildScene(city, v);
+        for (const s of stepsFrom(city, v)) {
+          const y = arrowHeight(city, sc.ground, v, s, 6);
+          const old = v.z - 1.7 + (s.to.z - v.z) * 0.6 + 0.12;
+          if (!v.open) { expect(y).toBeCloseTo(old, 9); continue; }
+          open++;
+          const cos = Math.cos(s.heading), sin = Math.sin(s.heading);
+          // the arrow's centre, tip and wings
+          const pts = [[0, 0], [1.6, 0], [-1.1, 1.3], [-1.1, -1.3]].map(([a, b]) => ({ x: v.pos.x + cos * (6 + a) - sin * b, y: v.pos.y + sin * (6 + a) + cos * b }));
+          const zs = pts.map((q) => heightAt(city.terrain, q.x, q.y));
+          expect(y, p.address.name).toBeGreaterThan(Math.max(...zs));
+          expect(y, p.address.name).toBeLessThan(Math.max(...zs) + 1.2);
+          if (old < zs[0]) buried++;
+        }
+      }
+    }
+    expect(open).toBeGreaterThan(0);
+    expect(buried).toBeGreaterThan(0); // the straight line to the road would have put some under the ground
+  }, 120_000);
+
+  it('from open ground there is one step, back to the street', () => {
+    const p = c.plots.filter((q) => q.entrance).find((q) => viewpointFacing(c, q)!.open)!;
+    const v = viewpointFacing(c, p)!;
+    const steps = stepsFrom(c, v);
+    expect(steps.length).toBe(1);
+    expect(steps[0].to.open).toBeUndefined();
+    expect(viewpointAt(c, steps[0].to.pos, 1)).not.toBeNull();
+    expect(stepsFrom(c, steps[0].to).length).toBeGreaterThan(0);
   });
 });

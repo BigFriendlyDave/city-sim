@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { generateCity } from '../../src/gen/city';
-import { drawRoute, journeyRows, makeStopPicker, nearerPick, stopForRailNode, stopInfo } from '../../src/map/transit';
+import { drawJourney, drawRoute, journeyRows, makeStopPicker, nearerPick, stopForRailNode, stopInfo } from '../../src/map/transit';
+import { entranceOf } from '../../src/map/picking';
 import { BUS_MIN_Z, TRAM_STOP_MIN_Z } from '../../src/map/style';
 import type { Journey } from '../../src/transit/planner';
 import { Camera } from '../../src/map/camera';
@@ -56,11 +57,14 @@ describe('makeStopPicker', () => {
     expect(u.length).toBeGreaterThan(0);
     for (const mpp of [0.5, 4, 30]) {
       // zoom 0: tram stops (pickable from TRAM_STOP_MIN_Z) stay out of the way
-      for (const s of u) expect(pick({ x: s.at.x + mpp, y: s.at.y }, mpp, 0)?.id).toBe(s.id);
+      for (const s of u) {
+        const at = entranceOf(city, s.id)!.at;
+        expect(pick({ x: at.x + mpp, y: at.y }, mpp, 0)?.id).toBe(s.id);
+      }
     }
     const r = city.transit!.stops.find((s) => s.railNode !== undefined)!;
     expect(pick(r.at, 1)?.id ?? null).not.toBe(r.id);
-    expect(makeStopPicker({ ...city, transit: null })(u[0].at, 1)).toBeNull();
+    expect(makeStopPicker({ ...city, transit: null })(entranceOf(city, u[0].id)!.at, 1)).toBeNull();
   });
 });
 
@@ -222,5 +226,146 @@ describe('journeyRows', () => {
     const rows = journeyRows({ minutes: 7.5, legs: [{ kind: 'wait', stopId: s.id, routeId: 'L1', minutes: 7.5 }] }, city);
     expect(rows[0]).toMatch(/^Wait 8 min at .*(Station|Central)$/);
     expect(rows[1]).toBe('Total 8 min');
+  });
+});
+
+describe('underground stations stand at their entrances', () => {
+  const subway = () => city.transit!.stops.filter((s) => s.id.startsWith('u'));
+
+  it('stopInfo gives the entrance\'s door and street, and a line to read', () => {
+    let numbered = 0, own = 0;
+    for (const s of subway()) {
+      const e = entranceOf(city, s.id)!;
+      const info = stopInfo(city, s);
+      expect(info.entrance).toEqual(e.at);
+      expect(info.street).toBe(e.plot.address.street);
+      expect(info.plotId).toBe(e.plot.id);
+      const n = e.plot.address.number;
+      if (n !== undefined) { expect(info.doorLine).toContain(`${n}`); expect(info.doorLine!.endsWith(e.plot.address.street)).toBe(true); numbered++; }
+      else { expect([e.plot.address.street, `Off ${e.plot.address.street}`]).toContain(info.doorLine); own++; }
+    }
+    expect(numbered + own).toBeGreaterThan(3);
+  });
+
+  it('says "Off <street>" only where the door stands well back from it', () => {
+    const s = subway()[0];
+    const e = entranceOf(city, s.id)!;
+    const moved = (dy: number): City => ({
+      ...city,
+      plots: [{ ...e.plot, address: { street: 'Test Road', name: e.plot.address.name }, streetId: 'test-road', entrance: { ...e.plot.entrance!, door: { x: 100, y: 100 + dy } } }],
+      streets: [{ ...city.streets[0], id: 'test-road', name: 'Test Road', line: [{ x: 0, y: 100 }, { x: 200, y: 100 }] }],
+    });
+    expect(stopInfo(moved(10), s).doorLine).toBe('Test Road');
+    expect(stopInfo(moved(120), s).doorLine).toBe('Off Test Road');
+  });
+
+  it('a subway entrance opens its panel before the network arrives', () => {
+    const s = subway()[0];
+    const e = entranceOf(city, s.id)!;
+    const info = stopInfo({ ...city, transit: null }, null, undefined, e.plot);
+    expect(info).toMatchObject({ name: s.name, label: `${s.name} Subway`, mode: 'underground', underground: true, routes: [], street: e.plot.address.street });
+    expect(info.entrance).toEqual(e.at);
+  });
+
+  it('the stop picker hits a subway stop at its door, not at its platform', () => {
+    const pick = makeStopPicker(city);
+    let apart = 0;
+    for (const s of subway()) {
+      const at = entranceOf(city, s.id)!.at;
+      expect(pick(at, 1, 9)?.id, s.id).toBe(s.id);
+      if (Math.hypot(at.x - s.at.x, at.y - s.at.y) > 9) { expect(pick(s.at, 1, 9)?.id).not.toBe(s.id); apart++; }
+    }
+    expect(apart).toBeGreaterThan(0);
+  });
+
+  it('a picked subway route rings the entrances', () => {
+    const r = city.transit!.routes.find((x) => x.loop)!;
+    const cam = new Camera(city.size);
+    cam.resize(800, 600);
+    const arcs: [number, number][] = [];
+    const ctx = {
+      strokeStyle: '', fillStyle: '', lineWidth: 1, lineCap: '', lineJoin: '',
+      save() {}, restore() {}, setLineDash() {}, closePath() {}, fill() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {},
+      arc(x: number, y: number) { arcs.push([x, y]); },
+    };
+    drawRoute(ctx as unknown as CanvasRenderingContext2D, cam, r, city);
+    expect(arcs.length).toBe(r.stopIds.length);
+    for (const id of r.stopIds) {
+      const at = entranceOf(city, id)!.at, q = cam.toScreen(at.x, at.y);
+      expect(arcs.some(([x, y]) => Math.hypot(x - q.x, y - q.y) < 0.01), id).toBe(true);
+    }
+  });
+});
+
+describe('a journey drawn through a station\'s door', () => {
+  const strokes = (c: City, j: Journey) => {
+    const cam = new Camera(c.size);
+    cam.resize(800, 600);
+    const out: { dash: number[]; colour: string; width: number; pts: [number, number][] }[] = [];
+    let dash: number[] = [], pts: [number, number][] = [];
+    const ctx = {
+      strokeStyle: '', fillStyle: '', lineWidth: 1, lineCap: '', lineJoin: '',
+      save() {}, restore() {}, closePath() {}, fill() {}, arc() {},
+      setLineDash(d: number[]) { dash = d; },
+      beginPath() { pts = []; },
+      moveTo(x: number, y: number) { pts.push([x, y]); },
+      lineTo(x: number, y: number) { pts.push([x, y]); },
+      stroke() { if (pts.length) out.push({ dash, colour: String(this.strokeStyle), width: this.lineWidth, pts }); pts = []; },
+    };
+    drawJourney(ctx as unknown as CanvasRenderingContext2D, cam, j, c);
+    const screen = (ps: { x: number; y: number }[]): [number, number][] => ps.map((p) => { const q = cam.toScreen(p.x, p.y); return [q.x, q.y]; });
+    return { out, screen };
+  };
+  const setup = () => {
+    const [a, b] = city.transit!.stops.filter((s) => entranceOf(city, s.id) && s.id.startsWith('u'));
+    const doorA = entranceOf(city, a.id)!.at, doorB = entranceOf(city, b.id)!.at;
+    const nodeA = { x: doorA.x + 12, y: doorA.y }, nodeB = { x: doorB.x, y: doorB.y + 12 };
+    const home = { x: nodeA.x + 80, y: nodeA.y }, work = { x: nodeB.x, y: nodeB.y + 80 };
+    const route = city.transit!.routes.find((r) => r.mode === 'underground')!;
+    const walk = (from: { x: number; y: number }, to: { x: number; y: number }) => ({ kind: 'walk' as const, from, to, minutes: 1, path: [from, to] });
+    const ride = { kind: 'ride' as const, routeId: route.id, board: a.id, alight: b.id, stops: 1, minutes: 2, path: [a.at, b.at] };
+    return { a, b, doorA, doorB, nodeA, nodeB, home, work, walk, ride };
+  };
+
+  it('joins the walk to the platform through the door, dashed like the walk, at both ends', () => {
+    const { a, b, doorA, doorB, nodeA, nodeB, home, work, walk, ride } = setup();
+    const wait = { kind: 'wait' as const, stopId: a.id, routeId: ride.routeId, minutes: 2 };
+    const r = strokes(city, { legs: [walk(home, nodeA), wait, ride, walk(nodeB, work)], minutes: 6 });
+    const walkStyle = r.out.find((s) => s.dash.length && s.pts.length === 2)!;
+    for (const want of [r.screen([nodeA, doorA, a.at]), r.screen([b.at, doorB, nodeB])]) {
+      const hit = r.out.find((s) => JSON.stringify(s.pts) === JSON.stringify(want));
+      expect(hit, JSON.stringify(r.out.map((s) => s.pts))).toBeDefined();
+      expect(hit).toMatchObject({ dash: walkStyle.dash, colour: walkStyle.colour, width: walkStyle.width });
+    }
+  });
+
+  it('with no walk at an end, joins door and platform; a change of line adds none', () => {
+    const { a, b, doorA, doorB, ride } = setup();
+    const back = { ...ride, board: b.id, alight: a.id, path: [b.at, a.at] };
+    const r = strokes(city, { legs: [ride, back], minutes: 4 });
+    const dashed = r.out.filter((s) => s.dash.length).map((s) => s.pts);
+    expect(dashed).toEqual([r.screen([doorA, a.at]), r.screen([a.at, doorA])]);
+    void doorB;
+  });
+
+  it('puts the journey\'s end dots at the doors, not the platforms', () => {
+    const { doorA, doorB, ride } = setup();
+    const cam = new Camera(city.size);
+    cam.resize(800, 600);
+    const arcs: [number, number][] = [];
+    const ctx = {
+      strokeStyle: '', fillStyle: '', lineWidth: 1, lineCap: '', lineJoin: '',
+      save() {}, restore() {}, closePath() {}, fill() {}, stroke() {}, setLineDash() {}, beginPath() {}, moveTo() {}, lineTo() {},
+      arc(x: number, y: number) { arcs.push([x, y]); },
+    };
+    drawJourney(ctx as unknown as CanvasRenderingContext2D, cam, { legs: [ride], minutes: 2 }, city);
+    expect(arcs).toEqual([doorA, doorB].map((p) => { const q = cam.toScreen(p.x, p.y); return [q.x, q.y]; }));
+  });
+
+  it('a tram or bus ride gets no connector', () => {
+    const t = city.transit!.stops.filter((s) => !entranceOf(city, s.id));
+    const route = city.transit!.routes.find((r) => r.mode === 'bus')!;
+    const r = strokes(city, { legs: [{ kind: 'ride', routeId: route.id, board: t[0].id, alight: t[1].id, stops: 1, minutes: 2, path: [t[0].at, t[1].at] }], minutes: 2 });
+    expect(r.out.filter((s) => s.dash.length)).toEqual([]);
   });
 });
