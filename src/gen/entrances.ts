@@ -4,8 +4,8 @@ import type { Vec2 } from '../core/geom';
 import { fnv1a32 } from '../core/hash';
 import { deriveSeed, makeRng } from '../core/rng';
 import { SpatialGrid } from '../core/spatial';
-import type { Plot, Street, TransitStop } from '../model/types';
-import { buildWalkGraph, walkFrom } from '../transit/walk';
+import type { Plot, Street } from '../model/types';
+import { buildWalkGraph } from '../transit/walk';
 import type { WalkGraph } from '../transit/walk';
 import { stationName } from './business';
 import type { Pipeline } from './city';
@@ -13,7 +13,6 @@ import { Line, polyBox, polyQuadOverlap, quadBox, quadCentre, quadSegDist2, segD
 import type { Box } from './plotgeom';
 import { ABUTMENT, MAX_SLOPE, RCELL, RIVER_CLEAR, RIVER_PARK_BODY, SPEC } from './plotspec';
 import { slopeAt } from './terrain';
-import { INTERCHANGE_M } from './transit';
 import { railRoutes } from './transit/rail';
 import { planUnderground } from './transit/underground';
 import type { UndergroundPlan } from './transit/underground';
@@ -24,7 +23,11 @@ import { TENEMENT_CLOSE_W, tenementDoors } from './units';
 // a tenement or a shop with flats, else a small building of its own on free frontage, a gap site or car park, or a
 // house plot. Its road node becomes the walkable node by the new door. No homes, businesses or residents exist yet.
 
-/** Reach (m) from platform to door, tried in turn; then open ground within the last of these, then either out to LAST_REACH. Not scaled by size. */
+/**
+ * Reaches (m) from platform to door, not scaled by size. Each is tried in turn for each kind of ground: a host, free
+ * frontage, a gap site or car park, a house. After them: open ground within the last reach, then free frontage and then
+ * open ground within LAST_REACH.
+ */
 const REACHES = [60, 120];
 const LAST_REACH = 250;
 /** Chainage step (m) of the free-frontage search. */
@@ -469,34 +472,13 @@ export function buildEntrances(seed: number, p: Pipeline): UndergroundPlan {
     }
     return old;
   };
-  /** Where the station is entered from now: the node by the door, unless an interchange it had would be lost. */
-  const moved = (door: Vec2, s: Station, partners: TransitStop[], nodeOf: (x: TransitStop) => number): number => {
-    const old = s.node;
-    const node = nodeByDoor(door, s);
-    if (node === old || !partners.length) return node;
-    const reach = walkFrom(wg, node, INTERCHANGE_M);
-    return partners.every((s) => reach.has(nodeOf(s))) ? node : old;
-  };
-  const within = (from: number, others: TransitStop[]): TransitStop[] => {
-    const reach = walkFrom(wg, from, INTERCHANGE_M);
-    return others.filter((s) => reach.has(planned.get(s.id)!));
-  };
-
-  // low-level stations first: they cannot move along a line, as a subway site could
-  const current = new Map(planned);
+  // low-level stations first, so they have first pick of the ground by their platforms
   for (const s of low) {
     const door = siter.site(s).entrance!.door;
     const railNode = +s.stop.slice(1);
     const t = p.transfers.find((x) => x.kind === 'station_entrance' && x.railNode === railNode);
-    if (!t) continue;
-    const others = [...railStops, ...plan.stops].filter((x) => x.id !== s.stop);
-    t.roadNode = moved(door, s, within(s.node, others), (x) => current.get(x.id)!);
-    current.set(s.stop, t.roadNode);
+    if (t) t.roadNode = nodeByDoor(door, s);
   }
-  subway.forEach((s, i) => {
-    const door = siter.site(s).entrance!.door;
-    const stop = plan.stops[i];
-    stop.entrance = moved(door, s, within(s.node, railStops), (x) => current.get(x.id)!);
-  });
+  subway.forEach((s, i) => { plan.stops[i].entrance = nodeByDoor(siter.site(s).entrance!.door, s); });
   return plan;
 }

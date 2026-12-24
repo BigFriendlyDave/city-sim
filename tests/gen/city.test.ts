@@ -76,8 +76,9 @@ describe('generateCity', () => {
     // universities and each plot's campus record), and again when Anderson and Boyd left the building surnames and
     // edge halls kept to housing and centre districts (campus names and hall positions), and again when the large employers and academies joined the plots (generator version 11), and again when named businesses joined the city (the digest now covers them), and again when the entrances stage gave every
     // underground station a building (generator version 12: converted and new plots, station entrances in the digest; open ground near a platform before a street far from it), and again when
-    // the entrances got staff and a station host gave up one flat or its shop (dwellings, business units, businesses)
-    for (const [seed, size, h] of [[1, 4000, 1335755148], [1, 6000, 1325210717], [4, 6000, 4185545889]]) {
+    // the entrances got staff and a station host gave up one flat or its shop (dwellings, business units, businesses), and again
+    // when every entrance took the road node by its door, interchange or not (only 4@6000 of these changes)
+    for (const [seed, size, h] of [[1, 4000, 1335755148], [1, 6000, 1325210717], [4, 6000, 3158117840]]) {
       expect(hashCity({ ...generateCity(seed, { size }), version: 3, transit: null }), `${seed}@${size}`).toBe(h);
     }
   }, 600_000);

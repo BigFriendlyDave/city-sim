@@ -5,7 +5,7 @@ import type * as ThreeNs from 'three';
 import type { City } from '../model/types';
 import type { Vec2 } from '../core/geom';
 import type { Step, Viewpoint } from '../street/types';
-import { keyStep, placeLabel, stepsFrom } from '../street/walk';
+import { angleBetween, keyStep, placeLabel, stepsFrom } from '../street/walk';
 import { arrowHeight, buildScene } from '../street/scene';
 import { disposeObject, sceneToObject } from './street3d';
 import { showNotice } from './notice';
@@ -18,7 +18,6 @@ const KEY_TURN = Math.PI / 36;
 const ARROW_AHEAD = 6;
 /** A click this close (CSS px) to an arrow's centre takes that step. */
 const ARROW_PICK_PX = 60;
-const TWO_PI = Math.PI * 2;
 
 export interface StreetViewHandle { close(): void }
 
@@ -41,13 +40,6 @@ function webglAvailable(): boolean {
     gl.getExtension('WEBGL_lose_context')?.loseContext();
     return true;
   } catch { return false; }
-}
-
-/** Smallest absolute difference between two headings. */
-function angleBetween(a: number, b: number): number {
-  let d = (a - b) % TWO_PI;
-  if (d < 0) d += TWO_PI;
-  return d > Math.PI ? TWO_PI - d : d;
 }
 
 const nextPaint = (): Promise<void> => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));

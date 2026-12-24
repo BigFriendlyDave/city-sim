@@ -13,9 +13,10 @@ import { NAME_ONLY } from './addressing';
 // Every transfer's roadNode is the walking-network node at the transfer itself (the station door or
 // the jetty head); a footpath edge joins it to the nearest street node. That link may be longer
 // than 150 m when no street is near (free-standing stations): the footpath is then built to the
-// nearest street node that can be reached over dry land. An underground station has no building: its
-// entrance is the nearest street node within UNDERGROUND_ENTRANCE_R itself (or, where streets stop short of
-// it, the nearest within the next of UNDERGROUND_WIDEN), with no footpath.
+// nearest street node that can be reached over dry land. An underground station gets no building or
+// footpath here: its node is provisional, the nearest street node within UNDERGROUND_ENTRANCE_R (or, where
+// streets stop short of it, within the next of UNDERGROUND_WIDEN). The entrances stage gives it its building
+// and moves the node to that door.
 
 /** Longest footbridge-free stretch of river (m). */
 export const MAX_BRIDGE_GAP = 1500;
@@ -416,7 +417,7 @@ export function buildTransfers(
   for (const n of rail.nodes) {
     if (!n.station) continue;
     if (n.station.underground) {
-      // no building: the entrance is the nearest street node within reach (on the walking network from the centre);
+      // no building yet (the entrances stage): the provisional node is the nearest street node within reach (on the walking network from the centre);
       // a station just outside the grid can lie past the last street, so the search widens there
       let near: number[] = [];
       for (const r of [UNDERGROUND_ENTRANCE_R, ...UNDERGROUND_WIDEN]) if (!near.length) near = streetNodesNear(roads, comp, n, r);

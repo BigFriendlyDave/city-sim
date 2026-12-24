@@ -197,7 +197,8 @@ export function stepsFrom(city: City, vp: Viewpoint): Step[] {
   return steps;
 }
 
-const angleBetween = (a: number, b: number): number => {
+/** Smallest absolute difference between two headings. */
+export const angleBetween = (a: number, b: number): number => {
   let d = (a - b) % TWO_PI;
   if (d < 0) d += TWO_PI;
   return d > Math.PI ? TWO_PI - d : d;

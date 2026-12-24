@@ -153,6 +153,6 @@ The `station_entrance` transfer's road node is the entrance building's door node
 - If none of those is within 120 m: a small building on open ground within 120 m of the platform, with the nearest street as its address. (Agreed after Task 1: closeness to the station matters more than fronting a street.)
 - Beyond 120 m: the nearest free frontage within 250 m, then open ground within 250 m. As a very last step, any free dry ground, so that no city fails to generate. Stations are never nudged.
 
-**Replaces "Transfers and walking":** the entrance's road node is the nearest walkable node to the door that can be walked to from the station's old entrance node. If moving it would lose an interchange with a rail stop (150 m walk), the old node is kept.
+**Replaces "Transfers and walking":** the entrance's road node is the nearest walkable node to the door that can be walked to from the station's old entrance node, with no water between it and the door or platform and no surface track between it and the door; only where no node passes is the old one kept. An interchange with a rail stop (150 m walk) may be lost by this. Trams and buses are still planned from the old nodes, so their stops do not move.
 
 **Saved cases:** `CaseState.v` becomes 3, so every older save shows the "no longer matches" prompt rather than sometimes loading against different people.

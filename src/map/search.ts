@@ -222,8 +222,9 @@ export class SearchIndex {
         return;
       }
       const id = en.plot ? `p${en.plot.id}` : en.streetId !== undefined ? `s${en.streetId}` : en.stationId !== undefined ? `t${en.stationId}` : en.stopId !== undefined ? `u${en.stopId}` : en.universityId !== undefined ? `v${en.universityId}` : `d${en.districtId}`;
-      // a station listed under two names is still one result
+      // a query that goes no further than a host's station name is answered by the station, not by its building
       if (en.hostOf?.startsWith(text)) return;
+      // a station listed under two names is still one result
       const once = en.stationId !== undefined || en.stopId !== undefined ? id : id + en.key;
       if (seen.has(once)) return;
       seen.add(once);

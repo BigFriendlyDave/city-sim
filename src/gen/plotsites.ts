@@ -136,7 +136,7 @@ export function placeHub(w: PlotWorld): void {
 }
 
 /**
- * One station building per surface station node (underground stations have none), on the nearest
+ * One station building per surface station node (the entrances stage builds the underground ones), on the nearest
  * street frontage within 72 m when there is one. Most stations sit off the road net, so otherwise a free-standing building goes 24-70 m from
  * the node, attached to the nearest street for its address.
  */

@@ -4,7 +4,6 @@ import type { Pipeline } from '../../src/gen/city';
 import { buildEntrances, Siter } from '../../src/gen/entrances';
 import { RoadGraph } from '../../src/gen/roadgraph';
 import { formatAddress } from '../../src/gen/addressing';
-import { INTERCHANGE_M } from '../../src/gen/transit';
 import { railRoutes } from '../../src/gen/transit/rail';
 import { planUnderground } from '../../src/gen/transit/underground';
 import type { UndergroundPlan } from '../../src/gen/transit/underground';
@@ -162,22 +161,30 @@ describe('station entrances', () => {
     }
   }, 600_000);
 
-  it('no interchange is lost', () => {
+  // the old node is not kept to save a walk between stations: only a door with no walkable, dry node on its side of the
+  // track keeps it
+  it('every station is entered from the nearest open walkable node by its door', () => {
     for (const [seed, size] of ALL) {
       const b = build(seed, size);
       const wg = buildWalkGraph(b.p.g);
-      const now = new Map(b.p.transit.stops.map((s) => [s.id, s.entrance]));
-      let had = 0;
-      for (const r of b.before.rail) {
-        const old = walkFrom(wg, r.entrance, INTERCHANGE_M);
-        const near = walkFrom(wg, now.get(r.id)!, INTERCHANGE_M);
-        for (const u of b.before.ug.stops) {
-          if (!old.has(u.entrance)) continue;
-          had++;
-          expect(near.has(now.get(u.id)!), `${seed}@${size} ${r.id}-${u.id}`).toBe(true);
+      const stops = new Map(b.p.transit.stops.map((s) => [s.id, s]));
+      for (const s of [...b.before.rail, ...b.before.ug.stops]) {
+        const q = b.entrances.find((e) => e.entrance!.stop === s.id);
+        if (!q) continue;
+        const door = q.entrance!.door, at = b.platforms.get(s.id)!;
+        const reach = walkFrom(wg, s.entrance, 4 * size);
+        const open = (id: number): boolean => {
+          const n = b.p.g.nodes[id];
+          return reach.has(id) && b.p.w.region(n) === b.p.w.region(at) && !b.p.w.segmentWet(at, n) && !b.p.w.segmentWet(door, n)
+            && !b.p.rail.edges.some((e) => !e.tunnel && e.pts.slice(1).some((v, i) => segIntersect(door, n, e.pts[i], v) !== null));
+        };
+        let want = s.entrance, best = Infinity;
+        for (const id of b.p.g.nodesNear(door, 400)) {
+          const d = dist(b.p.g.nodes[id], door);
+          if ((d < best || (d === best && id < want)) && open(id)) { want = id; best = d; }
         }
+        expect(stops.get(s.id)!.entrance, `${seed}@${size} ${s.id}`).toBe(want);
       }
-      if (size === 15000) expect(had).toBeGreaterThan(0);
     }
   }, 600_000);
 
