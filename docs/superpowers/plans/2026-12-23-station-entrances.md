@@ -14,7 +14,7 @@
 
 - `src/gen`, `src/transit`, `src/people`, `src/homes`, `src/street`, `src/game`: trig only via dmath; no `Math.random`, `Date` or `process.env`; seeded rng or hashes only; every sort a total order.
 - The import bans in `tests/map/imports.test.ts` stay as they are. In particular `src/map` and `main.ts` must not value-import `gen/transit`.
-- Reach: 60 m, then 120 m, then open ground within 120 m, then free frontage up to 250 m. Not scaled by city size.
+- Reach, not scaled by city size: within 60 m a host, else free frontage, else a gap site or car park; then within 120 m the nearest of those three; then open ground within 120 m; then a villa or detached plot, 60 m then 120 m; then free frontage and open ground up to 250 m; last, any dry ground.
 - Own building: frontage 10-14 m, depth 8-12 m, one storey, type `underground_entrance`, no street number.
 - Staff: `size` 3-8. Trade "subway station" (subway) or "railway station" (low-level). Kind `station`.
 - Names: "<Name> subway station" (subway); the existing `stationName` form, e.g. "Glenfield Station" (low-level).

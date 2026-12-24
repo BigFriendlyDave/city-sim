@@ -260,6 +260,18 @@ describe('station entrances', () => {
     expect(b.p.plots.filter((q) => q !== e && pointInPolygon(e.entrance!.door, q.footprint)).map((q) => q.id)).toEqual([]);
   }, 600_000);
 
+  it('Glenfield is on Douglas Road about 65 m from its platform; the villa at 4 keeps its house and number', () => {
+    const b = build(1211232, 15000);
+    const stop = b.p.transit.stops.find((s) => s.id.startsWith('u') && s.name === 'Glenfield')!;
+    const e = b.entrances.find((q) => q.entrance!.stop === stop.id)!;
+    expect(e.address.street).toBe('Douglas Road');
+    const d = dist(e.entrance!.door, b.platforms.get(stop.id)!);
+    expect(d).toBeGreaterThan(55);
+    expect(d).toBeLessThan(75);
+    const villa = b.p.plots.filter((q) => q.address.street === 'Douglas Road' && q.address.number === 4);
+    expect(villa.map((q) => [q.type, q.entrance])).toEqual([['villa', undefined]]);
+  }, 600_000);
+
   // a platform on a dry cell of the rail corridor with water 2 m off: nothing on the usual ladder can be built
   it('a station hemmed in by track and water still gets an entrance (seed 46, size 2000)', () => {
     const b = build(46, 2000);
@@ -329,10 +341,67 @@ describe('siting order', () => {
     expect(dist(got.entrance!.door, at)).toBeLessThanOrEqual(60);
   });
 
+  /** A house, or a vacant plot, on the north side of the street, as `tenement`. */
+  const villa = (id: string, x0: number): Plot => ({ ...tenement(id, x0), type: 'villa', dwellings: 1 });
+  const gap = (id: string, x0: number): Plot => ({ ...tenement(id, x0), type: 'gap_site' });
+  /** A platform 80 m south of the street: nothing with a door on it is within 60 m. */
+  const back = { x: 500, y: 586 };
+
+  it('between 60 and 120 m, free frontage nearer than a host is taken', () => {
+    const host = tenement('host', 580); // about 115 m away
+    const got = site([host], back);
+    expect(got.type).toBe('underground_entrance');
+    expect(host.entrance).toBeUndefined();
+    expect(dist(got.entrance!.door, back)).toBeGreaterThan(60);
+    expect(dist(got.entrance!.door, back)).toBeLessThan(100);
+  });
+
+  it('between 60 and 120 m, a host or a gap site nearer than free frontage is taken', () => {
+    // the plot is on the platform's side of the street, standing well back of the building line: nearer than any new front
+    const south = (q: Plot): Plot => ({ ...q, side: -1, footprint: q.footprint.map((v) => ({ x: v.x, y: 1004 - v.y })) });
+    for (const plot of [south(tenement('host', 498)), south(gap('gap', 492))]) {
+      const got = site([plot], { x: 501, y: 586 });
+      expect(got, plot.id).toBe(plot);
+      expect(dist(got.entrance!.door, back)).toBeGreaterThan(60);
+    }
+  });
+
+  it('open ground within 120 m is taken before a house', () => {
+    // no street frontage within 120 m of this platform, but a villa stands on it
+    const far = { x: 500, y: 640 };
+    const house = { ...villa('v', 492), footprint: [{ x: 492, y: 561 }, { x: 508, y: 561 }, { x: 508, y: 581 }, { x: 492, y: 581 }] };
+    const got = site([house], far);
+    expect(got).not.toBe(house);
+    expect(house.type).toBe('villa');
+    expect(dist(got.entrance!.door, far)).toBeLessThanOrEqual(120);
+  });
+
+  it('free frontage between 60 and 120 m is taken before a house within 60 m', () => {
+    const house = villa('v', 492);
+    const got = site([house], { x: 500, y: 420 });
+    expect(got).not.toBe(house);
+    expect(house.type).toBe('villa');
+  });
+
   it('takes the nearest of a kind', () => {
     const near = tenement('z-near', 520), far = tenement('a-far', 540);
     expect(site([far, near], at)).toBe(near);
     expect(far.entrance).toBeUndefined();
+  });
+
+  it('a house is taken only when nothing else fits within 120 m', () => {
+    // open spaces on every side of the platform leave no frontage or open ground: only the villa's own plot
+    const house = villa('v', 492);
+    const w = world([house]);
+    w.openSpaces = [
+      { polygon: [{ x: 0, y: 0 }, { x: 1000, y: 0 }, { x: 1000, y: 470 }, { x: 0, y: 470 }] },
+      { polygon: [{ x: 0, y: 470 }, { x: 492, y: 470 }, { x: 492, y: 1000 }, { x: 0, y: 1000 }] },
+      { polygon: [{ x: 508, y: 470 }, { x: 1000, y: 470 }, { x: 1000, y: 1000 }, { x: 508, y: 1000 }] },
+      { polygon: [{ x: 492, y: 505 }, { x: 508, y: 505 }, { x: 508, y: 1000 }, { x: 492, y: 1000 }] },
+    ] as typeof w.openSpaces;
+    const got = new Siter(1, w, [station(at)]).site(station(at));
+    expect(got).toBe(house);
+    expect(got.type).toBe('underground_entrance');
   });
 
   it('gets through a pipeline with no subway stops and no stations', () => {

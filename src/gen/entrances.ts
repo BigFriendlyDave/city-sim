@@ -20,13 +20,13 @@ import { TENEMENT_CLOSE_W, tenementDoors } from './units';
 
 // Street entrances for the underground stations (subway stops and low-level rail stations). The subway is planned on
 // the city as the transfers stage left it, then each station takes one plot close to its platform: the ground floor of
-// a tenement or a shop with flats, else a small building of its own on free frontage, a gap site or car park, or a
-// house plot. Its road node becomes the walkable node by the new door. No homes, businesses or residents exist yet.
+// a tenement or a shop with flats, else a small building of its own on free frontage, a gap site or car park, or open
+// ground. A house is taken only when none of those is within the reaches. Its road node becomes the walkable node by the new door. No homes, businesses or residents exist yet.
 
 /**
- * Reaches (m) from platform to door, not scaled by size. Each is tried in turn for each kind of ground: a host, free
- * frontage, a gap site or car park, a house. After them: open ground within the last reach, then free frontage and then
- * open ground within LAST_REACH.
+ * Reaches (m) from platform to door, not scaled by size. The order: within the first, a host, else free frontage, else
+ * a gap site or car park; then, within the second, the nearest of those three kinds together; open ground within it; a
+ * villa or detached plot within each reach in turn; free frontage, then open ground, within LAST_REACH; any dry ground.
  */
 const REACHES = [60, 120];
 const LAST_REACH = 250;
@@ -174,7 +174,7 @@ export class Siter {
       .map((st) => ({ st, line: new Line(st.line), box: polyBox(st.line), width: p.g.edges[st.edgeIds[0]].width }));
   }
 
-  /** The entrance for a station: the first kind with a candidate at each reach, the nearest of that kind. */
+  /** The entrance for a station: the first step of the order (see REACHES) with a candidate, the nearest of that step. */
   site(s: Station): Plot {
     const dims = makeRng((this.salt ^ fnv1a32(s.stop)) >>> 0);
     const sp = SPEC.underground_entrance;
@@ -184,18 +184,22 @@ export class Siter {
       pl.entrance = { stop: s.stop, line: s.line, door };
       chosen = pl;
     };
-    const kinds: ((reach: number) => Candidate[])[] = [
+    const [near, far] = REACHES;
+    const open: ((reach: number) => Candidate[])[] = [
       (reach) => this.hosts(s, reach, done),
       (reach) => this.frontage(s, reach, w, d, sb, done),
       (reach) => this.conversions(s, reach, w, d, ['gap_site', 'car_park'], done),
-      (reach) => this.conversions(s, reach, w, d, ['villa', 'detached'], done),
     ];
-    const tries: (() => Candidate[])[] = [];
-    for (const reach of REACHES) for (const kind of kinds) tries.push(() => kind(reach));
-    // no street near, or track between: a building on open ground by the platform beats a street far from it
-    tries.push(() => this.freeStanding(s, REACHES[REACHES.length - 1], w, d, done));
-    tries.push(() => this.frontage(s, LAST_REACH, w, d, sb, done));
-    tries.push(() => this.freeStanding(s, LAST_REACH, w, d, done));
+    const tries: (() => Candidate[])[] = [
+      ...open.map((kind) => () => kind(near)),
+      // further out the three rank together, by distance (ties by key: a plot's, or a street's for frontage)
+      () => open.flatMap((kind) => kind(far)),
+      // no street near, or track between: a building on open ground by the platform beats a house, or a street far off
+      () => this.freeStanding(s, far, w, d, done),
+      ...REACHES.map((reach) => () => this.conversions(s, reach, w, d, ['villa', 'detached'], done)),
+      () => this.frontage(s, LAST_REACH, w, d, sb, done),
+      () => this.freeStanding(s, LAST_REACH, w, d, done),
+    ];
     for (const list of tries) {
       const cands = list().sort((a, b) => a.d - b.d || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
       for (const c of cands) {

@@ -143,17 +143,19 @@ The `station_entrance` transfer's road node is the entrance building's door node
 **Replaces "Siting moves earlier", approach 1's ordering, and the "nothing is removed after placement" anti-goal:**
 - A new `entrances` stage runs after `transfers` and before `units`. No dwellings, residents or businesses exist yet, and the city has not been sent to the page.
 - It runs the subway planner unchanged, then gives each station its entrance. Measured on 11 seed/size pairs, the planner's stops are identical at this point to today's, so stations and routes do not move.
-- Where an entrance needs ground, it takes free frontage first, then a gap site or car park, then a single house plot (villa or detached). A house plot becomes the station before it ever holds a dwelling.
+- Where an entrance needs ground, it takes free frontage, a gap site or car park, or open ground; a single house plot (villa or detached) only where none of those is within reach. A house plot becomes the station before it ever holds a dwelling.
 - The rest of the city keeps its buildings. Only plots that become entrances change type. Unit calibration, businesses and residents may still shift slightly across the city.
 
 **Replaces "Choosing the entrance" (rule and fallbacks):**
 - Reach is 60 m, then 120 m, and is not scaled by city size, since buildings are not.
-- Within each reach, the order is: the nearest tenement or shop_with_flats (this is what "tenement street" means in practice, the centre included); free frontage; gap site or car park; villa or detached plot.
+- Within 60 m the order is: the nearest tenement or shop_with_flats (this is what "tenement street" means in practice, the centre included); free frontage; gap site or car park.
+- Between 60 and 120 m the nearest of those three kinds together is taken.
 - Docks and industrial districts often have no homes, so they mostly get the small building.
 - If none of those is within 120 m: a small building on open ground within 120 m of the platform, with the nearest street as its address. (Agreed after Task 1: closeness to the station matters more than fronting a street.)
+- Only then a villa or detached plot, within 60 m and then 120 m. (Agreed after the final review: a house is kept wherever anything else fits.)
 - Beyond 120 m: the nearest free frontage within 250 m, then open ground within 250 m. As a very last step, any free dry ground, so that no city fails to generate. Stations are never nudged.
 
-**Replaces "Transfers and walking":** the entrance's road node is the nearest walkable node to the door that can be walked to from the station's old entrance node, with no water between it and the door or platform and no surface track between it and the door; only where no node passes is the old one kept. An interchange with a rail stop (150 m walk) may be lost by this. Trams and buses are still planned from the old nodes, so their stops do not move.
+**Replaces "Transfers and walking":** the entrance's road node is the nearest walkable node to the door that can be walked to from the station's old entrance node, with no water between it and the door or platform and no surface track between it and the door; only where no node passes is the old one kept. An interchange with a rail stop (150 m walk) may be lost by this. Accepted: at three of the 113 stations in seeds 1, 2, 4 and 1211232 at 15000 the walk to the former neighbour becomes about 2-3 km round, because the old corner was on a riverside footpath that does not join the nearby streets and the new node is on the street. Trams and buses are still planned from the old nodes, so their stops do not move.
 
 **Journeys:** a journey end at a station's door, or inside its own entrance building, starts or ends at that station: it never boards another because of how the point snaps to a road. A host's plot itself (its centre, travel in a case, a resident's home) snaps as any building does. Every underground stop is boarded from and alighted to its door; the walk between the door and its road node is timed at walking speed and drawn, at both ends, for any journey using the station. A change between lines below ground is not charged, and the way from door to platform is not timed.
 
