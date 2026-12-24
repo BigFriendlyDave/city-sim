@@ -279,7 +279,7 @@ function drawStationMarker(ctx: CanvasRenderingContext2D, cam: Camera, at: Vec2,
 
 import { onScreen, Placed } from './placed';
 import type { Box } from './placed';
-import { NameLog, placeStopLabels } from './stoplabels';
+import { isSelected, NameLog, placeStopLabels, SELECTED_LABEL_DX } from './stoplabels';
 export type { Box } from './placed';
 export { Placed } from './placed';
 export { BUS_NAME_MIN_Z, NameLog, placeStopLabels, STOP_NAME_MIN_Z, STOP_REPEAT_M } from './stoplabels';
@@ -327,7 +327,7 @@ function frontageAnchor(data: LabelData, p: Plot): [number, number] {
 }
 
 /** Draws district, university, station, stop and street names and house numbers in screen space over the tiles; returns the stop names drawn (rapid then bus). */
-export function drawLabels(ctx: CanvasRenderingContext2D, city: City, cam: Camera): string[] {
+export function drawLabels(ctx: CanvasRenderingContext2D, city: City, cam: Camera, selected?: Vec2): string[] {
   const z = cam.zoomLevel();
   const showDistricts = z <= DISTRICT_MAX_Z;
   const showMain = z >= MAIN_MIN_Z;
@@ -343,7 +343,7 @@ export function drawLabels(ctx: CanvasRenderingContext2D, city: City, cam: Camer
   const drawStops = (which: 'rapid' | 'bus'): void => {
     ctx.textAlign = 'left';
     ctx.font = stopFont(which === 'bus');
-    for (const l of placeStopLabels(city, cam, z, which, (t) => textWidth(ctx, t), placed, log)) {
+    for (const l of placeStopLabels(city, cam, z, which, (t) => textWidth(ctx, t), placed, log, selected)) {
       ctx.save();
       ctx.translate(l.x, l.y);
       halo(ctx, l.text, l.colour);
@@ -417,12 +417,13 @@ export function drawLabels(ctx: CanvasRenderingContext2D, city: City, cam: Camer
       if (z < STATION_NAME_MIN_Z) continue;
       const s = cam.toScreen(at.x, at.y);
       const w = textWidth(ctx, n.station!.name);
-      const box = { x0: s.x + STATION_R_PX + 2, y0: s.y - 8, x1: s.x + STATION_R_PX + 6 + w, y1: s.y + 8 };
+      const dx = isSelected(at, selected) ? SELECTED_LABEL_DX : STATION_R_PX + 4;
+      const box = { x0: s.x + dx - 2, y0: s.y - 8, x1: s.x + dx + 2 + w, y1: s.y + 8 };
       if (!onScreen(box, cam) || !placed.free(box)) continue;
       placed.add(box);
       log.addStation(n.station!.name, at);
       ctx.save();
-      ctx.translate(s.x + STATION_R_PX + 4, s.y);
+      ctx.translate(s.x + dx, s.y);
       halo(ctx, n.station!.name, COLORS.stationText);
       ctx.restore();
     }

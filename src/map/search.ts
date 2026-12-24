@@ -9,7 +9,7 @@ import { entranceOf, stationAt } from './picking';
 
 export interface SearchResult { label: string; at: Vec2; personId?: string; plotId?: string; streetId?: string; districtId?: number; stationId?: number; stopId?: string }
 
-interface Entry { key: string; label: string; at: Vec2; plot?: Plot; streetId?: string; districtId?: number; stationId?: number; stopId?: string; universityId?: string }
+interface Entry { key: string; label: string; at: Vec2; plot?: Plot; streetId?: string; districtId?: number; stationId?: number; stopId?: string; universityId?: string; hostOf?: string }
 
 const SCAN_CAP = 5000;
 const cmpEntry = (a: Entry, b: Entry): number => (a.key < b.key ? -1 : a.key > b.key ? 1 : a.label < b.label ? -1 : a.label > b.label ? 1 : 0);
@@ -107,15 +107,20 @@ export class SearchIndex {
       stationLabels.add(label);
       const at = stationAt(city, n);
       out.push({ key: k, label, at, stationId: n.id });
-      const full = norm(entranceOf(city, `r${n.id}`)?.plot.address.name ?? '');
+      const plot = entranceOf(city, `r${n.id}`)?.plot;
+      const full = norm(plot?.address.name ?? '');
       if (full && full !== k) out.push({ key: full, label, at, stationId: n.id });
+      // an own building's address is the station's
+      if (plot?.type === 'underground_entrance') out.push({ key: norm(formatAddress(plot)), label, at, stationId: n.id });
     }
     // a subway station is known from its entrance building, before the network arrives
     for (const p of city.plots) {
       const e = p.entrance;
       if (e?.line !== 'subway') continue;
       const base = stationBase(p.address.name!);
-      for (const k of [norm(base), norm(p.address.name!)]) out.push({ key: k, label: subwayLabel(base), at: { x: e.door.x, y: e.door.y }, stopId: e.stop });
+      const keys = [norm(base), norm(p.address.name!)];
+      if (p.type === 'underground_entrance') keys.push(norm(formatAddress(p)));
+      for (const k of keys) out.push({ key: k, label: subwayLabel(base), at: { x: e.door.x, y: e.door.y }, stopId: e.stop });
     }
     for (const s of city.streets) {
       const k = norm(s.name);
@@ -154,10 +159,17 @@ export class SearchIndex {
       const label = formatAddress(p);
       // a station plot shares its text with the station itself: one result, the station
       if (p.type === 'station' && stationLabels.has(label)) continue;
-      // nor is a station's own entrance building a second result; a host is found by its number and street only
+      // nor is a station's own entrance building a second result
       if (p.type === 'underground_entrance' && p.entrance) continue;
       const at = plotCentre(p);
       const name = p.entrance ? undefined : a.name;
+      // a host's name is the station's: its name keys answer only a query that goes on past the name
+      if (p.entrance && a.name) {
+        const hostOf = norm(a.name);
+        const keys = new Set([norm(label), norm(`${a.name} ${a.street}`)]);
+        if (a.number !== undefined) keys.add(norm(`${a.name} ${a.number} ${a.street}`));
+        for (const key of keys) out.push({ key, label, at, plot: p, hostOf });
+      }
       if (name) out.push({ key: norm(name), label, at, plot: p });
       if (a.number === undefined) {
         if (name) out.push({ key: norm(`${name} ${a.street}`), label, at, plot: p });
@@ -211,6 +223,7 @@ export class SearchIndex {
       }
       const id = en.plot ? `p${en.plot.id}` : en.streetId !== undefined ? `s${en.streetId}` : en.stationId !== undefined ? `t${en.stationId}` : en.stopId !== undefined ? `u${en.stopId}` : en.universityId !== undefined ? `v${en.universityId}` : `d${en.districtId}`;
       // a station listed under two names is still one result
+      if (en.hostOf?.startsWith(text)) return;
       const once = en.stationId !== undefined || en.stopId !== undefined ? id : id + en.key;
       if (seen.has(once)) return;
       seen.add(once);

@@ -61,6 +61,8 @@ export const UNDERGROUND_MIN_Z = 5;
 export const STATION_NAME_MIN_Z = 5;
 /** Station marker radius and the pick radius around it (screen px); a portal tick's half-length (px). */
 export const STATION_R_PX = 4.5;
+/** Radius of the ring round the selected station (screen px). */
+export const SELECT_R_PX = 10;
 export const STATION_PICK_PX = 8;
 /** Tram stop markers are drawn, and tram stops picked, from this tile zoom. */
 export const TRAM_STOP_MIN_Z = 3;

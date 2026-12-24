@@ -191,6 +191,35 @@ export function drawRoute(ctx: CanvasRenderingContext2D, cam: Camera, r: Transit
   ctx.restore();
 }
 
+function walkStyle(ctx: CanvasRenderingContext2D): void {
+  ctx.setLineDash([2, 4]);
+  ctx.strokeStyle = WALK_COLOUR;
+  ctx.lineWidth = 3;
+}
+
+/**
+ * An underground station's platform is apart from its entrance building: where a ride starts or ends there, the way on
+ * foot goes through the door (walk end, door, platform). A change of train stays below ground.
+ */
+function doorWays(city: City, j: Journey): Vec2[][] {
+  const legs = j.legs.filter((l) => l.kind !== 'wait');
+  const out: Vec2[][] = [];
+  legs.forEach((l, i) => {
+    if (l.kind !== 'ride' || l.path.length < 2) return;
+    const before = legs[i - 1], after = legs[i + 1];
+    const on = entranceOf(city, l.board)?.at, off = entranceOf(city, l.alight)?.at;
+    if (on && before?.kind !== 'ride') {
+      const from = before?.path[before.path.length - 1];
+      out.push([...(from ? [from] : []), on, l.path[0]]);
+    }
+    if (off && after?.kind !== 'ride') {
+      const to = after?.path[0];
+      out.push([l.path[l.path.length - 1], off, ...(to ? [to] : [])]);
+    }
+  });
+  return out;
+}
+
 /** The journey over the tiles, in screen space: walks dotted grey, rides in the route colour, a dot at each end. */
 export function drawJourney(ctx: CanvasRenderingContext2D, cam: Camera, j: Journey, city: City): void {
   const line = (pts: { x: number; y: number }[]) => {
@@ -207,17 +236,16 @@ export function drawJourney(ctx: CanvasRenderingContext2D, cam: Camera, j: Journ
     if (l.kind === 'wait' || l.path.length < 2) continue;
     first ??= l.path[0];
     last = l.path[l.path.length - 1];
-    if (l.kind === 'walk') {
-      ctx.setLineDash([2, 4]);
-      ctx.strokeStyle = WALK_COLOUR;
-      ctx.lineWidth = 3;
-    } else {
+    if (l.kind === 'walk') walkStyle(ctx);
+    else {
       ctx.setLineDash([]);
       ctx.strokeStyle = city.transit?.routes.find((r) => r.id === l.routeId)?.colour ?? WALK_COLOUR;
       ctx.lineWidth = 5;
     }
     line(l.path);
   }
+  walkStyle(ctx);
+  for (const way of doorWays(city, j)) line(way);
   ctx.setLineDash([]);
   for (const p of [first, last]) {
     if (!p) continue;

@@ -7,7 +7,7 @@ import { stopAt } from './picking';
 import { onScreen } from './placed';
 import type { Box, Placed } from './placed';
 import { stopMode } from './search';
-import { BUS_STOP_R, BUS_STOP_RING, COLORS, STATION_NAME_MIN_Z, STATION_R_PX } from './style';
+import { BUS_STOP_R, BUS_STOP_RING, COLORS, SELECT_R_PX, STATION_NAME_MIN_Z, STATION_R_PX } from './style';
 
 /** Zoom levels from which subway/tram stops and bus stops are named; stops repeating a name within STOP_REPEAT_M are not. */
 export const STOP_NAME_MIN_Z = STATION_NAME_MIN_Z;
@@ -59,6 +59,9 @@ function stopIndexFor(city: City, t: TransitNetwork): StopIndex {
 
 /** Screen px from a stop's centre to its name's left edge: past the marker, plus a gap. */
 export const stopLabelDx = (bus: boolean): number => (bus ? BUS_STOP_R + BUS_STOP_RING + 3 : STATION_R_PX + 4);
+/** The same for the selected station's name, which must clear the selection ring. */
+export const SELECTED_LABEL_DX = SELECT_R_PX + 4;
+export const isSelected = (at: Vec2, selected: Vec2 | undefined): boolean => !!selected && dist(at, selected) < 0.5;
 
 /**
  * Stop names that fit, in placement order. which 'rapid' = underground and tram stops (z >= STOP_NAME_MIN_Z),
@@ -67,7 +70,7 @@ export const stopLabelDx = (bus: boolean): number => (bus ? BUS_STOP_R + BUS_STO
  * measure(text) gives the width in px at that kind's font.
  */
 export function placeStopLabels(city: City, cam: Camera, z: number, which: 'rapid' | 'bus',
-  measure: (text: string) => number, placed: Placed, log: NameLog): StopLabel[] {
+  measure: (text: string) => number, placed: Placed, log: NameLog, selected?: Vec2): StopLabel[] {
   const bus = which === 'bus';
   const t = city.transit;
   if (!t || z < (bus ? BUS_NAME_MIN_Z : STOP_NAME_MIN_Z)) return [];
@@ -81,7 +84,7 @@ export function placeStopLabels(city: City, cam: Camera, z: number, which: 'rapi
   const out: StopLabel[] = [];
   for (const stop of cands) {
     const s = cam.toScreen(stop.at.x, stop.at.y);
-    const x = s.x + dx, y = s.y;
+    const x = s.x + (isSelected(stop.at, selected) ? SELECTED_LABEL_DX : dx), y = s.y;
     const box = { x0: x - 2, y0: y - 8, x1: x + measure(stop.name) + 2, y1: y + 8 };
     if (!onScreen(box, cam) || !placed.free(box) || log.near(stop.name, stop.at, STOP_REPEAT_M)) continue;
     placed.add(box);

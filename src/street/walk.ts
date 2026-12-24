@@ -197,6 +197,26 @@ export function stepsFrom(city: City, vp: Viewpoint): Step[] {
   return steps;
 }
 
+const angleBetween = (a: number, b: number): number => {
+  let d = (a - b) % TWO_PI;
+  if (d < 0) d += TWO_PI;
+  return d > Math.PI ? TWO_PI - d : d;
+};
+
+/**
+ * The step ArrowUp or ArrowDown takes for a viewer facing `heading`: the one nearest the way asked. From open ground the
+ * one step may be a long way, so it is taken only if it lies that side of the viewer.
+ */
+export function keyStep(vp: Viewpoint, steps: Step[], heading: number, key: 'ArrowUp' | 'ArrowDown'): Step | null {
+  const want = key === 'ArrowUp' ? heading : heading + Math.PI;
+  let best: Step | null = null, bd = Infinity;
+  for (const s of steps) {
+    const d = angleBetween(s.heading, want);
+    if (d < bd) { bd = d; best = s; }
+  }
+  return vp.open && bd > Math.PI / 2 ? null : best;
+}
+
 const COS_45 = 0.7071067811865476;
 
 /** Direction of increasing house numbers (along the street line, outward from the centre) at the point of the street nearest `p`. */

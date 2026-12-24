@@ -1,6 +1,6 @@
 import { seedFromInput } from './core/rng';
 import { Camera } from './map/camera';
-import { COLORS } from './map/style';
+import { COLORS, SELECT_R_PX } from './map/style';
 import { TileCache } from './map/tiles';
 import { CityClient, type WorkerLike } from './worker/client';
 import type { City, Plot, RailNode, TransitNetwork, TransitRoute, TransitStop } from './model/types';
@@ -141,11 +141,11 @@ function draw() {
   if (city && pickedRoute) drawRoute(ctx, cam, pickedRoute, city);
   if (city && journey) drawJourney(ctx, cam, journey, city);
   if (city && caseRoute) drawJourney(ctx, cam, caseRoute, city);
-  if (city) stopNames = drawLabels(ctx, city, cam);
+  if (city) stopNames = drawLabels(ctx, city, cam, selectedStation?.at);
   if (selectedStation) {
     const q = cam.toScreen(selectedStation.at.x, selectedStation.at.y);
     ctx.beginPath();
-    ctx.arc(q.x, q.y, 10, 0, Math.PI * 2);
+    ctx.arc(q.x, q.y, SELECT_R_PX, 0, Math.PI * 2);
     ctx.strokeStyle = '#d2461e';
     ctx.lineWidth = 2;
     ctx.stroke();

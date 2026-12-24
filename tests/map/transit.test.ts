@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { generateCity } from '../../src/gen/city';
-import { drawRoute, journeyRows, makeStopPicker, nearerPick, stopForRailNode, stopInfo } from '../../src/map/transit';
+import { drawJourney, drawRoute, journeyRows, makeStopPicker, nearerPick, stopForRailNode, stopInfo } from '../../src/map/transit';
 import { entranceOf } from '../../src/map/picking';
 import { BUS_MIN_Z, TRAM_STOP_MIN_Z } from '../../src/map/style';
 import type { Journey } from '../../src/transit/planner';
@@ -294,5 +294,64 @@ describe('underground stations stand at their entrances', () => {
       const at = entranceOf(city, id)!.at, q = cam.toScreen(at.x, at.y);
       expect(arcs.some(([x, y]) => Math.hypot(x - q.x, y - q.y) < 0.01), id).toBe(true);
     }
+  });
+});
+
+describe('a journey drawn through a station\'s door', () => {
+  const strokes = (c: City, j: Journey) => {
+    const cam = new Camera(c.size);
+    cam.resize(800, 600);
+    const out: { dash: number[]; colour: string; width: number; pts: [number, number][] }[] = [];
+    let dash: number[] = [], pts: [number, number][] = [];
+    const ctx = {
+      strokeStyle: '', fillStyle: '', lineWidth: 1, lineCap: '', lineJoin: '',
+      save() {}, restore() {}, closePath() {}, fill() {}, arc() {},
+      setLineDash(d: number[]) { dash = d; },
+      beginPath() { pts = []; },
+      moveTo(x: number, y: number) { pts.push([x, y]); },
+      lineTo(x: number, y: number) { pts.push([x, y]); },
+      stroke() { if (pts.length) out.push({ dash, colour: String(this.strokeStyle), width: this.lineWidth, pts }); pts = []; },
+    };
+    drawJourney(ctx as unknown as CanvasRenderingContext2D, cam, j, c);
+    const screen = (ps: { x: number; y: number }[]): [number, number][] => ps.map((p) => { const q = cam.toScreen(p.x, p.y); return [q.x, q.y]; });
+    return { out, screen };
+  };
+  const setup = () => {
+    const [a, b] = city.transit!.stops.filter((s) => entranceOf(city, s.id) && s.id.startsWith('u'));
+    const doorA = entranceOf(city, a.id)!.at, doorB = entranceOf(city, b.id)!.at;
+    const nodeA = { x: doorA.x + 12, y: doorA.y }, nodeB = { x: doorB.x, y: doorB.y + 12 };
+    const home = { x: nodeA.x + 80, y: nodeA.y }, work = { x: nodeB.x, y: nodeB.y + 80 };
+    const route = city.transit!.routes.find((r) => r.mode === 'underground')!;
+    const walk = (from: { x: number; y: number }, to: { x: number; y: number }) => ({ kind: 'walk' as const, from, to, minutes: 1, path: [from, to] });
+    const ride = { kind: 'ride' as const, routeId: route.id, board: a.id, alight: b.id, stops: 1, minutes: 2, path: [a.at, b.at] };
+    return { a, b, doorA, doorB, nodeA, nodeB, home, work, walk, ride };
+  };
+
+  it('joins the walk to the platform through the door, dashed like the walk, at both ends', () => {
+    const { a, b, doorA, doorB, nodeA, nodeB, home, work, walk, ride } = setup();
+    const wait = { kind: 'wait' as const, stopId: a.id, routeId: ride.routeId, minutes: 2 };
+    const r = strokes(city, { legs: [walk(home, nodeA), wait, ride, walk(nodeB, work)], minutes: 6 });
+    const walkStyle = r.out.find((s) => s.dash.length && s.pts.length === 2)!;
+    for (const want of [r.screen([nodeA, doorA, a.at]), r.screen([b.at, doorB, nodeB])]) {
+      const hit = r.out.find((s) => JSON.stringify(s.pts) === JSON.stringify(want));
+      expect(hit, JSON.stringify(r.out.map((s) => s.pts))).toBeDefined();
+      expect(hit).toMatchObject({ dash: walkStyle.dash, colour: walkStyle.colour, width: walkStyle.width });
+    }
+  });
+
+  it('with no walk at an end, joins door and platform; a change of line adds none', () => {
+    const { a, b, doorA, doorB, ride } = setup();
+    const back = { ...ride, board: b.id, alight: a.id, path: [b.at, a.at] };
+    const r = strokes(city, { legs: [ride, back], minutes: 4 });
+    const dashed = r.out.filter((s) => s.dash.length).map((s) => s.pts);
+    expect(dashed).toEqual([r.screen([doorA, a.at]), r.screen([a.at, doorA])]);
+    void doorB;
+  });
+
+  it('a tram or bus ride gets no connector', () => {
+    const t = city.transit!.stops.filter((s) => !entranceOf(city, s.id));
+    const route = city.transit!.routes.find((r) => r.mode === 'bus')!;
+    const r = strokes(city, { legs: [{ kind: 'ride', routeId: route.id, board: t[0].id, alight: t[1].id, stops: 1, minutes: 2, path: [t[0].at, t[1].at] }], minutes: 2 });
+    expect(r.out.filter((s) => s.dash.length)).toEqual([]);
   });
 });

@@ -826,6 +826,29 @@ try {
   assert((await page.textContent('#panel')).includes('subway station)'), 'the building panel lists the station and its staff');
   console.log('subway entrance OK:', sub.name, 'sign pixels', orange);
 
+  // an entrance on open ground: the street is behind the viewer, and a button leads back to it
+  await page.evaluate(() => window.__debug.openPlot(window.__city.plots[0].id));
+  const free = await page.evaluate(() => window.__city.plots.filter((p) => p.type === 'underground_entrance').map((p) => p.id));
+  let opened = false;
+  for (const id of free) {
+    await page.evaluate((i) => window.__debug.openPlot(i), id);
+    await page.click('#panel a.streetlink');
+    await page.waitForFunction(() => window.__debug.streetView?.frames > 0, null, { timeout: 60000 });
+    if (await page.evaluate(() => window.__debug.streetView.vp.open === true)) { opened = true; break; }
+    await page.click('#streetview .svmap');
+  }
+  assert(opened, 'some entrance stands on open ground');
+  const eye = () => page.evaluate(() => window.__debug.streetView.vp);
+  const openAt = await eye();
+  await page.keyboard.press('ArrowUp');
+  await frames(page);
+  assert((await eye()).open === true, 'forward does not jump back to the street behind');
+  await page.click('#streetview .svroad');
+  await page.waitForFunction(() => window.__debug.streetView.vp.open !== true, null, { timeout: 30000 });
+  assert(!(await page.isVisible('#streetview .svroad')), 'the button goes once on the road');
+  await page.click('#streetview .svmap');
+  console.log('open ground OK:', Math.round(Math.hypot((await page.evaluate(() => window.__cam.cx)) - openAt.pos.x, (await page.evaluate(() => window.__cam.cy)) - openAt.pos.y)), 'm back to the road');
+
   // ---- people: a tenement's residents, a person card, relatives, the workplace and its staff, search, a new seed
   const scratch = process.env.SCRATCH_DIR ?? '/tmp/claude-0/s/814423481296/scratchpad';
   mkdirSync(scratch, { recursive: true });
@@ -1024,7 +1047,7 @@ try {
   await page.locator('#results .row.person').first().dispatchEvent('mousedown');
   await page.waitForSelector('#panel .card', { timeout: 10000 });
   // the search is by prefix: a longer surname (Johnstone for Johnston) is a right answer too
-  assert((await page.textContent('#panel h2')).includes(' ' + surname), 'the searched card has the surname ' + surname);
+  assert((await page.textContent('#panel h2')).split(' ').pop().startsWith(surname), 'the searched card has the surname ' + surname);
 
   // a new seed while a plan is open: the plan goes with the card
   await page.click('#panel a.floorlink');

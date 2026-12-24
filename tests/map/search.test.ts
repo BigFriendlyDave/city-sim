@@ -105,15 +105,17 @@ describe('SearchIndex', () => {
     const bad: string[] = [];
     let n = 0;
     city.plots.forEach((p, i) => {
-      // a station's own building is found as the station, below
-      if (i % 5 !== 0 || p.type === 'gap_site' || p.type === 'car_park' || p.type === 'underground_entrance') return;
+      if ((i % 5 !== 0 && !p.entrance) || p.type === 'gap_site' || p.type === 'car_park') return;
       const us = subUnits(p);
       for (const u of us.length ? [us[0], us[us.length - 1], undefined] : [undefined]) {
         const a = formatAddress(p, u);
         const r = idx.search(a);
         n++;
         // a station plot's address is the station itself: the station result stands for it
-        const ok = (r[0]?.plotId === p.id || (p.type === 'station' && r[0]?.stationId !== undefined)) && r[0]?.label === a;
+        // and so is a station's own entrance building, under the station's label
+        const ok = p.type === 'underground_entrance'
+          ? r[0]?.stopId === p.entrance!.stop || `r${r[0]?.stationId}` === p.entrance!.stop
+          : (r[0]?.plotId === p.id || (p.type === 'station' && r[0]?.stationId !== undefined)) && r[0]?.label === a;
         if (!ok) bad.push(`${a} -> ${r[0]?.label ?? 'none'}`);
       }
     });
@@ -330,6 +332,28 @@ describe('underground stations are found once, at their entrances', () => {
           else expect(own[0].stopId).toBe(e.stop);
           // neither the building (as a plot) nor its business adds a second entry
           for (const r of rs) if (r.plotId === p.id) expect.fail(`${q} also gives ${r.label}`);
+        }
+      }
+    }
+  });
+
+  it('the address each entrance plot shows finds it once: the station for its own building, the plot for a host', () => {
+    for (const idx of [before, after]) {
+      for (const p of entrances) {
+        const e = p.entrance!;
+        const a = formatAddress(p);
+        const rs = idx.search(a, 20);
+        const isStation = (r: (typeof rs)[number]): boolean => r.stopId === e.stop || `r${r.stationId}` === e.stop;
+        expect(rs.filter((r) => isStation(r) || r.plotId === p.id).length, `${a}: ${rs.map((r) => r.label).join('; ')}`).toBe(1);
+        if (p.type === 'underground_entrance') expect(isStation(rs[0]), a).toBe(true);
+        else {
+          expect(rs[0]?.plotId, a).toBe(p.id);
+          expect(rs[0].label).toBe(a);
+          // and by name, number and street, or name and street, as any named building
+          const n = p.address.name!;
+          for (const q of [`${n} ${p.address.number} ${p.address.street}`, `${n} ${p.address.street}`]) {
+            expect(idx.search(q, 20).some((r) => r.plotId === p.id), q).toBe(true);
+          }
         }
       }
     }

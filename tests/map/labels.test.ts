@@ -8,7 +8,7 @@ import { generateCity } from '../../src/gen/city';
 import { stopMode } from '../../src/map/search';
 import { stopLabelDx } from '../../src/map/stoplabels';
 import { entranceOf } from '../../src/map/picking';
-import { STATION_R_PX } from '../../src/map/style';
+import { SELECT_R_PX, STATION_R_PX } from '../../src/map/style';
 import type { Box, StopLabel } from '../../src/map/labels';
 import type { City, TransitStop } from '../../src/model/types';
 import type { WaterBody } from '../../src/model/types';
@@ -467,6 +467,41 @@ describe('underground station markers and names stand at the entrances', () => {
       expect(Math.hypot(label!.x - (q.x + STATION_R_PX + 4), label!.y - q.y)).toBeLessThan(0.01);
       expect(r.dashes).toEqual([]);
       expect(r.rects).toEqual([]);
+    }
+  });
+
+  it('the selected station\'s name stands clear of the selection ring, for every kind of station', () => {
+    const clear = SELECT_R_PX + 4;
+    const view = (p: { x: number; y: number }) => {
+      const cam = new Camera(c.size);
+      cam.resize(1280, 800);
+      cam.flyTo(p, c.size / (256 * 2 ** 6));
+      return cam;
+    };
+    // a rail station (drawn with the rail nodes)
+    const n = nodes[0], at = entranceOf(c, `r${n.id}`)!.at;
+    const cam = view(at), q = cam.toScreen(at.x, at.y);
+    for (const [selected, dx] of [[at, clear], [undefined, STATION_R_PX + 4], [{ x: at.x + 50, y: at.y }, STATION_R_PX + 4]] as const) {
+      const r = record();
+      drawLabels(r.ctx, { ...c, transit: null }, cam, selected);
+      const label = r.texts.find((t) => t.t === n.station!.name)!;
+      expect(label.x - q.x).toBeCloseTo(dx, 6);
+    }
+    // subway, tram and bus stops
+    for (const mode of ['underground', 'tram', 'bus'] as const) {
+      const all = c.transit!.stops.filter((s) => s.railNode === undefined && stopMode(c.transit!, s) === mode);
+      if (mode !== 'tram') expect(all.length).toBeGreaterThan(0);
+      let seen = false;
+      for (const s of all) {
+        const p = entranceOf(c, s.id)?.at ?? s.at;
+        const which = mode === 'bus' ? 'bus' : 'rapid';
+        const l = placeStopLabels(c, view(p), 6, which, (t) => t.length * 6, new Placed(), new NameLog(), p).find((x) => x.stopId === s.id);
+        if (!l) continue;
+        expect(l.x - view(p).toScreen(p.x, p.y).x, mode).toBeCloseTo(clear, 6);
+        seen = true;
+        break;
+      }
+      expect(seen || all.length === 0, mode).toBe(true);
     }
   });
 

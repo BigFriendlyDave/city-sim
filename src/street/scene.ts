@@ -5,10 +5,14 @@ import { heightAt } from '../gen/terrain';
 import type { City, GEdge, Plot, RailEdge, RailNode, RoadClass, TransitMode, WaterBody } from '../model/types';
 import { CUT_BELOW_BANK, deckHeight, waterInfo } from './deck';
 import { lookOf } from './looks';
-import type { Scene, SceneBuilding, SceneLine, SceneMarker, SceneRoad, SceneWater } from './types';
+import type { Scene, SceneBuilding, SceneLine, SceneMarker, SceneRoad, SceneWater, Viewpoint } from './types';
+import { EYE_HEIGHT, STEP_LENGTH } from './walk';
+import { dcos, dsin } from '../core/dmath';
 
 export const SCENE_RADIUS = 250;
 const GROUND_STEP = 10;
+/** A step arrow lies this far above the ground. */
+const ARROW_LIFT = 0.12;
 const CELL = 100;
 /** Roads and lines get a point at least this often, so their height follows rising ground. */
 const ROAD_STEP = 5;
@@ -136,6 +140,40 @@ function clipRuns(pts: Vec2[], at: Vec2, r: number): Vec2[][] {
   return runs.filter((run) => run.length >= 2);
 }
 
+/** Height for a road or line point: the true ground, and never under the drawn ground mesh (its triangles and the bilinear surface). */
+function drawnHeight(city: City, g: Scene['ground'], p: Vec2): number {
+  const { x0, y0, step, n, z } = g;
+  let h = ground(city, p);
+  const fx = (p.x - x0) / step, fy = (p.y - y0) / step;
+  if (fx < 0 || fy < 0 || fx > n - 1 || fy > n - 1) return h;
+  const i = Math.min(n - 2, Math.floor(fx)), j = Math.min(n - 2, Math.floor(fy));
+  const u = fx - i, v = fy - j;
+  const z00 = z[j * n + i], z10 = z[j * n + i + 1], z01 = z[(j + 1) * n + i], z11 = z[(j + 1) * n + i + 1];
+  const bil = z00 + u * (z10 - z00) + v * (z01 - z00) + u * v * (z11 - z10 - z01 + z00);
+  const tri = u >= v ? z00 + u * (z10 - z00) + v * (z11 - z10) : z00 + u * (z11 - z01) + v * (z01 - z00);
+  if (bil > h) h = bil;
+  if (tri > h) h = tri;
+  return h;
+}
+
+/** The flat arrow's outline about its centre: along, across (m). */
+const ARROW_POINTS = [[0, 0], [1.6, 0], [-1.1, 1.3], [-1.1, -1.3]] as const;
+
+/**
+ * Height for the arrow of a step, drawn `ahead` metres from the viewer. A step along the road is about 10 m, so its
+ * height is that fraction of the way to the step's end. The step from open ground can be 100 m or more, over ground that
+ * rises in between: its arrow lies on the ground under it.
+ */
+export function arrowHeight(city: City, g: Scene['ground'], vp: Viewpoint, step: { heading: number; to: Viewpoint }, ahead: number): number {
+  if (!vp.open) return vp.z - EYE_HEIGHT + (step.to.z - vp.z) * (ahead / STEP_LENGTH) + ARROW_LIFT;
+  const cos = dcos(step.heading), sin = dsin(step.heading);
+  let top = -Infinity;
+  for (const [a, b] of ARROW_POINTS) {
+    top = Math.max(top, drawnHeight(city, g, { x: vp.pos.x + cos * (ahead + a) - sin * b, y: vp.pos.y + sin * (ahead + a) + cos * b }));
+  }
+  return top + ARROW_LIFT;
+}
+
 /**
  * Everything within `radius` of the viewpoint as plain data. Pure: the same city and viewpoint always give the same
  * scene, and a building's look never depends on the viewpoint.
@@ -168,20 +206,7 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     }
   }
 
-  /** Height for a road or line point: the true ground, and never under the drawn ground mesh (its triangles and the bilinear surface). */
-  const surface = (p: Vec2): number => {
-    let h = ground(city, p);
-    const fx = (p.x - box.minX) / GROUND_STEP, fy = (p.y - box.minY) / GROUND_STEP;
-    if (fx < 0 || fy < 0 || fx > n - 1 || fy > n - 1) return h;
-    const i = Math.min(n - 2, Math.floor(fx)), j = Math.min(n - 2, Math.floor(fy));
-    const u = fx - i, v = fy - j;
-    const z00 = z[j * n + i], z10 = z[j * n + i + 1], z01 = z[(j + 1) * n + i], z11 = z[(j + 1) * n + i + 1];
-    const bil = z00 + u * (z10 - z00) + v * (z01 - z00) + u * v * (z11 - z10 - z01 + z00);
-    const tri = u >= v ? z00 + u * (z10 - z00) + v * (z11 - z10) : z00 + u * (z11 - z01) + v * (z01 - z00);
-    if (bil > h) h = bil;
-    if (tri > h) h = tri;
-    return h;
-  };
+  const surface = (p: Vec2): number => drawnHeight(city, { x0: box.minX, y0: box.minY, step: GROUND_STEP, n, z }, p);
 
   // buildings
   const buildings: SceneBuilding[] = [];
