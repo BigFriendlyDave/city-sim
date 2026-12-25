@@ -17,7 +17,7 @@ spec wrongly says; that sentence is to be corrected.
 - Trams and buses are planned on the roads as they stood before, so their routes and stops do not move.
 - The path avoids buildings, water, motorways, road bridges and surface railway track. Within 24 m of the station it may
   cross the station's own line: that is the way out on the far side, on the level.
-- New path bends round buildings. No building is removed or changed for it. Where nothing fits, the station stays as it is.
+- New path bends round buildings, the station's own included. No building is removed or changed for it. Where nothing fits, the station stays as it is.
 - The map, street view and journey planner show and use it like any other footpath.
 
 ## Non-goals and limits

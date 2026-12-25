@@ -1127,8 +1127,9 @@ try {
   // arrows on the road: one per step, at least two; click one to step
   const arrows0 = await page.evaluate(() => window.__debug.streetView.arrows());
   assert(arrows0.length >= 2, 'at least two step arrows, got ' + arrows0.length);
-  await page.evaluate((h) => window.__debug.streetView.setLook(h, -0.3), arrows0[0].heading);
-  await page.waitForFunction((n) => window.__debug.streetView.frames > n, await page.evaluate(() => window.__debug.streetView.frames), { timeout: 5000 });
+  // the frame count is read before the look changes: read after, the one frame it causes could already be in it
+  const fLook = await page.evaluate((h) => { const n = window.__debug.streetView.frames; window.__debug.streetView.setLook(h, -0.3); return n; }, arrows0[0].heading);
+  await page.waitForFunction((n) => window.__debug.streetView.frames > n, fLook, { timeout: 5000 });
   const a0 = (await page.evaluate(() => window.__debug.streetView.arrows()))[0];
   assert(a0.x > 0 && a0.x < 1280 && a0.y > 0 && a0.y < 800, `the arrow is on screen: ${a0.x},${a0.y}`);
   await page.screenshot({ path: path.join(scratch, 'streetview.png') });

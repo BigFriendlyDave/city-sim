@@ -8,7 +8,6 @@ import { SpatialGrid } from '../../src/core/spatial';
 import { buildTransit } from '../../src/gen/transit';
 import { assignUnits, subUnits, TARGET_RESIDENTS } from '../../src/gen/units';
 import { buildBusinesses } from '../../src/gen/business';
-import { STATION_PLOT_R } from '../../src/gen/transfers';
 import { buildWalkGraph, walkFrom, walkPath } from '../../src/transit/walk';
 import type { WalkGraph } from '../../src/transit/walk';
 import { dist, pointAtChainage, pointInPolygon, polylineLength, projectToPolyline, segIntersect } from '../../src/core/geom';
@@ -99,8 +98,7 @@ const HALF = 1.5;
 function violations(p: Required<Pipeline>, x: Exit): string[] {
   const bad: string[] = [];
   const v = p.g.nodes[roadNodeOf(p, x.railNode)];
-  const near = p.plots.filter((pl) => pl.type !== 'gap_site' && dist(pl.footprint[0], v) < 700
-    && !(pl.type === 'station' && pl.footprint.some((c) => dist(c, v) <= STATION_PLOT_R)));
+  const near = p.plots.filter((pl) => pl.type !== 'gap_site' && dist(pl.footprint[0], v) < 700);
   const lim = (HALF + 1.4 - 1e-6) ** 2;
   for (const id of x.edgeIds) {
     const line = p.g.edges[id].pts;

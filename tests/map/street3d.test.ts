@@ -2,18 +2,21 @@ import * as THREE from 'three';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { generateCity } from '../../src/gen/city';
 import { disposeObject, sceneToObject } from '../../src/map/street3d';
+import { dist, projectToPolyline } from '../../src/core/geom';
+import type { City } from '../../src/model/types';
 import { buildScene } from '../../src/street/scene';
 import type { Scene, SceneBuilding } from '../../src/street/types';
 import { viewpointAt } from '../../src/street/walk';
 
 let scene: Scene;
 let busy: Scene;
+let city: City;
 
 const box = (o: THREE.Object3D): THREE.Box3 => new THREE.Box3().setFromObject(o);
 const buildingsOf = (g: THREE.Group): THREE.Mesh[] => g.children.filter((c) => c.userData.kind === 'building') as THREE.Mesh[];
 
 beforeAll(() => {
-  const city = generateCity(1, { size: 15000 });
+  city = generateCity(1, { size: 15000 });
   const plot = city.plots[Math.floor(city.plots.length / 2)];
   const c = { x: plot.footprint[0].x, y: plot.footprint[0].y };
   const vp = viewpointAt(city, c);
@@ -305,6 +308,35 @@ describe('station entrances', () => {
     expect(parts.some((b) => fromNode(b) === 0 && b.max.y - b.min.y < 1 && b.max.x - b.min.x >= 6)).toBe(true);
     expect(parts.some((b) => Math.abs(b.min.y - ground) < 0.01)).toBe(true);
   });
+
+  it('turns the canopy along the track and stands its posts clear of rails, streets and paths, at every station', () => {
+    let stations = 0, central = 0;
+    for (const nd of city.rail.nodes) {
+      if (!nd.station || nd.station.underground) continue;
+      stations++;
+      const s = buildScene(city, { pos: { x: nd.x, y: nd.y } }, 60);
+      const g = sceneToObject(THREE, { ...s, buildings: [], water: [] });
+      g.updateMatrixWorld(true);
+      const m = g.children.find((o) => o.userData.marker === 'station' && dist({ x: o.position.x, y: o.position.z }, nd) < 0.01)!;
+      const posts = m.children.filter((o) => (o as THREE.Mesh).isMesh).map((o) => o.getWorldPosition(new THREE.Vector3()));
+      // a central station can stand in the middle of a wide street, where there is no room for them
+      const inStreet = s.roads.some((e) => e.pavement > 0 && projectToPolyline(e.pts, nd).dist < e.width / 2 + e.pavement);
+      if (!inStreet) expect(posts.length, nd.station.name).toBeGreaterThanOrEqual(3);
+      else central++;
+      for (const p of posts) {
+        const q = { x: p.x, y: p.z };
+        expect(dist(q, nd), nd.station.name).toBeLessThan(5);
+        for (const l of s.lines) expect(projectToPolyline(l.pts, q).dist, `${nd.station.name}: ${l.kind}`).toBeGreaterThan(l.kind === 'rail' ? 1.3 : 0.8);
+        for (const e of s.roads) expect(projectToPolyline(e.pts, q).dist, `${nd.station.name}: road`).toBeGreaterThan(e.width / 2 + e.pavement + 0.1);
+      }
+      // its long side lies along one of the lines through the node
+      const along = new THREE.Vector3(1, 0, 0).transformDirection(m.matrixWorld);
+      const ways = s.lines.filter((l) => l.kind === 'rail').flatMap((l) => l.pts.slice(1).map((b, i) => [l.pts[i], b]))
+        .filter((l) => projectToPolyline(l, nd).dist < 0.5).map(([a, b]) => Math.abs(((b.x - a.x) * along.x + (b.y - a.y) * along.z) / dist(a, b)));
+      expect(Math.max(...ways), nd.station.name).toBeGreaterThan(0.999);
+    }
+    expect(stations - central).toBeGreaterThan(40);
+  }, 120_000);
 
   it('draws no box or post for an entrance marker, but keeps its name', () => {
     const g = sceneToObject(THREE, { ...scene, buildings: [], markers: [{ kind: 'station', at: { x: scene.centre.x, y: scene.centre.y }, z: 5, text: 'Finfield', entrance: true }] });

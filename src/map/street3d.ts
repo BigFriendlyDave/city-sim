@@ -1,6 +1,7 @@
 // Turns a plain-data street-view Scene into three.js objects. This module decides no look detail: every colour, size
 // and text comes from the Scene. three is passed in (loaded by a dynamic import on the page), never imported as a value.
 import type * as ThreeNs from 'three';
+import { projectToPolyline } from '../core/geom';
 import type { Vec2 } from '../core/geom';
 import type { Scene, SceneBuilding } from '../street/types';
 
@@ -341,8 +342,48 @@ const MARKER: Record<string, { size: [number, number, number]; colour: string }>
   bus_stop: { size: [0.12, 3, 0.12], colour: '#2f6fb8' },
   street_sign: { size: [0.08, 2.4, 0.08], colour: '#5a5f66' },
 };
-/** A surface station's marker is a canopy this high (m), on corner posts: its node is on the track, walked through. */
+/** A surface station's marker is a canopy this high (m) on posts: its node is on the track, and is walked through. */
 const CANOPY_AT = 3.2, CANOPY_POST = 0.2;
+/** Half the drawn width (m) of a railway or tram line. */
+const HALF_LINE = { rail: 1.2, tram: 0.7 } as const;
+
+/**
+ * A station canopy's heading (along its track, from +x towards +y) and its posts, in its own axes. Each corner's post
+ * moves along the canopy's edge to the nearest spot clear of every line and road drawn; a corner with none has no post.
+ */
+export function canopy(scene: Pick<Scene, 'roads' | 'lines'>, at: Vec2, w: number, d: number): { heading: number; posts: Vec2[] } {
+  let heading = 0, best = Infinity;
+  for (const l of scene.lines) {
+    if (l.kind !== 'rail') continue;
+    for (let i = 1; i < l.pts.length; i++) {
+      const gap = projectToPolyline([l.pts[i - 1], l.pts[i]], at).dist;
+      if (gap < best - 1e-9) { best = gap; heading = Math.atan2(l.pts[i].y - l.pts[i - 1].y, l.pts[i].x - l.pts[i - 1].x); }
+    }
+  }
+  const c = Math.cos(heading), s = Math.sin(heading);
+  const room = CANOPY_POST; // the post's own half diagonal, and a little more
+  const near = [
+    ...scene.lines.map((l) => ({ pts: l.pts, r: HALF_LINE[l.kind] + room })),
+    ...scene.roads.map((e) => ({ pts: e.pts, r: e.width / 2 + e.pavement + room })),
+  ].filter((o) => projectToPolyline(o.pts, at).dist < o.r + w);
+  const clear = (q: Vec2): boolean => {
+    const p = { x: at.x + q.x * c - q.y * s, y: at.y + q.x * s + q.y * c };
+    return near.every((o) => projectToPolyline(o.pts, p).dist >= o.r);
+  };
+  const hw = (w - CANOPY_POST) / 2, hd = (d - CANOPY_POST) / 2;
+  const posts: Vec2[] = [];
+  for (const [sx, sy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+    for (let off = 0; off <= hw; off += 0.25) {
+      const spots = [{ x: sx * (hw - off), y: sy * hd }];
+      if (off > 0 && off <= hd) spots.push({ x: sx * hw, y: sy * (hd - off) });
+      const spot = spots.find(clear);
+      if (!spot) continue;
+      if (!posts.some((q) => Math.hypot(q.x - spot.x, q.y - spot.y) < 1)) posts.push(spot);
+      break;
+    }
+  }
+  return { heading, posts };
+}
 
 export function sceneToObject(THREE: Three, scene: Scene): ThreeNs.Group {
   const root = new THREE.Group();
@@ -396,7 +437,7 @@ export function sceneToObject(THREE: Three, scene: Scene): ThreeNs.Group {
   // rail and tram lines
   for (const kind of ['rail', 'tram'] as const) {
     const b = new Builder();
-    for (const l of scene.lines) if (l.kind === kind) ribbon(b, 0, l.pts, l.z, sq, kind === 'rail' ? -1.2 : -0.7, kind === 'rail' ? 1.2 : 0.7, 0.14);
+    for (const l of scene.lines) if (l.kind === kind) ribbon(b, 0, l.pts, l.z, sq, -HALF_LINE[kind], HALF_LINE[kind], 0.14);
     if (b.empty) continue;
     const m = new THREE.Mesh(b.build(THREE), mats.plain(kind === 'rail' ? '#6b5a4a' : '#7a7d82', { offset: true }));
     m.userData = { kind: 'line', line: kind };
@@ -427,9 +468,11 @@ export function sceneToObject(THREE: Three, scene: Scene): ThreeNs.Group {
       let post = geos.get('canopy_post');
       if (!post) { post = new THREE.BoxGeometry(CANOPY_POST, CANOPY_AT, CANOPY_POST); geos.set('canopy_post', post); }
       const [w, h, d] = spec.size;
-      for (const [sx, sz] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+      const { heading, posts } = canopy(scene, mk.at, w, d);
+      m.rotation.y = -heading;
+      for (const q of posts) {
         const leg = new THREE.Mesh(post, mats.plain(spec.colour));
-        leg.position.set((sx * (w - CANOPY_POST)) / 2, -(h + CANOPY_AT) / 2, (sz * (d - CANOPY_POST)) / 2);
+        leg.position.set(q.x, -(h + CANOPY_AT) / 2, q.y);
         leg.userData = { kind: 'marker' };
         m.add(leg);
       }

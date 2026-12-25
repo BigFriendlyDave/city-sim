@@ -388,7 +388,9 @@ describe('street walk through second station exits', () => {
       const route = walkPath(wg, from, x.to, 1e6)!.nodes;
       for (const id of x.edgeIds) {
         const e = c.roads.edges[id];
-        expect(route.includes(e.a) && route.includes(e.b), `station ${x.railNode}: new edge ${id} is on the way`).toBe(true);
+        expect(route.some((n, i) => i > 0 && ((route[i - 1] === e.a && n === e.b) || (route[i - 1] === e.b && n === e.a))), `station ${x.railNode}: new edge ${id} is on the way`).toBe(true);
+        // and it is the edge `follow` takes between them: no other is as short
+        expect(c.roads.edges.filter((o) => o.id !== id && ((o.a === e.a && o.b === e.b) || (o.a === e.b && o.b === e.a)) && len(o) <= len(e))).toEqual([]);
       }
       const start = (nodes: number[]): Viewpoint => {
         const [a, b] = nodes;

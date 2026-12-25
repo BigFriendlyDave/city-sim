@@ -6,7 +6,6 @@ import { MinHeap } from '../transit/walk';
 import type { Pipeline } from './city';
 import { polyBox, segDist2 } from './plotgeom';
 import type { RoadGraph } from './roadgraph';
-import { STATION_PLOT_R } from './transfers';
 
 // Second station exits. A surface station has one path, to a street on one side of its line; where a street close by
 // in a straight line is a long walk away, it gets a second footpath there, round whatever stands in the way. Nothing
@@ -124,8 +123,6 @@ export class Field {
   constructor(private readonly p: Pipeline, readonly v: Vec2, plots: SpatialGrid<Plot>, private readonly box: BBox) {
     for (const pl of plots.query(box)) {
       const f = pl.footprint;
-      // its own station's building is the way through
-      if (pl.type === 'station' && f.some((c) => dist(c, v) <= STATION_PLOT_R)) continue;
       for (let i = 0; i < f.length; i++) this.add(f[i], f[(i + 1) % f.length], PATH_W / 2 + BUILDING_CLEAR, false, -1);
     }
     for (const id of p.g.edgesIn(box)) {
