@@ -16,7 +16,7 @@ export interface HeldClue extends ClueNote {
 }
 
 export interface CaseState {
-  v: 3;
+  v: 4;
   citySeed: number;
   size: number;
   file: CaseFile;
@@ -45,7 +45,7 @@ const WRONG = 3 * DAY;
 export function newState(file: CaseFile, citySeed: number, size: number): CaseState {
   const { id, name, plotId } = file.start;
   return {
-    v: 3, citySeed, size, file, t: file.startsAt, plotId, at: null,
+    v: 4, citySeed, size, file, t: file.startsAt, plotId, at: null,
     people: { [id]: { name, plotId, how: 'case' } }, clues: {}, log: [], acts: [], over: null,
   };
 }
@@ -182,7 +182,7 @@ const dictOf = (c: Check): Check => (x) => isObject(x) && Object.values(x).every
 
 const person = { id: str, name: str, plotId: str };
 const isState = shape({
-  v: oneOf(3), citySeed: num, size: num, t: int, plotId: str, at: orNull(shape({ x: num, y: num })),
+  v: oneOf(4), citySeed: num, size: num, t: int, plotId: str, at: orNull(shape({ x: num, y: num })),
   file: shape({ caseSeed: num, startsAt: int, endsAt: int, start: shape({ ...person, label: str }) }),
   people: dictOf(shape({ name: str, plotId: str, how: oneOf('case', 'testimony', 'clue', 'records', 'visit') })),
   clues: dictOf(shape({

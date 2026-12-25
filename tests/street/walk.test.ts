@@ -1,11 +1,13 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { dist, pointAtChainage, polylineLength } from '../../src/core/geom';
 import type { Vec2 } from '../../src/core/geom';
-import { generateCity } from '../../src/gen/city';
+import { generateCity, runPipeline } from '../../src/gen/city';
+import type { Pipeline } from '../../src/gen/city';
+import { buildWalkGraph, walkPath } from '../../src/transit/walk';
 import { heightAt } from '../../src/gen/terrain';
 import type { City, GEdge, Plot } from '../../src/model/types';
 import { deckHeight } from '../../src/street/deck';
-import { keyStep, placeLabel, stepsFrom, viewpointAt, viewpointFacing } from '../../src/street/walk';
+import { EYE_HEIGHT, STEP_LENGTH, keyStep, placeLabel, stepsFrom, viewpointAt, viewpointFacing } from '../../src/street/walk';
 import { arrowHeight, buildScene } from '../../src/street/scene';
 import type { Viewpoint } from '../../src/street/types';
 
@@ -333,4 +335,77 @@ describe('the view of a station entrance', () => {
     expect(viewpointAt(c, steps[0].to.pos, 1)).not.toBeNull();
     expect(stepsFrom(c, steps[0].to).length).toBeGreaterThan(0);
   });
+});
+
+/** The drawn ground (the scene's mesh of triangles) at p. */
+function meshHeight(c: City, p: Vec2): number {
+  const { x0, y0, step, n, z } = buildScene(c, { pos: p }, 20).ground;
+  const fx = (p.x - x0) / step, fy = (p.y - y0) / step;
+  const i = Math.min(n - 2, Math.floor(fx)), j = Math.min(n - 2, Math.floor(fy));
+  const u = fx - i, v = fy - j;
+  const z00 = z[j * n + i], z10 = z[j * n + i + 1], z01 = z[(j + 1) * n + i], z11 = z[(j + 1) * n + i + 1];
+  return u >= v ? z00 + u * (z10 - z00) + v * (z11 - z10) : z00 + u * (z11 - z01) + v * (z01 - z00);
+}
+
+/**
+ * Step from `start` along the road nodes of a route until within one step of its end, always by a step the viewer is
+ * offered; returns where each step ends.
+ */
+function follow(c: City, start: Viewpoint, nodes: number[]): Viewpoint[] {
+  // each stretch of the route: its edge, the distance walked before it, and whether it is walked from a to b
+  const legs = new Map<number, { before: number; forward: boolean; len: number }>();
+  let total = 0;
+  for (let i = 1; i < nodes.length; i++) {
+    const [a, b] = [nodes[i - 1], nodes[i]];
+    const e = c.roads.edges.filter((x) => (x.a === a && x.b === b) || (x.a === b && x.b === a)).sort((p, q) => len(p) - len(q))[0];
+    legs.set(e.id, { before: total, forward: e.a === a, len: len(e) });
+    total += len(e);
+  }
+  const along = (v: Viewpoint): number => {
+    const l = legs.get(v.edgeId);
+    return l ? l.before + (l.forward ? v.s : l.len - v.s) : -1;
+  };
+  const seen = [start];
+  let v = start;
+  while (total - along(v) > STEP_LENGTH) {
+    const here = along(v);
+    const next = stepsFrom(c, v).map((s) => s.to).filter((to) => along(to) > here && along(to) - here <= STEP_LENGTH + 1e-6)
+      .sort((p, q) => along(q) - along(p))[0];
+    expect(next, `stuck at ${here.toFixed(1)} of ${total.toFixed(1)} m, edge ${v.edgeId}`).toBeDefined();
+    v = next;
+    seen.push(v);
+  }
+  return seen;
+}
+
+describe('street walk through second station exits', () => {
+  it('steps the whole way along every one and back, never below the ground', () => {
+    const c = generateCity(4, { size: 4000 }), p = runPipeline(4, { size: 4000, until: 'entrances' }) as Required<Pipeline>;
+    const wg = buildWalkGraph(c.roads);
+    expect(p.stationExits.length).toBeGreaterThan(0);
+    for (const x of p.stationExits) {
+      const from = c.transfers.find((t) => t.kind === 'station_entrance' && t.railNode === x.railNode)!.roadNode;
+      const route = walkPath(wg, from, x.to, 1e6)!.nodes;
+      for (const id of x.edgeIds) {
+        const e = c.roads.edges[id];
+        expect(route.some((n, i) => i > 0 && ((route[i - 1] === e.a && n === e.b) || (route[i - 1] === e.b && n === e.a))), `station ${x.railNode}: new edge ${id} is on the way`).toBe(true);
+        // and it is the edge `follow` takes between them: no other is as short
+        expect(c.roads.edges.filter((o) => o.id !== id && ((o.a === e.a && o.b === e.b) || (o.a === e.b && o.b === e.a)) && len(o) <= len(e))).toEqual([]);
+      }
+      const start = (nodes: number[]): Viewpoint => {
+        const [a, b] = nodes;
+        const e = c.roads.edges.find((q) => (q.a === a && q.b === b) || (q.a === b && q.b === a))!;
+        return at(e, e.a === a ? 0.5 : len(e) - 0.5, c);
+      };
+      const out = follow(c, start(route), route);
+      const back = follow(c, start([...route].reverse()), [...route].reverse());
+      expect(dist(out[out.length - 1].pos, c.roads.nodes[x.to])).toBeLessThanOrEqual(STEP_LENGTH + 1e-6);
+      expect(dist(back[back.length - 1].pos, c.roads.nodes[from])).toBeLessThanOrEqual(STEP_LENGTH + 1e-6);
+      for (const v of [...out, ...back]) {
+        const k = `station ${x.railNode} at ${v.pos.x.toFixed(0)},${v.pos.y.toFixed(0)}`;
+        expect(v.z - heightAt(c.terrain, v.pos.x, v.pos.y), k).toBeGreaterThanOrEqual(EYE_HEIGHT - 1e-9);
+        expect(v.z - meshHeight(c, v.pos), k).toBeGreaterThan(1);
+      }
+    }
+  }, 600_000);
 });

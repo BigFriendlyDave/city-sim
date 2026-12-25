@@ -771,6 +771,20 @@ try {
 
   // a subway station stands at its entrance building: its marker, its panel, and its sign in the street view
   await page.waitForFunction(() => window.__city.transit !== null, null, { timeout: 120000 });
+
+  // a second station exit: Aberness Central to the subway across its line is 210 m on foot (1.7 km by its first exit)
+  await page.click('#journeybtn');
+  for (const [box, query, label] of [['#from', 'Aberness Central', 'Aberness Central'], ['#to', 'Aberness Place', 'Aberness Place Subway']]) {
+    await page.fill(box, query);
+    await page.waitForSelector('#journey .results:not([hidden]) .row', { timeout: 5000 });
+    await page.locator('#journey .results .row', { hasText: label }).first().dispatchEvent('mousedown');
+    assert((await page.inputValue(box)) === label, `${box} shows ${label}: ${await page.inputValue(box)}`);
+  }
+  await page.waitForFunction(() => document.getElementById('panel').textContent.includes('Total'), null, { timeout: 30000 });
+  const exitLegs = await page.$$eval('#panel ol.legs li', (li) => li.map((x) => x.textContent));
+  assert(exitLegs.join(' | ') === 'Walk 3 min | Total 3 min', 'the walk goes by the second exit: ' + exitLegs.join(' | '));
+  console.log('second exit journey:', exitLegs.join(' | '));
+  await page.click('#journeybtn'); // close the Journey box
   const sub = await page.evaluate(() => {
     const c = window.__city;
     const inside = (p, f) => f.reduce((r, a, i) => { const b = f[(i + f.length - 1) % f.length]; return (a.y > p.y) !== (b.y > p.y) && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x ? !r : r; }, false);
@@ -1113,8 +1127,9 @@ try {
   // arrows on the road: one per step, at least two; click one to step
   const arrows0 = await page.evaluate(() => window.__debug.streetView.arrows());
   assert(arrows0.length >= 2, 'at least two step arrows, got ' + arrows0.length);
-  await page.evaluate((h) => window.__debug.streetView.setLook(h, -0.3), arrows0[0].heading);
-  await page.waitForFunction((n) => window.__debug.streetView.frames > n, await page.evaluate(() => window.__debug.streetView.frames), { timeout: 5000 });
+  // the frame count is read before the look changes: read after, the one frame it causes could already be in it
+  const fLook = await page.evaluate((h) => { const n = window.__debug.streetView.frames; window.__debug.streetView.setLook(h, -0.3); return n; }, arrows0[0].heading);
+  await page.waitForFunction((n) => window.__debug.streetView.frames > n, fLook, { timeout: 5000 });
   const a0 = (await page.evaluate(() => window.__debug.streetView.arrows()))[0];
   assert(a0.x > 0 && a0.x < 1280 && a0.y > 0 && a0.y < 800, `the arrow is on screen: ${a0.x},${a0.y}`);
   await page.screenshot({ path: path.join(scratch, 'streetview.png') });

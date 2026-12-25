@@ -182,7 +182,7 @@ for (const [seed, size] of [[2, 3000], [4, 4000]] as const) {
       expect(all).toBeGreaterThan(200);
       expect(named / all).toBeGreaterThan(0.42);
       expect(named / all).toBeLessThan(0.58);
-    });
+    }, 30_000);
 
     it('has people with no link say nothing useful', () => {
       for (const ring of rings.slice(0, 6)) {

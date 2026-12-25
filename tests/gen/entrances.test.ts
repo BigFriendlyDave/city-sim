@@ -179,7 +179,8 @@ describe('station entrances', () => {
             && !b.p.rail.edges.some((e) => !e.tunnel && e.pts.slice(1).some((v, i) => segIntersect(door, n, e.pts[i], v) !== null));
         };
         let want = s.entrance, best = Infinity;
-        for (const id of b.p.g.nodesNear(door, 400)) {
+        // the nodes there were when the entrance was chosen: the second station exits, added after, cut streets at new ones
+        for (const id of b.p.g.nodesNear(door, 400).filter((n) => n < b.p.transitRoads.nodes.length)) {
           const d = dist(b.p.g.nodes[id], door);
           if ((d < best || (d === best && id < want)) && open(id)) { want = id; best = d; }
         }

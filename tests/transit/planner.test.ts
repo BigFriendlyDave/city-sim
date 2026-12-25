@@ -339,3 +339,28 @@ describe('journeys through a station door', () => {
     expect(off).toBeGreaterThan(5);
   }, 300_000);
 });
+
+describe('a second station exit', () => {
+  it('walks Culfield Station to Culfield West Subway along the new path, in 5 minutes at most', () => {
+    const c = generateCity(1211232), p = runPipeline(1211232, { until: 'entrances' }) as Required<Pipeline>;
+    const jg = buildJourneyGraph(c);
+    const station = c.rail.nodes.find((n) => n.station?.name === 'Culfield Station')!;
+    const stop = p.underground.stops.find((s) => s.name === 'Culfield West')!;
+    const door = c.plots.find((pl) => pl.entrance?.stop === stop.id)!.entrance!.door;
+    const exit = p.stationExits.find((x) => x.railNode === station.id)!;
+    // the walk the planner should find: by road from the station's node to the stop's, then straight to its door
+    const from = c.transfers.find((t) => t.kind === 'station_entrance' && t.railNode === station.id)!.roadNode;
+    const road = walkPath(buildWalkGraph(c.roads), from, stop.entrance, 1e9)!;
+    const minutes = (d(station, c.roads.nodes[from]) + road.metres + d(c.roads.nodes[stop.entrance], door)) / WALK_MPM;
+
+    // the points the search box gives for the two
+    const j = planJourney(jg, { x: station.x, y: station.y }, door)!;
+    expect(j.legs.map((l) => l.kind)).toEqual(['walk']);
+    expect(j.minutes).toBeCloseTo(minutes, 6);
+    expect(j.minutes).toBeLessThanOrEqual(5);
+    const path = (j.legs[0] as Extract<Leg, { kind: 'walk' }>).path;
+    for (const id of exit.edgeIds) {
+      for (const q of c.roads.edges[id].pts) expect(path.some((w) => d(w, q) < 1e-6), `edge ${id}`).toBe(true);
+    }
+  }, 600_000);
+});

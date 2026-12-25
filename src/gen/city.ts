@@ -23,6 +23,8 @@ import { buildBusinesses } from './business';
 import { buildTransfers } from './transfers';
 import { buildTransit } from './transit';
 import { buildEntrances } from './entrances';
+import { buildStationExits } from './stationexits';
+import type { StationExit } from './stationexits';
 import type { UndergroundPlan } from './transit/underground';
 
 export { hashCity } from '../core/hash';
@@ -76,6 +78,13 @@ export interface Pipeline {
   underground: UndergroundPlan;
   /** Each rail and subway stop's road node before the entrances stage moved any (entrances stage). */
   plannedEntrances: Map<string, number>;
+  /** The second footpaths given to cut-off surface stations (entrances stage). */
+  stationExits: StationExit[];
+  /**
+   * The roads as they stood before the second exits (entrances stage). Trams and buses are planned on these: they do
+   * not use footpaths, and a street cut where an exit crosses it must not shift their routes. Node ids match `g`.
+   */
+  transitRoads: RoadGraph;
   transit: TransitNetwork;
 }
 
@@ -167,7 +176,12 @@ export function runPipeline(seed: number, opts: RunOptions = {}): Partial<Pipeli
       p.transfers = buildTransfers(seed, p.g!, p.rail!, p.w!.graph, p.w!, p.centre!, p.plots!, p.streets!, stats);
       p.converted = stats.converted;
     },
-    entrances: () => { p.underground = buildEntrances(seed, p as Pipeline); },
+    entrances: () => {
+      p.underground = buildEntrances(seed, p as Pipeline);
+      // last, so the paths go round the entrance buildings and no station moves for them
+      p.transitRoads = p.g!.clone();
+      p.stationExits = buildStationExits(p as Pipeline);
+    },
     transit: () => { p.transit = buildTransit(seed, p as Pipeline); },
   };
   let tStage = now();
