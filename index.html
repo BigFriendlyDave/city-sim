@@ -6,7 +6,9 @@
     <title>City generator</title>
     <meta name="claude:search" content="An interactive procedurally generated city map of a fictional city: a 15 km square with a meandering river, or two rivers meeting at a confluence, with named tributaries, a canal climbing by locks, curved suburban railways with low-level tunnels and underground stations, a subway with a circle line and crossing routes, street-running tram lines out to the suburbs, a dense network of numbered bus routes, and motorways in every direction. Pan and zoom from the whole city down to individual houses, click a building or station for its routes and details, search addresses, streets, districts, stations, subway, tram or bus stops, plan a journey on foot, by rail, subway, tram and bus, or enter a seed to generate a new city.">
     <style>
-      html, body { margin: 0; height: 100%; overflow: hidden; background: #e4e0d3; font-family: system-ui, sans-serif; }
+      /* the page has one light look: a host page in a dark theme must not turn its text or controls pale */
+      :root, :root[data-theme] { color-scheme: light !important; }
+      html, body { margin: 0; color: #333; height: 100%; overflow: hidden; background: #e4e0d3; font-family: system-ui, sans-serif; }
       #map { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; display: block; }
       #map.drag { cursor: grabbing; }
       #progress { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 320px; text-align: center; color: #444; }
@@ -36,7 +38,7 @@
       #journey { position: fixed; left: 12px; top: 52px; display: flex; gap: 8px; z-index: 6; }
       #journey[hidden] { display: none; }
       #journey input { font: 14px system-ui, sans-serif; padding: 6px 10px; width: 240px; border: 1px solid #b9b5a6; border-radius: 6px; background: #fffdf7; color: #333; box-shadow: 0 1px 3px rgba(0,0,0,.15); }
-      .results { position: absolute; top: 100%; left: 0; right: 0; margin-top: 2px; background: #fffdf7; border: 1px solid #b9b5a6; border-radius: 6px; box-shadow: 0 2px 6px rgba(0,0,0,.2); overflow: hidden; }
+      .results { color: #333; position: absolute; top: 100%; left: 0; right: 0; margin-top: 2px; background: #fffdf7; border: 1px solid #b9b5a6; border-radius: 6px; box-shadow: 0 2px 6px rgba(0,0,0,.2); overflow: hidden; }
       .results .row { padding: 6px 10px; font-size: 14px; cursor: pointer; }
       .results .row:hover, .results .row.active { background: #e3edf7; }
       #stats { position: fixed; left: 12px; bottom: 10px; font-size: 12px; color: #444; background: rgba(255,253,247,.85); padding: 3px 8px; border-radius: 4px; z-index: 5; }
@@ -47,7 +49,7 @@
       #floorplan .fphead { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
       #floorplan h2 { font-size: 16px; margin: 0 0 6px; }
       #floorplan h3 { font-size: 13px; margin: 10px 0 3px; color: #555; }
-      #floorplan .fpclose, #floorplan .fptab { font: inherit; background: #f4f1e6; border: 1px solid #d6d1c0; border-radius: 4px; padding: 2px 8px; cursor: pointer; }
+      #floorplan .fpclose, #floorplan .fptab { font: inherit; color: inherit; background: #f4f1e6; border: 1px solid #d6d1c0; border-radius: 4px; padding: 2px 8px; cursor: pointer; }
       #floorplan .fptab.on { background: #e2ebf4; border-color: #5b8fc0; font-weight: 600; }
       #floorplan .fptabs { display: flex; gap: 4px; margin-bottom: 6px; }
       #floorplan .fpbody { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; }
@@ -86,7 +88,7 @@
       #caseplot .said { position: sticky; top: -10px; background: #fffdf7; padding: 2px 0; }
       #caseplot.homes ~ .units { display: none; }
       #floorplan .cluetag { font-size: 11px; font-weight: 600; background: #d2461e; color: #fff; border-radius: 3px; padding: 0 4px; }
-      #floorplan .cluebtn { font: inherit; text-align: left; background: #fbeee4; border: 1px solid #d2461e; border-radius: 4px; padding: 1px 6px; cursor: pointer; }
+      #floorplan .cluebtn { font: inherit; color: inherit; text-align: left; background: #fbeee4; border: 1px solid #d2461e; border-radius: 4px; padding: 1px 6px; cursor: pointer; }
       #floorplan .cluebtn.held { background: #f4f1e6; border-color: #d6d1c0; cursor: default; }
       #panel h2 { font-size: 16px; margin: 0 0 6px; }
       #panel ul.units { margin: 0 0 8px; padding-left: 18px; max-height: 160px; overflow: auto; }

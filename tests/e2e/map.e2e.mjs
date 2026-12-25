@@ -23,6 +23,31 @@ const freePort = () => new Promise((res, rej) => {
 });
 
 function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
+
+/** Every piece of text showing inside `within` stands out from what is behind it (the page runs in a dark-themed host). */
+async function readable(page, within) {
+  const pale = await page.evaluate((within) => {
+    const rgb = (c) => c.match(/[\d.]+/g).map(Number);
+    const light = (c) => {
+      const [r, g, b] = c.slice(0, 3).map((v) => (v / 255 <= 0.03928 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4));
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const out = [];
+    let seen = 0;
+    for (const e of document.querySelectorAll(`${within}, ${within} *`)) {
+      const own = e.matches('input, select') || [...e.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim());
+      if (!own || !e.getClientRects().length || e.disabled || e.closest('svg')) continue;
+      seen++;
+      let back = [255, 255, 255];
+      for (let q = e; q; q = q.parentElement) { const c = rgb(getComputedStyle(q).backgroundColor); if (c.length === 3 || c[3] > 0.5) { back = c; break; } }
+      const [a, b] = [light(rgb(getComputedStyle(e).color)), light(back)];
+      const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+      if (ratio < 3) out.push(`${ratio.toFixed(1)} ${e.tagName}.${e.className} "${e.textContent.slice(0, 30)}"`);
+    }
+    return seen ? out : ['no text at all'];
+  }, within);
+  assert(pale.length === 0, `text too pale to read in ${within}: ` + pale.slice(0, 6).join(' | '));
+}
 /** Wait two animation frames: the map redraws (and logs its stop names) on the frame after the camera moves. */
 const frames = (page) => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 
@@ -69,6 +94,7 @@ async function caseCheck(page, base, scratch, errors) {
 
   await page.click('#casebtn');
   await page.waitForSelector('#casepanel:not([hidden]) #casetime', { timeout: 120000 });
+  await readable(page, '#casepanel');
   await idle();
   assert((await text('#casetime')) === 'Day 1, 09:00 — 10 days left', 'the case starts on day 1 at 09:00: ' + (await text('#casetime')));
   assert((await text('#casewait')) === 'Wait until tomorrow 07:00' && (await text('#caseevening')) === 'Wait until evening', 'by day: tomorrow, or this evening');
@@ -131,6 +157,7 @@ async function caseCheck(page, base, scratch, errors) {
   await page.waitForFunction(() => window.__cityReady === true, null, { timeout: 120000 });
   await page.click('#casebtn');
   await page.waitForSelector('#casepanel:not([hidden]) #casetime', { timeout: 120000 });
+  await readable(page, '#casepanel');
   await idle();
   assert(JSON.stringify(await state()) === JSON.stringify(saved), 'reload restores the case');
   assert((await text('#casetime')) === 'Day 2, 07:20 — 9 days left', 'and the time: ' + (await text('#casetime')));
@@ -155,10 +182,12 @@ async function caseCheck(page, base, scratch, errors) {
     await openPlot(workPlot);
     await page.waitForSelector('#caseplot button.premisesbtn:not([disabled])', { timeout: 60000 });
     await frames(page);
+    await readable(page, '#panel');
     await page.screenshot({ path: path.join(scratch, 'case2.png') });
     const was = (await state()).t;
     await press('#caseplot button.premisesbtn:not([disabled])');
     await page.waitForSelector('#floorplan:not([hidden]) .fpplan svg', { timeout: 60000 });
+    await readable(page, '#floorplan');
     assert((await state()).t === was + 60, 'a premises search takes an hour');
     const sheet = await text('#floorplan');
     assert(sheet.includes('Back room') && !sheet.includes('Residents') && !sheet.includes('sleeps'), 'the premises are one back room: ' + sheet);
@@ -179,6 +208,7 @@ async function caseCheck(page, base, scratch, errors) {
     await openPlot(who.plotId);
     await press(`#caseplot button.search[data-dwelling="${who.dwelling}"]`);
     await page.waitForSelector('#floorplan:not([hidden]) .fpplan svg', { timeout: 60000 });
+    await readable(page, '#floorplan');
     const marked = await page.locator('#floorplan .cluetag').count();
     takenShown = await page.locator('#floorplan .takenline').count();
     const n = await holdShown();
@@ -201,6 +231,7 @@ async function caseCheck(page, base, scratch, errors) {
     for (let i = 0; i < buttons; i++) {
       await press(`#caseplot button.premisesbtn:not([disabled]) >> nth=${i}`);
       await page.waitForSelector('#floorplan:not([hidden]) .fpplan svg', { timeout: 60000 });
+      await readable(page, '#floorplan');
       await holdShown();
     }
   };
@@ -335,6 +366,7 @@ async function caseCheck(page, base, scratch, errors) {
   await page.waitForFunction(() => window.__cityReady === true, null, { timeout: 120000 });
   await page.click('#casebtn');
   await page.waitForSelector('#casepanel:not([hidden]) #casetime', { timeout: 120000 });
+  await readable(page, '#casepanel');
   await idle();
   assert((await state()).file.start.id === quiet.file.start.id, 'the same case is taken up');
   let emptied = null;
@@ -344,6 +376,7 @@ async function caseCheck(page, base, scratch, errors) {
     await openPlot(who.plotId);
     await press(`#caseplot button.search[data-dwelling="${who.dwelling}"]`);
     await page.waitForSelector('#floorplan:not([hidden]) .fpplan svg', { timeout: 60000 });
+    await readable(page, '#floorplan');
     const side = await text('#floorplan .fpside');
     if (side.includes(`Something has been taken away (from ${who.name}’s things)`)) { emptied = side; break; }
     await page.click('#floorplan .fpclose');
@@ -405,6 +438,7 @@ async function caseCheck(page, base, scratch, errors) {
   await page.waitForFunction(() => window.__cityReady === true, null, { timeout: 120000 });
   await page.click('#casebtn');
   await page.waitForSelector('#casepanel:not([hidden]) #casetime', { timeout: 120000 });
+  await readable(page, '#casepanel');
   await idle();
   assert((await text('#notebook ul.clues')).includes('Who? Visit the flat when they are in, and check Who’s in. '), 'the row says what to do: ' + (await text('#notebook ul.clues')));
   const rows = await text('#notebook ul.clues');
@@ -522,7 +556,14 @@ try {
   const base = `http://127.0.0.1:${port}${SUB}`;
   assert((await fetch(base)).ok, 'the page is served below the sub-path');
   browser = await chromium.launch();
-  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 });
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2, colorScheme: 'dark' });
+  // as a host page in a dark theme does: it marks the root and sets its own pale text colour, after the page's styles
+  await ctx.addInitScript(() => document.addEventListener('DOMContentLoaded', () => {
+    document.documentElement.dataset.theme = 'dark';
+    const host = document.createElement('style');
+    host.textContent = ':root { color-scheme: dark; } body { color: #f5f4ef; }';
+    document.head.append(host);
+  }));
   const page = await ctx.newPage();
   const errors = [];
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
@@ -581,6 +622,8 @@ try {
   });
   await page.fill('#search', 'University of');
   await page.waitForSelector('#results:not([hidden]) .row', { timeout: 5000 });
+  await readable(page, '#results');
+  await readable(page, '#bar');
   const uniRows = await page.$$eval('#results .row', (r) => r.map((x) => x.textContent));
   assert(uniRows.includes(uni.name), 'searching University of lists the university: ' + uniRows.join(' | '));
   const deptLabel = `${uni.subject}, ${uni.building}, ${uni.name}`;
@@ -589,6 +632,7 @@ try {
   await page.locator('#results .row', { hasText: deptLabel }).first().dispatchEvent('mousedown');
   await page.waitForFunction((b) => { const t = document.getElementById('panel').textContent; return t.includes(b) && t.includes('University'); }, uni.building, { timeout: 10000 });
   const deptPanel = await page.textContent('#panel');
+  await readable(page, '#panel');
   assert(deptPanel.includes(uni.building) && deptPanel.includes(uni.name) && deptPanel.includes(uni.subject) && deptPanel.includes('Department'), 'department panel: ' + deptPanel);
   console.log('department panel:', deptPanel);
 
@@ -616,6 +660,7 @@ try {
   await page.click('#journeybtn');
   await page.fill('#from', ugName);
   await page.waitForSelector('#journey .results:not([hidden]) .row', { timeout: 5000 });
+  await readable(page, '#journey');
   await page.locator('#journey .results .row', { hasText: `${ugName} Subway` }).first().dispatchEvent('mousedown');
   assert((await page.inputValue('#from')) === `${ugName} Subway`, 'From shows the chosen stop');
   await page.fill('#to', addr);
