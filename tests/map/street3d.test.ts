@@ -288,6 +288,24 @@ describe('station entrances', () => {
     expect(xs[0]).toBeGreaterThan(xs[1]);
   });
 
+  it('draws a surface station marker overhead, leaving the ground at its node open', () => {
+    // the node is on the track, and the way through a station to its far side passes over it
+    const at = { x: scene.centre.x, y: scene.centre.y }, ground = 5;
+    const g = sceneToObject(THREE, { ...scene, buildings: [], roads: [], lines: [], water: [], markers: [{ kind: 'station', at, z: ground, text: 'Finfield Station' }] });
+    g.updateMatrixWorld(true);
+    const parts: THREE.Box3[] = [];
+    g.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (m.isMesh && m.userData.kind !== 'ground') parts.push(new THREE.Box3().setFromBufferAttribute(m.geometry.getAttribute('position') as THREE.BufferAttribute).applyMatrix4(m.matrixWorld));
+    });
+    const fromNode = (b: THREE.Box3): number => Math.hypot(Math.max(b.min.x - at.x, 0, at.x - b.max.x), Math.max(b.min.z - at.y, 0, at.y - b.max.z));
+    // well above the eye (1.7 m) wherever it is within 3 m of the node
+    for (const b of parts) expect(b.min.y >= ground + 2.8 || fromNode(b) > 3, JSON.stringify(b)).toBe(true);
+    // still there to be seen: a roof over the node, held up from the ground
+    expect(parts.some((b) => fromNode(b) === 0 && b.max.y - b.min.y < 1 && b.max.x - b.min.x >= 6)).toBe(true);
+    expect(parts.some((b) => Math.abs(b.min.y - ground) < 0.01)).toBe(true);
+  });
+
   it('draws no box or post for an entrance marker, but keeps its name', () => {
     const g = sceneToObject(THREE, { ...scene, buildings: [], markers: [{ kind: 'station', at: { x: scene.centre.x, y: scene.centre.y }, z: 5, text: 'Finfield', entrance: true }] });
     const m = g.children.find((o) => o.userData.text === 'Finfield')!;

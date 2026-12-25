@@ -771,6 +771,20 @@ try {
 
   // a subway station stands at its entrance building: its marker, its panel, and its sign in the street view
   await page.waitForFunction(() => window.__city.transit !== null, null, { timeout: 120000 });
+
+  // a second station exit: Aberness Central to the subway across its line is 210 m on foot (1.7 km by its first exit)
+  await page.click('#journeybtn');
+  for (const [box, query, label] of [['#from', 'Aberness Central', 'Aberness Central'], ['#to', 'Aberness Place', 'Aberness Place Subway']]) {
+    await page.fill(box, query);
+    await page.waitForSelector('#journey .results:not([hidden]) .row', { timeout: 5000 });
+    await page.locator('#journey .results .row', { hasText: label }).first().dispatchEvent('mousedown');
+    assert((await page.inputValue(box)) === label, `${box} shows ${label}: ${await page.inputValue(box)}`);
+  }
+  await page.waitForFunction(() => document.getElementById('panel').textContent.includes('Total'), null, { timeout: 30000 });
+  const exitLegs = await page.$$eval('#panel ol.legs li', (li) => li.map((x) => x.textContent));
+  assert(exitLegs.join(' | ') === 'Walk 3 min | Total 3 min', 'the walk goes by the second exit: ' + exitLegs.join(' | '));
+  console.log('second exit journey:', exitLegs.join(' | '));
+  await page.click('#journeybtn'); // close the Journey box
   const sub = await page.evaluate(() => {
     const c = window.__city;
     const inside = (p, f) => f.reduce((r, a, i) => { const b = f[(i + f.length - 1) % f.length]; return (a.y > p.y) !== (b.y > p.y) && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x ? !r : r; }, false);

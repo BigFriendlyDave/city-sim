@@ -336,11 +336,13 @@ function buildingMesh(THREE: Three, mats: ReturnType<typeof materialCache>, bd: 
 }
 
 const MARKER: Record<string, { size: [number, number, number]; colour: string }> = {
-  station: { size: [8, 4, 6], colour: '#8c8f96' },
+  station: { size: [8, 0.4, 6], colour: '#8c8f96' },
   tram_stop: { size: [0.12, 3, 0.12], colour: '#b8452f' },
   bus_stop: { size: [0.12, 3, 0.12], colour: '#2f6fb8' },
   street_sign: { size: [0.08, 2.4, 0.08], colour: '#5a5f66' },
 };
+/** A surface station's marker is a canopy this high (m), on corner posts: its node is on the track, walked through. */
+const CANOPY_AT = 3.2, CANOPY_POST = 0.2;
 
 export function sceneToObject(THREE: Three, scene: Scene): ThreeNs.Group {
   const root = new THREE.Group();
@@ -404,7 +406,7 @@ export function sceneToObject(THREE: Three, scene: Scene): ThreeNs.Group {
   // buildings
   for (const bd of scene.buildings) for (const m of buildingMesh(THREE, mats, bd)) root.add(m);
 
-  // markers: a post (or a box for a station) at the stated x, y, with the text kept in userData and drawn as a sprite in the browser
+  // markers: a post (or a canopy for a station) at the stated x, y, with the text kept in userData and drawn as a sprite in the browser
   const geos = new Map<string, ThreeNs.BufferGeometry>();
   for (const mk of scene.markers) {
     // an underground station's entrance is its building, with its sign: a marker box would stand in the doorway
@@ -419,8 +421,19 @@ export function sceneToObject(THREE: Three, scene: Scene): ThreeNs.Group {
     let geo = geos.get(mk.kind);
     if (!geo) { geo = new THREE.BoxGeometry(...spec.size); geos.set(mk.kind, geo); }
     const m = new THREE.Mesh(geo, mats.plain(spec.colour));
-    m.position.set(mk.at.x, mk.z + spec.size[1] / 2, mk.at.y);
+    m.position.set(mk.at.x, mk.z + (mk.kind === 'station' ? CANOPY_AT : 0) + spec.size[1] / 2, mk.at.y);
     m.userData = { kind: 'marker', marker: mk.kind, text: mk.text };
+    if (mk.kind === 'station') {
+      let post = geos.get('canopy_post');
+      if (!post) { post = new THREE.BoxGeometry(CANOPY_POST, CANOPY_AT, CANOPY_POST); geos.set('canopy_post', post); }
+      const [w, h, d] = spec.size;
+      for (const [sx, sz] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+        const leg = new THREE.Mesh(post, mats.plain(spec.colour));
+        leg.position.set((sx * (w - CANOPY_POST)) / 2, -(h + CANOPY_AT) / 2, (sz * (d - CANOPY_POST)) / 2);
+        leg.userData = { kind: 'marker' };
+        m.add(leg);
+      }
+    }
     const label = mats.textTex(mk.text);
     if (label) {
       let sm = spriteMats.get(mk.text);
