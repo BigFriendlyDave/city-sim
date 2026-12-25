@@ -3,7 +3,7 @@ import { runPipeline } from '../../src/gen/city';
 import type { Pipeline } from '../../src/gen/city';
 import { buildEntrances } from '../../src/gen/entrances';
 import { RoadGraph } from '../../src/gen/roadgraph';
-import { Field, lay } from '../../src/gen/stationexits';
+import { acrossLine, Field, lay } from '../../src/gen/stationexits';
 import { SpatialGrid } from '../../src/core/spatial';
 import { buildTransit } from '../../src/gen/transit';
 import { assignUnits, subUnits, TARGET_RESIDENTS } from '../../src/gen/units';
@@ -207,7 +207,8 @@ describe('second station exits', () => {
     }
   }, 600_000);
 
-  it('moves no plot, rail or transit stop', () => {
+  it('moves no plot, rail or transit stop, and changes of train use the new paths', () => {
+    let gained = 0;
     for (const [seed, size] of ALL) {
       const b = build(seed, size);
       const k = `${seed}@${size}`;
@@ -221,7 +222,16 @@ describe('second station exits', () => {
       expect(stopsOf(after, 'underground'), `${k} subway stops`).toEqual(stopsOf(base, 'underground'));
       const bus = stopsOf(base, 'bus').map((s) => s.join()), now = stopsOf(after, 'bus').map((s) => s.join());
       expect(digest(now), `${k} bus stops (${bus.length} -> ${now.length})`).toBe(digest(bus));
+      const node = new Map(after.stops.map((s) => [s.id, s.entrance]));
+      for (const i of after.interchanges) {
+        const d = walkFrom(b.walk, node.get(i.a)!, i.metres + 1).get(node.get(i.b)!);
+        expect(Math.abs((d ?? Infinity) - i.metres), `${k} ${i.a}-${i.b}`).toBeLessThan(0.51);
+      }
+      const was = new Map(base.interchanges.map((i) => [`${i.a} ${i.b}`, i.metres]));
+      gained += after.interchanges.filter((i) => i.metres < (was.get(`${i.a} ${i.b}`) ?? Infinity)).length;
     }
+    // some are made or shortened by a second exit: planned on the roads from before them, none would be
+    expect(gained).toBeGreaterThan(0);
   }, 600_000);
 
   it('leaves every street with edges that form its line', () => {
@@ -266,6 +276,33 @@ describe('second station exits', () => {
     }
   }, 600_000);
 
+  it('leads across the line wherever a path fits, not to more of the side it already served', () => {
+    let across = 0, missed = 0;
+    for (const [seed, size] of ALL) {
+      const b = build(seed, size);
+      for (const x of b.p.stationExits) {
+        const from = roadNodeOf(b.p, x.railNode), v = b.p.g.nodes[from];
+        const beyond = acrossLine(b.p, x.railNode, from);
+        if (!beyond) continue;
+        const near = walkFrom(b.before, from, 600);
+        const main = walkFrom(b.before, b.q.g.nearestNode(b.q.centre, b.q.size), Infinity);
+        if (!b.q.g.nodesNear(v, 300).some((n) => main.has(n) && !near.has(n) && isStreetNode(b.q, n) && beyond(b.q.g.nodes[n]))) continue;
+        if (beyond(b.p.g.nodes[x.to])) across++; else missed++;
+      }
+    }
+    console.log(`far side cut off: ${across} led across, ${missed} only to the near side`);
+    expect(across).toBeGreaterThan(140);
+    expect(missed / (across + missed)).toBeLessThan(0.03);
+    // one that had gone to its own side, with streets across the line 153 m away
+    const b = build(1211232, 15000);
+    const rail = b.p.rail.nodes.find((n) => n.station?.name === 'Strathton Station')!;
+    const from = roadNodeOf(b.p, rail.id), beyond = acrossLine(b.p, rail.id, from)!;
+    const there = b.q.g.nodesNear(b.p.g.nodes[from], 300).filter((n) => isStreetNode(b.q, n) && beyond(b.q.g.nodes[n]));
+    const now = walkFrom(b.walk, from, 600);
+    expect(there.length).toBeGreaterThan(0);
+    expect(there.filter((n) => !now.has(n))).toEqual([]);
+  }, 600_000);
+
   it('brings the three named subway stations within reach', () => {
     for (const [seed, size, station, stop, max] of [
       [1211232, 15000, 'Culfield', 'Culfield West', 300],
@@ -293,6 +330,31 @@ describe('second station exits', () => {
       }
     }
   }, 600_000);
+});
+
+describe('which side of the line', () => {
+  // a line east through a station at 500,500 that bends to the north 100 m on; the first way out goes south (+y)
+  const place = (ways: Vec2[], extra: { a: number; b: number; pts: Vec2[] }[] = []) => {
+    const g = new RoadGraph(1000);
+    for (const w of ways) g.addPolyline([{ x: 500, y: 500 }, w], 'footpath', 3, { snap: 1.2 });
+    const nodes = [{ x: 300, y: 500 }, { x: 500, y: 500 }, { x: 600, y: 500 }, { x: 600, y: 100 }, { x: 500, y: 900 }];
+    const edges = [[0, 1], [2, 1], [2, 3]].map(([a, b]) => ({ a, b, pts: [nodes[a], nodes[b]] }));
+    const p = { transitRoads: g, rail: { nodes, edges: [...edges, ...extra] } } as unknown as Pipeline;
+    return acrossLine(p, 1, g.nearestNode({ x: 500, y: 500 }, 5));
+  };
+
+  it('follows the line round a bend', () => {
+    const across = place([{ x: 500, y: 560 }])!;
+    expect(across({ x: 450, y: 450 })).toBe(true);
+    expect(across({ x: 450, y: 550 })).toBe(false);
+    expect(across({ x: 580, y: 300 })).toBe(true);
+    expect(across({ x: 640, y: 300 })).toBe(false);
+  });
+
+  it('has no answer at a junction, or with ways to both sides', () => {
+    expect(place([{ x: 500, y: 560 }, { x: 500, y: 440 }])).toBeNull();
+    expect(place([{ x: 500, y: 560 }], [{ a: 1, b: 4, pts: [{ x: 500, y: 500 }, { x: 500, y: 900 }] }])).toBeNull();
+  });
 });
 
 describe('laying a way out', () => {

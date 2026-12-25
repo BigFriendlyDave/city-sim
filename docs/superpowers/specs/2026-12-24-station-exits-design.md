@@ -19,6 +19,8 @@ spec wrongly says; that sentence is to be corrected.
   cross the station's own line: that is the way out on the far side, on the level.
 - New path bends round buildings, the station's own included. No building is removed or changed for it. Where nothing fits, the station stays as it is.
 - The map, street view and journey planner show and use it like any other footpath.
+- Where such a node lies across the station's line from its first path, the way out goes to one of those if any path fits;
+  only otherwise to the nearest on either side. (Added after the final review: 17 of 210 exits had left the far side cut off.)
 
 ## Non-goals and limits
 - No new crossings away from stations; no footbridge or underpass model; no change to landings or river footbridges.

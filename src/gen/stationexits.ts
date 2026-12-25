@@ -1,7 +1,7 @@
 import { dist, pointAtChainage, polylineLength, projectToPolyline, segIntersect } from '../core/geom';
 import type { BBox, Vec2 } from '../core/geom';
 import { SpatialGrid } from '../core/spatial';
-import type { GEdge, Plot, Street } from '../model/types';
+import type { GEdge, Plot, RailEdge, Street } from '../model/types';
 import { MinHeap } from '../transit/walk';
 import type { Pipeline } from './city';
 import { polyBox, segDist2 } from './plotgeom';
@@ -526,19 +526,60 @@ function farStreetNodes(g: RoadGraph, main: Uint8Array, from: number): { id: num
   return out;
 }
 
+/**
+ * Tells whether a point lies across a station's own line from all the ways that led from it before second exits; null
+ * where that has no answer: a terminus, a junction, or ways off to both sides already.
+ */
+export function acrossLine(p: Pipeline, railNode: number, roadNode: number): ((q: Vec2) => boolean) | null {
+  const at = (n: number): RailEdge[] => p.rail.edges.filter((e) => e.a === n || e.b === n);
+  const own = at(railNode);
+  if (own.length !== 2) return null;
+  // the line each way from the station, on through plain nodes until it is past any street that counts
+  const [back, on] = own.map((first) => {
+    const pts: Vec2[] = [p.rail.nodes[railNode]];
+    let len = 0;
+    for (let e: RailEdge | undefined = first, n = railNode; e;) {
+      const l: Vec2[] = e.a === n ? e.pts : [...e.pts].reverse();
+      pts.push(...l);
+      len += polylineLength(l);
+      n = e.a === n ? e.b : e.a;
+      if (len > NEAR || n === railNode) break;
+      const next = at(n);
+      e = next.length === 2 ? next.find((x) => x !== e) : undefined;
+    }
+    return pts;
+  });
+  const line = [...back.reverse(), ...on];
+  const side = (q: Vec2): number => {
+    let best = Infinity, s = 0;
+    for (let i = 1; i < line.length; i++) {
+      const a = line[i - 1], b = line[i];
+      if (a.x === b.x && a.y === b.y) continue;
+      const d2 = segDist2(q.x, q.y, a.x, a.y, b.x, b.y);
+      if (d2 < best) { best = d2; s = Math.sign((b.x - a.x) * (q.y - a.y) - (b.y - a.y) * (q.x - a.x)); }
+    }
+    return s;
+  };
+  const g = p.transitRoads;
+  const ways = g.edgesAt(roadNode).map((id) => g.edges[id]).map((e) => side(g.nodes[e.a === roadNode ? e.b : e.a]));
+  if (!ways.length || ways[0] === 0 || ways.some((s) => s !== ways[0])) return null;
+  return (q) => side(q) === -ways[0];
+}
+
 /** The buildings that can matter: plots by the ground some station's way out can touch, gap sites left out. */
 function buildingsOn(size: number, plots: Plot[], boxes: BBox[]): SpatialGrid<Plot> {
-  const near = new Set<number>();
+  const n = Math.ceil(size / BLOCK) + 1;
+  const near = new Uint8Array(n * n);
   for (const b of boxes) {
-    // a block more each way: a plot is found by its first corner
-    for (let j = Math.floor(b.minY / BLOCK) - 1; j <= Math.floor(b.maxY / BLOCK) + 1; j++) {
-      for (let i = Math.floor(b.minX / BLOCK) - 1; i <= Math.floor(b.maxX / BLOCK) + 1; i++) near.add(j * 100000 + i);
-    }
+    // two blocks more each way: a plot is found by its first corner, and the largest are some 150 m across
+    const i0 = Math.max(0, Math.floor(b.minX / BLOCK) - 2), i1 = Math.min(n - 1, Math.floor(b.maxX / BLOCK) + 2);
+    for (let j = Math.max(0, Math.floor(b.minY / BLOCK) - 2); j <= Math.min(n - 1, Math.floor(b.maxY / BLOCK) + 2); j++) near.fill(1, j * n + i0, j * n + i1 + 1);
   }
+  const block = (v: number): number => Math.max(0, Math.min(n - 1, Math.floor(v / BLOCK)));
   const grid = new SpatialGrid<Plot>(size, 50);
   for (const pl of plots) {
     const f = pl.footprint[0];
-    if (pl.type !== 'gap_site' && near.has(Math.floor(f.y / BLOCK) * 100000 + Math.floor(f.x / BLOCK))) grid.insert(pl, polyBox(pl.footprint));
+    if (pl.type !== 'gap_site' && near[block(f.y) * n + block(f.x)]) grid.insert(pl, polyBox(pl.footprint));
   }
   return grid;
 }
@@ -572,7 +613,7 @@ export function buildStationExits(p: Pipeline): StationExit[] {
   const stations = p.transfers
     .filter((t) => t.kind === 'station_entrance' && !p.rail.nodes[t.railNode!].station!.underground)
     .sort((a, b) => a.railNode! - b.railNode!);
-  // cut off before any second path: later paths only shorten walks, so no other station can become a candidate
+  // cut off before any second path: later paths only shorten walks, and the nodes they add are no goals
   const cut = stations.map((t) => ({ t, goals: farStreetNodes(g, main, t.roadNode) })).filter((c) => c.goals.length > 0);
   const buildings = buildingsOn(p.size, p.plots, cut.map((c) => reachOf(g.nodes[c.t.roadNode], c.goals)));
   const out: StationExit[] = [];
@@ -582,12 +623,19 @@ export function buildStationExits(p: Pipeline): StationExit[] {
     if (!goals.length) continue;
     const v = g.nodes[t.roadNode];
     const field = new Field(p, { x: v.x, y: v.y }, buildings, reachOf(v, goals));
-    const found = search(g, field, t.roadNode, goals);
-    if (!found) continue;
-    // straightened; if joining nodes on the way bends that into something, the grid path itself may still fit
-    const fits = (runs: Vec2[][]): boolean => found.reused + runs.reduce((s, r) => s + polylineLength(r), 0) <= PATH_MAX;
-    const ids = lay(g, field, [found.runs.map((r) => straighten(field, r)), found.runs].filter(fits));
-    if (ids) out.push({ railNode: t.railNode!, edgeIds: ids, to: found.to });
+    // to the far side of the line if it can be done, else to whatever is far on foot
+    const across = acrossLine(p, t.railNode!, t.roadNode);
+    const far = across ? goals.filter((q) => across(q.at)) : [];
+    for (const to of far.length && far.length < goals.length ? [far, goals] : [goals]) {
+      const found = search(g, field, t.roadNode, to);
+      if (!found) continue;
+      // straightened; if joining nodes on the way bends that into something, the grid path itself may still fit
+      const fits = (runs: Vec2[][]): boolean => found.reused + runs.reduce((s, r) => s + polylineLength(r), 0) <= PATH_MAX;
+      const ids = lay(g, field, [found.runs.map((r) => straighten(field, r)), found.runs].filter(fits));
+      if (!ids) continue;
+      out.push({ railNode: t.railNode!, edgeIds: ids, to: found.to });
+      break;
+    }
   }
   // a later path can cut an earlier one in two: the appended piece is the same station's
   const of = new Map<number, StationExit>();
