@@ -3,6 +3,8 @@
 import type * as ThreeNs from 'three';
 import { projectToPolyline } from '../core/geom';
 import type { Vec2 } from '../core/geom';
+import { DOOR_W, frontNormal, loadingWidth } from '../street/looks';
+import { PAVEMENT_LIFT, ROAD_LIFT } from '../street/scene';
 import type { Scene, SceneBuilding } from '../street/types';
 
 export type Three = typeof ThreeNs;
@@ -15,21 +17,20 @@ export type Three = typeof ThreeNs;
 
 const hasDocument = (): boolean => typeof document !== 'undefined';
 
-/** One storey of windows for a wall that carries `perStorey` of them: pale wall with dark panes. White-ish so the wall colour tints it. */
-export function windowTexture(THREE: Three, perStorey: number): ThreeNs.Texture | null {
+/** One window of one storey: pale wall with a dark pane, repeated along a wall. White-ish so the wall colour tints it. */
+export function windowTexture(THREE: Three): ThreeNs.Texture | null {
   if (!hasDocument()) return null;
-  const cell = 48;
   const canvas = document.createElement('canvas');
-  canvas.width = cell * perStorey;
+  canvas.width = 48;
   canvas.height = 96;
   const g = canvas.getContext('2d');
   if (!g) return null;
   g.fillStyle = '#ffffff';
-  g.fillRect(0, 0, canvas.width, canvas.height);
+  g.fillRect(0, 0, 48, 96);
   g.fillStyle = '#4a5666';
-  for (let i = 0; i < perStorey; i++) g.fillRect(i * cell + 12, 22, cell - 24, 44);
+  g.fillRect(12, 22, 24, 44);
   const tex = new THREE.CanvasTexture(canvas);
-  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
@@ -135,8 +136,45 @@ function clipSegment(a: Vec2, b: Vec2, x0: number, y0: number, x1: number, y1: n
 
 interface Square { x0: number; y0: number; x1: number; y1: number }
 
-/** Adds a flat ribbon of `half`-wide strips along a polyline (clipped to the square) at lift above the per-point z. `off0`/`off1` give the side offsets. */
-function ribbon(b: Builder, g: number, pts: Vec2[], z: number[], sq: Square, off0: number, off1: number, lift: number): void {
+/** Whether p is on the carriageway of a street other than `own` (not of a bridge, which is at another height). */
+type Covered = (p: Vec2, own: number, within?: number) => boolean;
+const PIECE = 1.25, CELL = 10;
+/** No point of a pavement quad is further than this from its middle. */
+const REACH = 4;
+
+const cellKey = (x: number, y: number): number => x * 1e6 + y;
+
+function carriageways(roads: Scene['roads']): Covered {
+  const cells = new Map<number, { road: number; a: Vec2; b: Vec2; half: number }[]>();
+  roads.forEach((r, road) => {
+    if (r.bridge || r.cls === 'footpath') return;
+    const half = r.width / 2;
+    for (let i = 1; i < r.pts.length; i++) {
+      const a = r.pts[i - 1], b = r.pts[i];
+      const reach = half + REACH;
+      for (let x = Math.floor((Math.min(a.x, b.x) - reach) / CELL); x <= Math.floor((Math.max(a.x, b.x) + reach) / CELL); x++) {
+        for (let y = Math.floor((Math.min(a.y, b.y) - reach) / CELL); y <= Math.floor((Math.max(a.y, b.y) + reach) / CELL); y++) {
+          const key = cellKey(x, y);
+          let list = cells.get(key);
+          if (!list) { list = []; cells.set(key, list); }
+          list.push({ road, a, b, half });
+        }
+      }
+    }
+  });
+  return (p, own, within = 0) => (cells.get(cellKey(Math.floor(p.x / CELL), Math.floor(p.y / CELL))) ?? []).some((s) => {
+    if (s.road === own) return false;
+    const dx = s.b.x - s.a.x, dy = s.b.y - s.a.y, l2 = dx * dx + dy * dy;
+    const t = l2 === 0 ? 0 : Math.max(0, Math.min(1, ((p.x - s.a.x) * dx + (p.y - s.a.y) * dy) / l2));
+    return Math.hypot(p.x - s.a.x - dx * t, p.y - s.a.y - dy * t) < s.half + within;
+  });
+}
+
+/**
+ * Adds a ribbon along a polyline (clipped to the square) between the side offsets `off0` and `off1` (+ is left), each
+ * side at its own per-point height, all `lift` above it. Where `cut` says so, pieces are left out.
+ */
+function ribbon(b: Builder, g: number, pts: Vec2[], sq: Square, off0: number, z0: number[], off1: number, z1: number[], lift: number, cut?: (p: Vec2, within?: number) => boolean): void {
   const cl = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
   for (let i = 0; i + 1 < pts.length; i++) {
     const a = pts[i];
@@ -147,16 +185,33 @@ function ribbon(b: Builder, g: number, pts: Vec2[], z: number[], sq: Square, off
     if (len < 1e-6) continue;
     const nx = -(c.y - a.y) / len;
     const ny = (c.x - a.x) / len;
-    const p0 = lerp(a, c, t[0]);
-    const p1 = lerp(a, c, t[1]);
-    const z0 = z[i] + (z[i + 1] - z[i]) * t[0] + lift;
-    const z1 = z[i] + (z[i + 1] - z[i]) * t[1] + lift;
-    for (const sgn of off0 === -off1 ? [1] : [1, -1]) {
-      const lo = off0 === -off1 ? off0 : sgn * off0;
-      const hi = off0 === -off1 ? off1 : sgn * off1;
-      const v = (p: Vec2, k: number, zz: number): number => b.vert(cl(p.x + nx * k, sq.x0, sq.x1), cl(p.y + ny * k, sq.y0, sq.y1), zz);
-      b.quad(g, v(p0, lo, z0), v(p1, lo, z1), v(p1, hi, z1), v(p0, hi, z0));
-    }
+    // most quads are whole: no need to work out points along and across them
+    const corner = (k: number, off: number, z: number[]): number => {
+      const p = lerp(a, c, t[k]);
+      return b.vert(cl(p.x + nx * off, sq.x0, sq.x1), cl(p.y + ny * off, sq.y0, sq.y1), z[i] + (z[i + 1] - z[i]) * t[k] + lift);
+    };
+    const whole = (): void => b.quad(g, corner(0, off0, z0), corner(1, off0, z0), corner(1, off1, z1), corner(0, off1, z1));
+    const half = (t[0] + t[1]) / 2, across = (off0 + off1) / 2;
+    if (!cut?.({ x: a.x + (c.x - a.x) * half + nx * across, y: a.y + (c.y - a.y) * half + ny * across }, REACH)) { whole(); continue; }
+    /** The point `u` of the way along the drawn part and `w` of the way across. */
+    const at = (u: number, w: number): { p: Vec2; z: number } => {
+      const s = t[0] + (t[1] - t[0]) * u;
+      const p = lerp(a, c, s);
+      const off = off0 + (off1 - off0) * w;
+      const za = z0[i] + (z0[i + 1] - z0[i]) * s, zb = z1[i] + (z1[i + 1] - z1[i]) * s;
+      return { p: { x: cl(p.x + nx * off, sq.x0, sq.x1), y: cl(p.y + ny * off, sq.y0, sq.y1) }, z: za + (zb - za) * w + lift };
+    };
+    const quad = (u0: number, u1: number, w0: number, w1: number): void => {
+      const [q0, q1, q2, q3] = [at(u0, w0), at(u1, w0), at(u1, w1), at(u0, w1)].map((q) => b.vert(q.p.x, q.p.y, q.z));
+      b.quad(g, q0, q1, q2, q3);
+    };
+    // only a quad that something covers is cut into pieces
+    const along = Math.max(1, Math.ceil((len * (t[1] - t[0])) / PIECE));
+    const keep: [number, number][] = [];
+    for (let k = 0; k < along; k++) for (let w = 0; w < 2; w++) if (!cut(at((k + 0.5) / along, (w + 0.5) / 2).p)) keep.push([k, w]);
+    // only a quad that something covers is cut into pieces
+    if (keep.length === 2 * along) whole();
+    else for (const [k, w] of keep) quad(k / along, (k + 1) / along, w / 2, (w + 1) / 2);
   }
 }
 
@@ -188,10 +243,10 @@ function materialCache(THREE: Three) {
         color: colour, side: THREE.DoubleSide,
         ...(opts.offset ? { polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 } : {}),
       })),
-    /** Wall colour tints a shared window texture, so the key is colour + windows-per-storey (just colour in Node). */
-    wall: (colour: string, perStorey: number): ThreeNs.Material => {
-      const t = tex(`w${perStorey}`, () => windowTexture(THREE, perStorey));
-      return get(`w|${colour}|${t ? perStorey : 0}`, () => new THREE.MeshLambertMaterial({ color: colour, side: THREE.DoubleSide, ...(t ? { map: t } : {}) }));
+    /** Wall colour tints the one window texture. */
+    wall: (colour: string): ThreeNs.Material => {
+      const t = tex('w', () => windowTexture(THREE));
+      return get(`w|${colour}`, () => new THREE.MeshLambertMaterial({ color: colour, side: THREE.DoubleSide, ...(t ? { map: t } : {}) }));
     },
     sign: (text: string): ThreeNs.Material => {
       const t = tex(`t${text}`, () => textTexture(THREE, text));
@@ -207,10 +262,12 @@ function materialCache(THREE: Three) {
 }
 
 const BLANK_V = 0.1; // the plinth shows the blank bottom of a window cell
+const BLANK_UNDER = 2; // a wall shorter than this has no windows
 const ROOF_PITCH = 0.3; // ridge height as a share of the span across the ridge, 1-4 m
 const ROOF_MAX = 4; // a big shed gets a shallow roof, not one taller than its walls
-const DOOR_W = 1;
-const DOOR_H = 2.1;
+const DOOR_H = 2.1, LOADING_H = 4;
+/** Material groups of a building's mesh. */
+const WALL = 0, ROOF = 1, DOOR = 2, SURROUND = 3, PLAIN = 4, STEP = 5, LOADING = 6;
 /** A station's way in: the widest it is on its own building and on a host's front. */
 const ENTRANCE_W = 4.4, HOST_ENTRANCE_W = 3.2;
 
@@ -226,12 +283,16 @@ function buildingMesh(THREE: Three, mats: ReturnType<typeof materialCache>, bd: 
   for (let i = 0; i < n; i++) {
     const p = F[i];
     const q = F[(i + 1) % n];
-    if (bd.plinth > 1e-6) b.quad(0, b.vert(p.x, p.y, bd.base, 0, 0), b.vert(q.x, q.y, bd.base, 1, 0), b.vert(q.x, q.y, top0, 1, BLANK_V), b.vert(p.x, p.y, top0, 0, BLANK_V));
-    b.quad(0, b.vert(p.x, p.y, top0, 0, 0), b.vert(q.x, q.y, top0, 1, 0), b.vert(q.x, q.y, eaves, 1, bd.storeys), b.vert(p.x, p.y, eaves, 0, bd.storeys));
+    // each wall has its own count of windows; the texture repeats that many times along it
+    const len = Math.hypot(q.x - p.x, q.y - p.y);
+    const count = bd.windows.spacing > 0 && len >= BLANK_UNDER ? Math.max(1, Math.round(len / bd.windows.spacing)) : 0;
+    const g = count > 0 ? WALL : PLAIN;
+    if (bd.plinth > 1e-6) b.quad(g, b.vert(p.x, p.y, bd.base, 0, 0), b.vert(q.x, q.y, bd.base, count, 0), b.vert(q.x, q.y, top0, count, BLANK_V), b.vert(p.x, p.y, top0, 0, BLANK_V));
+    b.quad(g, b.vert(p.x, p.y, top0, 0, 0), b.vert(q.x, q.y, top0, count, 0), b.vert(q.x, q.y, eaves, count, bd.storeys), b.vert(p.x, p.y, eaves, 0, bd.storeys));
   }
 
   if (bd.roof === 'flat' || n < 3) {
-    flatPolygon(THREE, b, 1, F, eaves);
+    flatPolygon(THREE, b, ROOF, F, eaves);
   } else if (n === 4) {
     // the ridge runs parallel to the front edge (0→1), so the roof spans edge 1→2
     const span = Math.hypot(F[2].x - F[1].x, F[2].y - F[1].y);
@@ -243,29 +304,22 @@ function buildingMesh(THREE: Three, mats: ReturnType<typeof materialCache>, bd: 
     const e = F.map((p) => b.vert(p.x, p.y, eaves));
     const A = b.vert(ra.x, ra.y, ridge);
     const B = b.vert(rb.x, rb.y, ridge);
-    b.quad(1, e[0], e[1], A, B);
-    b.quad(1, e[2], e[3], B, A);
-    b.tri(1, e[1], e[2], A);
-    b.tri(1, e[3], e[0], B);
+    b.quad(ROOF, e[0], e[1], A, B);
+    b.quad(ROOF, e[2], e[3], B, A);
+    b.tri(ROOF, e[1], e[2], A);
+    b.tri(ROOF, e[3], e[0], B);
   } else {
     const apex = b.vert(cx, cy, eaves + 2);
     const e = F.map((p) => b.vert(p.x, p.y, eaves));
-    for (let i = 0; i < n; i++) b.tri(1, e[i], e[(i + 1) % n], apex);
+    for (let i = 0; i < n; i++) b.tri(ROOF, e[i], e[(i + 1) % n], apex);
   }
 
   // doors stand just proud of the front wall (footprint edge 0→1)
-  const out = (a: Vec2, c: Vec2): Vec2 => {
-    const len = Math.hypot(c.x - a.x, c.y - a.y) || 1;
-    let nx = (c.y - a.y) / len;
-    let ny = -(c.x - a.x) / len;
-    const m = mid(a, c);
-    if (nx * (m.x - cx) + ny * (m.y - cy) < 0) { nx = -nx; ny = -ny; }
-    return { x: nx, y: ny };
-  };
-  const front = out(F[0], F[1]);
+  const front = frontNormal(F);
   const fdx = F[1].x - F[0].x;
   const fdy = F[1].y - F[0].y;
   const flen = Math.hypot(fdx, fdy) || 1;
+  const doorW = bd.loading ? loadingWidth(flen) : DOOR_W, doorH = bd.loading ? LOADING_H : DOOR_H;
   // a station's way in: how far along the front, and half its width, kept on the front and clear of other doors
   let way: { at: Vec2; t: number; half: number } | null = null;
   if (bd.entrance) {
@@ -274,7 +328,7 @@ function buildingMesh(THREE: Three, mats: ReturnType<typeof materialCache>, bd: 
     let half = Math.min((bd.storeys === 1 ? ENTRANCE_W : HOST_ENTRANCE_W) / 2, t - 0.1, flen - t - 0.1);
     for (const d of bd.doors) {
       const gap = Math.abs(along(d.at) - t);
-      if (gap > DOOR_W) half = Math.min(half, gap - DOOR_W / 2 - 0.1);
+      if (gap > doorW) half = Math.min(half, gap - doorW / 2 - 0.1);
     }
     way = { at: bd.entrance.at, t, half: Math.max(half, 0.8) };
   }
@@ -291,21 +345,29 @@ function buildingMesh(THREE: Three, mats: ReturnType<typeof materialCache>, bd: 
   if (way) {
     // the surround covers the window or shop front behind, with the open doorway in it; both run down to the lowest
     // ground, so nothing floats (what is below the ground is hidden by it)
-    panel(b, 3, way.at, way.half, bd.base, sill + DOOR_H + 0.2, 0.04);
-    panel(b, 2, way.at, way.half * 0.7, bd.base, sill + DOOR_H, 0.05);
+    panel(b, SURROUND, way.at, way.half, bd.base, sill + DOOR_H + 0.2, 0.04);
+    panel(b, DOOR, way.at, way.half * 0.7, bd.base, sill + DOOR_H, 0.05);
   }
   for (const d of bd.doors) {
     // a house door where the station now is has gone into it
-    if (way && Math.abs(((d.at.x - way.at.x) * fdx + (d.at.y - way.at.y) * fdy) / flen) <= DOOR_W) continue;
-    const ux = (fdx / flen) * (DOOR_W / 2);
-    const uy = (fdy / flen) * (DOOR_W / 2);
-    const ox = front.x * 0.03;
-    const oy = front.y * 0.03;
-    b.quad(2, b.vert(d.at.x - ux + ox, d.at.y - uy + oy, top0), b.vert(d.at.x + ux + ox, d.at.y + uy + oy, top0), b.vert(d.at.x + ux + ox, d.at.y + uy + oy, top0 + DOOR_H), b.vert(d.at.x - ux + ox, d.at.y - uy + oy, top0 + DOOR_H));
+    if (way && Math.abs(((d.at.x - way.at.x) * fdx + (d.at.y - way.at.y) * fdy) / flen) <= doorW) continue;
+    panel(b, bd.loading ? LOADING : DOOR, d.at, doorW / 2, top0, top0 + doorH, 0.03);
   }
 
-  const materials = [mats.wall(bd.wall, bd.windows.perStorey), mats.plain(bd.roofColour), mats.plain('#3a2a22')];
-  if (bd.entrance) materials.push(mats.plain('#d9d6cc'));
+  // steps: each tread a block from its top down into the ground, so none floats
+  for (const s of bd.steps) {
+    const ux = front.y * (s.width / 2), uy = -front.x * (s.width / 2);
+    const bottom = Math.min(bd.base, s.z) - 0.5;
+    const corner = (side: number, out: number, y: number): number => b.vert(s.at.x + ux * side + front.x * out, s.at.y + uy * side + front.y * out, y);
+    for (let k = 0; k < s.count; k++) {
+      const y = top0 - k * s.rise, near = k * s.tread, far = near + s.tread;
+      b.quad(STEP, corner(-1, near, y), corner(1, near, y), corner(1, far, y), corner(-1, far, y));
+      b.quad(STEP, corner(-1, far, bottom), corner(1, far, bottom), corner(1, far, y), corner(-1, far, y));
+      for (const side of [-1, 1]) b.quad(STEP, corner(side, near, bottom), corner(side, far, bottom), corner(side, far, y), corner(side, near, y));
+    }
+  }
+
+  const materials = [mats.wall(bd.wall), mats.plain(bd.roofColour), mats.plain('#3a2a22'), mats.plain('#d9d6cc'), mats.plain(bd.wall), mats.plain('#b4afa4'), mats.plain('#565a60')];
   const mesh: ThreeNs.Mesh = new THREE.Mesh(b.build(THREE), materials);
   mesh.userData = { kind: 'building', plotId: bd.plotId, storeys: bd.storeys, windows: bd.windows, doors: bd.doors, roof: bd.roof, };
   const meshes = [mesh];
@@ -326,7 +388,7 @@ function buildingMesh(THREE: Three, mats: ReturnType<typeof materialCache>, bd: 
     const uy = -front.x * (w / 2);
     const ox = front.x * 0.06;
     const oy = front.y * 0.06;
-    const y0 = top0 + DOOR_H + 0.2;
+    const y0 = top0 + doorH + 0.2;
     const s = new Builder();
     s.quad(0, s.vert(m.x - ux + ox, m.y - uy + oy, y0, 0, 0), s.vert(m.x + ux + ox, m.y + uy + oy, y0, 1, 0), s.vert(m.x + ux + ox, m.y + uy + oy, y0 + w / 4, 1, 1), s.vert(m.x - ux + ox, m.y - uy + oy, y0 + w / 4, 0, 1));
     const sm: ThreeNs.Mesh = new THREE.Mesh(s.build(THREE), mats.sign(bd.sign));
@@ -420,13 +482,24 @@ export function sceneToObject(THREE: Three, scene: Scene): ThreeNs.Group {
   {
     const road = new Builder();
     const pave = new Builder();
+    const path = new Builder();
     const deck = new Builder();
-    for (const r of scene.roads) {
-      const half = r.width / 2;
-      ribbon(r.bridge ? deck : road, 0, r.pts, r.z, sq, -half, half, 0.1);
-      if (r.pavement > 0) ribbon(pave, 0, r.pts, r.z, sq, half, half + r.pavement, 0.18);
+    const covered = carriageways(scene.roads);
+    for (const [index, r] of scene.roads.entries()) {
+      // a pavement stops where it would lie over another street's carriageway
+      const cut = r.bridge ? undefined : (p: Vec2, within?: number): boolean => covered(p, index, within);
+      const half = r.width / 2, out = half + r.pavement;
+      const edge = r.edgeZ ?? { left: r.z, right: r.z }, kerb = r.kerbZ ?? { left: r.z, right: r.z };
+      // across the carriageway: right edge, centre, left edge, so that it follows the ground
+      const to = r.bridge ? deck : r.cls === 'footpath' ? path : road;
+      ribbon(to, 0, r.pts, sq, -half, edge.right, 0, r.z, ROAD_LIFT);
+      ribbon(to, 0, r.pts, sq, 0, r.z, half, edge.left, ROAD_LIFT);
+      if (r.pavement > 0) {
+        ribbon(pave, 0, r.pts, sq, half, edge.left, out, kerb.left, PAVEMENT_LIFT, cut);
+        ribbon(pave, 0, r.pts, sq, -out, kerb.right, -half, edge.right, PAVEMENT_LIFT, cut);
+      }
     }
-    for (const [bld, colour, part] of [[road, '#4b4d52', 'carriageway'], [pave, '#a7a49b', 'pavement'], [deck, '#5d5f64', 'bridge']] as const) {
+    for (const [bld, colour, part] of [[road, '#4b4d52', 'carriageway'], [path, '#b9ad94', 'footpath'], [pave, '#a7a49b', 'pavement'], [deck, '#5d5f64', 'bridge']] as const) {
       if (bld.empty) continue;
       const m = new THREE.Mesh(bld.build(THREE), mats.plain(colour, { offset: true }));
       m.userData = { kind: 'road', part };
@@ -437,7 +510,7 @@ export function sceneToObject(THREE: Three, scene: Scene): ThreeNs.Group {
   // rail and tram lines
   for (const kind of ['rail', 'tram'] as const) {
     const b = new Builder();
-    for (const l of scene.lines) if (l.kind === kind) ribbon(b, 0, l.pts, l.z, sq, -HALF_LINE[kind], HALF_LINE[kind], 0.14);
+    for (const l of scene.lines) if (l.kind === kind) ribbon(b, 0, l.pts, sq, -HALF_LINE[kind], l.z, HALF_LINE[kind], l.z, 0.14);
     if (b.empty) continue;
     const m = new THREE.Mesh(b.build(THREE), mats.plain(kind === 'rail' ? '#6b5a4a' : '#7a7d82', { offset: true }));
     m.userData = { kind: 'line', line: kind };

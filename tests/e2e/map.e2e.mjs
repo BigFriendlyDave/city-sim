@@ -1204,6 +1204,34 @@ try {
   assert(Math.hypot(centred.x - afterUp.pos.x, centred.y - afterUp.pos.y) < 20, 'the map is centred on the last viewpoint');
   assert((await page.evaluate(() => window.__debug.streetView)) === undefined, 'the debug hook goes with the view');
 
+  // a footpath at a station, clear of other roads, is labelled as one rather than as an unnamed road
+  const footpath = await page.evaluate(() => {
+    const c = window.__city;
+    const segd = (p, a, b) => {
+      const dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy;
+      const t = l2 === 0 ? 0 : Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2));
+      return Math.hypot(p.x - a.x - dx * t, p.y - a.y - dy * t);
+    };
+    const stations = c.rail.nodes.filter((n) => n.station);
+    let best = null;
+    for (const e of c.roads.edges) {
+      if (e.cls !== 'footpath' || e.streetId !== undefined || e.bridge) continue;
+      const a = e.pts[0], b = e.pts[1], m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      const d = Math.min(...stations.map((n) => Math.hypot(n.x - m.x, n.y - m.y)));
+      if (best && d >= best.d) continue;
+      if (c.roads.edges.some((o) => o !== e && o.pts.some((q, i) => i > 0 && segd(m, o.pts[i - 1], q) < 3))) continue;
+      best = { d, ...m };
+    }
+    return best;
+  });
+  assert(footpath !== null && footpath.d < 200, 'a station has a path: ' + JSON.stringify(footpath));
+  await page.click('#streetbtn');
+  await svClickAt(footpath.x, footpath.y);
+  await page.waitForFunction(() => window.__debug.streetView?.frames > 0, null, { timeout: 60000 });
+  const pathLabel = await page.textContent('#streetview .svlabel');
+  assert(pathLabel === 'Footpath', `a path's label: "${pathLabel}"`);
+  await page.click('#streetview .svmap');
+
   // the building panel's link drops in facing that building
   const sPlot = await page.evaluate(() => window.__city.plots.filter((p) => p.type === 'tenement')[5].id);
   await page.evaluate((id) => window.__debug.openPlot(id), sPlot);

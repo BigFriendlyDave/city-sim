@@ -4,8 +4,9 @@ import { SpatialGrid } from '../core/spatial';
 import { heightAt } from '../gen/terrain';
 import type { City, GEdge, Plot, RailEdge, RailNode, RoadClass, TransitMode, WaterBody } from '../model/types';
 import { CUT_BELOW_BANK, deckHeight, waterInfo } from './deck';
-import { lookOf } from './looks';
-import type { Scene, SceneBuilding, SceneLine, SceneMarker, SceneRoad, SceneWater, Viewpoint } from './types';
+import { DOOR_W, frontNormal, loadingWidth, lookOf } from './looks';
+import type { Look } from './looks';
+import type { Scene, SceneBuilding, SceneLine, SceneMarker, SceneRoad, SceneSteps, SceneWater, Viewpoint } from './types';
 import { EYE_HEIGHT, STEP_LENGTH } from './walk';
 import { dcos, dsin } from '../core/dmath';
 
@@ -18,6 +19,20 @@ const CELL = 100;
 const ROAD_STEP = 5;
 /** Ground inside water is cut this far below the water surface. */
 const BED = 0.5;
+/** A floor is never further than this below the building's highest corner. */
+const FLOOR_DROP = 2;
+/** Steps lead down from a door this far above the ground (m). */
+const STEPS_FROM = 0.25, STEPS_TO = 2;
+const STEP_RISE = 0.18;
+/** A tread is this deep, or shallower, down to the least, where the carriageway is near. */
+const TREAD = 0.28, TREAD_MIN = 0.15;
+/** No steps at a door closer to a station's way in than this plus half the steps' width: its doorway stays clear. */
+const WAY_CLEAR = 0.8;
+/** How far above its heights a carriageway and a pavement are drawn (m), and the least either may stand above the ground. */
+export const ROAD_LIFT = 0.1, PAVEMENT_LIFT = 0.18;
+const CLEARANCE = 0.05;
+/** Half the width of a tram track. */
+const HALF_TRAM = 0.7;
 /** Pavement width per side by road class (m). */
 const PAVEMENT: Record<RoadClass, number> = { motorway: 0, main: 2.5, local: 2, lane: 1.2, footpath: 0 };
 
@@ -149,11 +164,150 @@ function drawnHeight(city: City, g: Scene['ground'], p: Vec2): number {
   const i = Math.min(n - 2, Math.floor(fx)), j = Math.min(n - 2, Math.floor(fy));
   const u = fx - i, v = fy - j;
   const z00 = z[j * n + i], z10 = z[j * n + i + 1], z01 = z[(j + 1) * n + i], z11 = z[(j + 1) * n + i + 1];
+  return overCell(h, u, v, z00, z10, z01, z11);
+}
+
+/** `h`, or higher where a ground cell with these corners is drawn above it at (u, v). */
+function overCell(h: number, u: number, v: number, z00: number, z10: number, z01: number, z11: number): number {
   const bil = z00 + u * (z10 - z00) + v * (z01 - z00) + u * v * (z11 - z10 - z01 + z00);
   const tri = u >= v ? z00 + u * (z10 - z00) + v * (z11 - z10) : z00 + u * (z11 - z01) + v * (z01 - z00);
   if (bil > h) h = bil;
   if (tri > h) h = tri;
   return h;
+}
+
+/** The world grid's ground heights as the mesh stores them, kept as they are asked for. */
+const corners = new WeakMap<City, Map<number, number>>();
+function corner(city: City, known: Map<number, number>, i: number, j: number): number {
+  const key = i * 1e6 + j;
+  let z = known.get(key);
+  if (z === undefined) { z = Math.fround(heightAt(city.terrain, i * GROUND_STEP, j * GROUND_STEP)); known.set(key, z); }
+  return z;
+}
+
+/**
+ * The drawn ground at p, from the one cell of the world grid around it, as every scene's ground mesh has it (water cuts
+ * apart): the same from any viewpoint, also beyond a scene's own grid.
+ */
+function surfaceAt(city: City, p: Vec2): number {
+  let known = corners.get(city);
+  if (!known) { known = new Map(); corners.set(city, known); }
+  const fx = p.x / GROUND_STEP, fy = p.y / GROUND_STEP;
+  const i = Math.floor(fx), j = Math.floor(fy);
+  return overCell(ground(city, p), fx - i, fy - j, corner(city, known, i, j), corner(city, known, i + 1, j), corner(city, known, i, j + 1), corner(city, known, i + 1, j + 1));
+}
+
+/** Distance from the segment a→b to the rectangle |u| ≤ half, 0 ≤ v ≤ depth, in the rectangle's own axes. */
+function segmentToRect(a: Vec2, b: Vec2, half: number, depth: number): number {
+  // does the segment meet the rectangle?
+  let t0 = 0, t1 = 1, meets = true;
+  const du = b.x - a.x, dv = b.y - a.y;
+  for (const [p, q] of [[-du, a.x + half], [du, half - a.x], [-dv, a.y], [dv, depth - a.y]]) {
+    if (p === 0) { if (q < 0) meets = false; continue; }
+    if (p < 0) t0 = Math.max(t0, q / p); else t1 = Math.min(t1, q / p);
+  }
+  if (meets && t0 <= t1) return 0;
+  const toRect = (p: Vec2): number => dist(p, { x: Math.max(-half, Math.min(half, p.x)), y: Math.max(0, Math.min(depth, p.y)) });
+  let best = Math.min(toRect(a), toRect(b));
+  const l2 = du * du + dv * dv;
+  for (const c of [{ x: -half, y: 0 }, { x: half, y: 0 }, { x: -half, y: depth }, { x: half, y: depth }]) {
+    const t = l2 === 0 ? 0 : Math.max(0, Math.min(1, ((c.x - a.x) * du + (c.y - a.y) * dv) / l2));
+    best = Math.min(best, dist(c, { x: a.x + du * t, y: a.y + dv * t }));
+  }
+  return best;
+}
+
+/** The tread depth for `count` steps out of a door without reaching a carriageway, or null if there is no room. */
+function fitTread(ctx: Ctx, at: Vec2, out: Vec2, width: number, count: number): number | null {
+  const reach = count * TREAD + width;
+  const roads = ctx.roads.query({ minX: at.x - reach - CELL / 4, minY: at.y - reach - CELL / 4, maxX: at.x + reach + CELL / 4, maxY: at.y + reach + CELL / 4 });
+  // into the door's own axes: x along the front, y out from it
+  const local = (p: Vec2): Vec2 => ({ x: (p.x - at.x) * -out.y + (p.y - at.y) * out.x, y: (p.x - at.x) * out.x + (p.y - at.y) * out.y });
+  const clear = (depth: number): boolean => roads.every((e) => e.pts.every((p, i) => i === 0 || segmentToRect(local(e.pts[i - 1]), local(p), width / 2, depth) >= e.width / 2));
+  if (clear(count * TREAD)) return TREAD;
+  let lo = count * TREAD_MIN, hi = count * TREAD;
+  if (!clear(lo)) return null;
+  for (let k = 0; k < 16; k++) {
+    const m = (lo + hi) / 2;
+    if (clear(m)) lo = m; else hi = m;
+  }
+  return lo / count;
+}
+
+/** How a building stands on the ground: its floor, the ground at its doors and the steps down from them. */
+export function standOf(city: City, plot: Plot, look: Look): Pick<SceneBuilding, 'base' | 'doors' | 'entrance' | 'steps'> & { floor: number } {
+  const F = plot.footprint;
+  let lo = Infinity, hi = -Infinity;
+  for (const q of F) {
+    const h = ground(city, q);
+    if (h < lo) lo = h;
+    if (h > hi) hi = h;
+  }
+  const doors = look.doors.map((d) => ({ ...d, z: surfaceAt(city, d.at) }));
+  const wayZ = look.entrance ? surfaceAt(city, look.entrance.at) : null;
+  // the floor is at the highest ground at a door (a station's doorway is one), else at the front corners
+  const at = doors.length ? doors.map((d) => d.z) : [surfaceAt(city, F[0]), surfaceAt(city, F[1])];
+  const floor = Math.max(lo, hi - FLOOR_DROP, ...at, ...(wayZ === null ? [] : [wayZ]));
+  // a station's doorway is at street level, not up at the floor
+  const entrance = look.entrance && { ...look.entrance, z: Math.max(lo, wayZ!) };
+
+  const ctx = ctxOf(city);
+  const front = dist(F[0], F[1]) || 1;
+  const along = (p: Vec2): number => ((p.x - F[0].x) * (F[1].x - F[0].x) + (p.y - F[0].y) * (F[1].y - F[0].y)) / front;
+  const width = (look.loading ? loadingWidth(front) : DOOR_W) + 0.4;
+  const out = frontNormal(F);
+  const steps: SceneSteps[] = [];
+  for (const d of doors) {
+    const h = floor - d.z;
+    if (h < STEPS_FROM || h > STEPS_TO) continue;
+    if (entrance && Math.abs(along(d.at) - along(entrance.at)) <= WAY_CLEAR + width / 2) continue;
+    const count = Math.ceil(h / STEP_RISE - 1e-9);
+    const tread = fitTread(ctx, d.at, out, width, count);
+    if (tread !== null) steps.push({ at: d.at, z: d.z, width, count, rise: STEP_RISE, tread });
+  }
+  return { base: lo, floor, doors, entrance, steps };
+}
+
+/**
+ * The drawn ground `off` metres to the side of each point (+ is left). Segments are drawn each with their own normal, so
+ * at a bend the higher of the two.
+ */
+function edgeHeights(pts: Vec2[], z: number[], off: number, surface: (p: Vec2) => number): number[] {
+  const out = pts.map(() => -Infinity);
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i];
+    const len = dist(a, b);
+    if (len < 1e-6) continue;
+    const nx = (-(b.y - a.y) / len) * off, ny = ((b.x - a.x) / len) * off;
+    out[i - 1] = Math.max(out[i - 1], surface({ x: a.x + nx, y: a.y + ny }));
+    out[i] = Math.max(out[i], surface({ x: b.x + nx, y: b.y + ny }));
+  }
+  return out.map((h, i) => (h === -Infinity ? z[i] : h));
+}
+
+/** A strip of a road as drawn: between two side offsets (+ is left), with each side's height per point, `lift` above it. */
+interface Strip { off0: number; z0: number[]; off1: number; z1: number[]; lift: number }
+
+/**
+ * Ground that bends up between the corners of a strip's quad (a ridge of the ground mesh) would show through it: raise
+ * the quad's corners until its middle is CLEARANCE above the ground, whichever way it is split into triangles.
+ */
+function settle(pts: Vec2[], strips: Strip[], surface: (p: Vec2) => number): void {
+  const raise = new Map<number[], number[]>();
+  for (const s of strips) for (const z of [s.z0, s.z1]) if (!raise.has(z)) raise.set(z, z.map(() => 0));
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i];
+    const len = dist(a, b);
+    if (len < 1e-6) continue;
+    for (const { off0, z0, off1, z1, lift } of strips) {
+      const off = (off0 + off1) / 2;
+      const middle = surface({ x: (a.x + b.x) / 2 - ((b.y - a.y) / len) * off, y: (a.y + b.y) / 2 + ((b.x - a.x) / len) * off });
+      const d = middle + CLEARANCE - lift - Math.min((z0[i - 1] + z1[i]) / 2, (z1[i - 1] + z0[i]) / 2);
+      if (d <= 0) continue;
+      for (const [z, k] of [[z0, i - 1], [z0, i], [z1, i - 1], [z1, i]] as const) raise.get(z)![k] = Math.max(raise.get(z)![k], d);
+    }
+  }
+  for (const [z, by] of raise) by.forEach((d, i) => { z[i] += d; });
 }
 
 /** The flat arrow's outline about its centre: along, across (m). */
@@ -183,10 +337,12 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
   const c = vp.pos;
   const box: BBox = { minX: c.x - radius, minY: c.y - radius, maxX: c.x + radius, maxY: c.y + radius };
 
-  // ground
-  const n = Math.round((2 * radius) / GROUND_STEP) + 1;
+  // ground, on a grid in step with the world's, so that it lies the same from any viewpoint
+  const x0 = Math.floor(box.minX / GROUND_STEP) * GROUND_STEP, y0 = Math.floor(box.minY / GROUND_STEP) * GROUND_STEP;
+  const n = Math.ceil((2 * radius) / GROUND_STEP) + 2;
   const z = new Float32Array(n * n);
-  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) z[j * n + i] = heightAt(city.terrain, box.minX + i * GROUND_STEP, box.minY + j * GROUND_STEP);
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) z[j * n + i] = heightAt(city.terrain, x0 + i * GROUND_STEP, y0 + j * GROUND_STEP);
+  const grid: BBox = { minX: x0, minY: y0, maxX: x0 + (n - 1) * GROUND_STEP, maxY: y0 + (n - 1) * GROUND_STEP };
 
   // water: each body's level, and the ground inside it cut below that so the water is seen
   const water: SceneWater[] = [];
@@ -197,16 +353,17 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     if (polygon.length < 3) continue;
     const level = waterLevel(city, body, ctx.levels.get(body.id)!, polygon, box, c);
     water.push({ id: body.id, polygon, level });
-    const pb = boxOf(polygon);
-    const i0 = Math.max(0, Math.floor((pb.minX - box.minX) / GROUND_STEP)), i1 = Math.min(n - 1, Math.ceil((pb.maxX - box.minX) / GROUND_STEP));
-    const j0 = Math.max(0, Math.floor((pb.minY - box.minY) / GROUND_STEP)), j1 = Math.min(n - 1, Math.ceil((pb.maxY - box.minY) / GROUND_STEP));
+    const cut = clipToBox(body.polygon, grid);
+    const pb = boxOf(cut);
+    const i0 = Math.max(0, Math.floor((pb.minX - x0) / GROUND_STEP)), i1 = Math.min(n - 1, Math.ceil((pb.maxX - x0) / GROUND_STEP));
+    const j0 = Math.max(0, Math.floor((pb.minY - y0) / GROUND_STEP)), j1 = Math.min(n - 1, Math.ceil((pb.maxY - y0) / GROUND_STEP));
     for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
       const k = j * n + i;
-      if (z[k] > level - BED && pointInPolygon({ x: box.minX + i * GROUND_STEP, y: box.minY + j * GROUND_STEP }, polygon)) z[k] = level - BED;
+      if (z[k] > level - BED && pointInPolygon({ x: x0 + i * GROUND_STEP, y: y0 + j * GROUND_STEP }, cut)) z[k] = level - BED;
     }
   }
 
-  const surface = (p: Vec2): number => drawnHeight(city, { x0: box.minX, y0: box.minY, step: GROUND_STEP, n, z }, p);
+  const surface = (p: Vec2): number => surfaceAt(city, p);
 
   // buildings
   const buildings: SceneBuilding[] = [];
@@ -214,15 +371,8 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     if (dist(centroid(pl.footprint), c) > radius) continue;
     const look = lookOf(city, pl);
     if (!look) continue;
-    let lo = Infinity, hi = -Infinity;
-    for (const q of pl.footprint) {
-      const h = ground(city, q);
-      if (h < lo) lo = h;
-      if (h > hi) hi = h;
-    }
-    // a station's doorway is at street level, not up on the plinth the walls stand on
-    const way = look.entrance && { ...look.entrance, z: Math.min(hi, Math.max(lo, surface(look.entrance.at))) };
-    buildings.push({ plotId: pl.id, footprint: pl.footprint, base: lo, plinth: hi - lo, ...look, entrance: way });
+    const { base, floor, doors, entrance, steps } = standOf(city, pl, look);
+    buildings.push({ plotId: pl.id, footprint: pl.footprint, base, plinth: floor - base, ...look, doors, entrance, steps });
   }
   buildings.sort((a, b) => (a.plotId < b.plotId ? -1 : a.plotId > b.plotId ? 1 : 0));
 
@@ -234,10 +384,19 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     const eb = boxOf(e.pts);
     if (!overlaps(eb, box)) continue;
     const name = e.streetId !== undefined ? ctx.streetName.get(e.streetId) ?? null : null;
-    const pts = e.bridge ? e.pts : resample(e.pts, box, ROAD_STEP);
+    const pts = e.bridge ? e.pts : resample(e.pts, grid, ROAD_STEP);
     const dk = e.bridge ? deckHeight(city, e.pts) : 0;
     const zs = pts.map((p) => (e.bridge ? dk : surface(p)));
-    roads.push({ pts, z: zs, width: e.width, pavement: PAVEMENT[e.cls], bridge: e.bridge, name });
+    const pavement = PAVEMENT[e.cls];
+    const sides = (off: number): { left: number[]; right: number[] } => ({ left: edgeHeights(pts, zs, off, surface), right: edgeHeights(pts, zs, -off, surface) });
+    const half = e.width / 2, out = half + pavement;
+    const edgeZ = e.bridge ? null : sides(half), kerbZ = e.bridge || pavement === 0 ? null : sides(out);
+    if (edgeZ) {
+      const strips: Strip[] = [{ off0: -half, z0: edgeZ.right, off1: 0, z1: zs, lift: ROAD_LIFT }, { off0: 0, z0: zs, off1: half, z1: edgeZ.left, lift: ROAD_LIFT }];
+      if (kerbZ) strips.push({ off0: half, z0: edgeZ.left, off1: out, z1: kerbZ.left, lift: PAVEMENT_LIFT }, { off0: -out, z0: kerbZ.right, off1: -half, z1: edgeZ.right, lift: PAVEMENT_LIFT });
+      settle(pts, strips, surface);
+    }
+    roads.push({ pts, z: zs, width: e.width, pavement, cls: e.cls, bridge: e.bridge, name, edgeZ, kerbZ });
     if (name === null) continue;
     for (const nid of e.a === e.b ? [e.a] : [e.a, e.b]) {
       const p = ctx.roadNodes.get(nid);
@@ -254,7 +413,7 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     if (e.tunnel || !overlaps(boxOf(e.pts), box)) continue;
     const dk = e.bridge ? deckHeight(city, e.pts) : 0;
     for (const run of clipRuns(e.pts, c, radius)) {
-      const pts = e.bridge ? run : resample(run, box, ROAD_STEP);
+      const pts = e.bridge ? run : resample(run, grid, ROAD_STEP);
       lines.push({ kind: 'rail', pts, z: pts.map((p) => (e.bridge ? dk : surface(p))) });
     }
   }
@@ -263,8 +422,11 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     for (const r of transit.routes) {
       if (r.mode !== 'tram') continue;
       for (const run of clipRuns(r.track, c, radius)) {
-        const pts = resample(run, box, ROAD_STEP);
-        lines.push({ kind: 'tram', pts, z: pts.map((p) => surface(p)) });
+        const pts = resample(run, grid, ROAD_STEP);
+        // the track lies on a road that follows the ground across it: take the higher rail's ground
+        const zs = pts.map((p) => surface(p));
+        const left = edgeHeights(pts, zs, HALF_TRAM, surface), right = edgeHeights(pts, zs, -HALF_TRAM, surface);
+        lines.push({ kind: 'tram', pts, z: zs.map((h, i) => Math.max(h, left[i], right[i])) });
       }
     }
   }
@@ -292,5 +454,5 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     }
   }
 
-  return { centre: { x: c.x, y: c.y }, radius, ground: { x0: box.minX, y0: box.minY, step: GROUND_STEP, n, z }, buildings, roads, lines, water, markers };
+  return { centre: { x: c.x, y: c.y }, radius, ground: { x0, y0, step: GROUND_STEP, n, z }, buildings, roads, lines, water, markers };
 }

@@ -146,7 +146,8 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
       g.setAttribute('position', new THREE.Float32BufferAttribute([1.6, 0, 0, -1.1, 0, -1.3, -0.3, 0, 0, 1.6, 0, 0, -0.3, 0, 0, -1.1, 0, 1.3], 3));
       return g;
     })();
-    const arrowMat = new THREE.MeshBasicMaterial({ color: '#ffd23a', side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4, fog: false });
+    // drawn over everything: the road follows the ground across it, and would swallow a wing of a flat arrow
+    const arrowMat = new THREE.MeshBasicMaterial({ color: '#ffd23a', side: THREE.DoubleSide, depthTest: false, depthWrite: false, fog: false });
 
     let group: ThreeNs.Group | null = null;
     let arrowMeshes: ThreeNs.Mesh[] = [];
@@ -177,7 +178,7 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
       labelHeading = heading;
       const pl = placeLabel(city, { ...cur, heading });
       const sides = [pl.left ? `left ${pl.left}` : '', pl.right ? `right ${pl.right}` : ''].filter((x) => x !== '').join(' · ');
-      labelEl.textContent = `${pl.street ?? 'Unnamed road'}${sides ? ` — ${sides}` : ''}`;
+      labelEl.textContent = `${pl.street ?? (pl.path ? 'Footpath' : 'Unnamed road')}${sides ? ` — ${sides}` : ''}`;
     };
     const setLook = (h: number, p: number): void => {
       heading = h;
@@ -213,6 +214,7 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
       roadBtn.hidden = !cur.open;
       arrowMeshes = steps.map((s) => {
         const m = new THREE.Mesh(arrowGeo, arrowMat);
+        m.renderOrder = 1;
         m.position.set(cur.pos.x + Math.cos(s.heading) * ARROW_AHEAD, arrowHeight(city, sc.ground, cur, s, ARROW_AHEAD), cur.pos.y + Math.sin(s.heading) * ARROW_AHEAD);
         m.rotation.y = -s.heading; // local +X (the arrow's tip) to (cos h, 0, sin h)
         m.renderOrder = 2;

@@ -1,4 +1,5 @@
 import type { Vec2 } from '../core/geom';
+import type { RoadClass } from '../model/types';
 
 /** An eye position on the road graph. */
 export interface Viewpoint {
@@ -16,7 +17,8 @@ export interface Viewpoint {
 /** A step the viewer can take. `heading` is the direction to show its arrow in; `to.heading` is the way of travel on arrival. */
 export interface Step { to: Viewpoint; heading: number; streetName: string | null }
 /** `left` / `right` are the number ranges of the plots on that side (e.g. "1–15"), or null. */
-export interface PlaceLabel { street: string | null; left: string | null; right: string | null }
+/** `path`: on a footpath without a street. */
+export interface PlaceLabel { street: string | null; left: string | null; right: string | null; path: boolean }
 
 export type Roof = 'flat' | 'pitched' | 'hipped';
 /** One building in a scene. `height` is the wall height to the eaves (storeys × storey height); the roof is drawn on top. */
@@ -25,7 +27,7 @@ export interface SceneBuilding {
   footprint: Vec2[];
   /** Ground at the lowest footprint corner. */
   base: number;
-  /** Highest corner − base: the plinth the wall stands on so it neither floats nor sinks. */
+  /** Floor − base: the walls run down this far below the floor, so they never float. */
   plinth: number;
   height: number;
   storeys: number;
@@ -33,16 +35,33 @@ export interface SceneBuilding {
   /** #rrggbb */
   wall: string;
   roofColour: string;
-  windows: { perStorey: number };
-  /** Doors on the front (footprint edge 0→1), labelled with the house or close number from the plot's address ('' if it has none). */
-  doors: { at: Vec2; label: string }[];
+  /** `perStorey` windows on the front, `spacing` metres apart along any wall; both 0 for blank walls. */
+  windows: { perStorey: number; spacing: number };
+  /** Doors on the front (footprint edge 0→1), labelled with the house or close number from the plot's address ('' if it has
+   * none). `z` is the drawn ground at the door. */
+  doors: { at: Vec2; label: string; z: number }[];
+  /** The one door is a large loading door (warehouses). */
+  loading: boolean;
+  steps: SceneSteps[];
   /** Business name on a shop front; at a station entrance, the station's name. */
   sign: string | null;
   /** A station's way in: where its doorway is, the word over it, and (in a scene) the ground at the door. */
   entrance: { at: Vec2; label: 'SUBWAY' | 'RAILWAY'; z?: number } | null;
 }
-/** `z` is per point: ground, or the deck height on a bridge. */
-export interface SceneRoad { pts: Vec2[]; z: number[]; width: number; pavement: number; bridge: boolean; name: string | null }
+/**
+ * Steps from the floor out of a door: `count` treads, the first level with the floor and each next one `rise` lower and
+ * `tread` further out. `at` is the door, `z` the drawn ground there.
+ */
+export interface SceneSteps { at: Vec2; z: number; width: number; count: number; rise: number; tread: number }
+/**
+ * `z` is per point: ground, or the deck height on a bridge. `edgeZ` is the drawn ground at both edges of the carriageway
+ * (null on a bridge) and `kerbZ` at the pavement's outer edge (null on a bridge or without a pavement). Left is +normal.
+ */
+export interface SceneRoad {
+  pts: Vec2[]; z: number[]; width: number; pavement: number; cls: RoadClass; bridge: boolean; name: string | null;
+  edgeZ: { left: number[]; right: number[] } | null;
+  kerbZ: { left: number[]; right: number[] } | null;
+}
 export interface SceneLine { kind: 'rail' | 'tram'; pts: Vec2[]; z: number[] }
 /** `entrance`: an underground station's marker at its door; the building there is what is drawn. */
 export interface SceneMarker { kind: 'station' | 'tram_stop' | 'bus_stop' | 'street_sign'; at: Vec2; z: number; text: string; entrance?: true }
