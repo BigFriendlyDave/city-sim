@@ -41,7 +41,7 @@ const HALF_TRACK = { rail: 1.2, tram: 0.7 } as const;
 /** A garden fence runs this far behind the pavement. */
 const BEHIND = 0.4;
 /** Front gardens this deep or more (wall to pavement) have a low wall; from HEDGE_FROM, a hedge or a wall. */
-const WALL_FROM = 1.5, HEDGE_FROM = 2.5;
+const WALL_FROM = 1, HEDGE_FROM = 2.5;
 /** A street's houses keep to its kind of fence this often. */
 const AS_THE_STREET = 0.8;
 /** A fence's line keeps this clear of roads, pavements, tracks, water and buildings: 0.3 m and a hair. */

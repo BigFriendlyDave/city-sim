@@ -293,6 +293,9 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
     };
     canvas.addEventListener('pointerup', endDrag);
     canvas.addEventListener('pointercancel', endDrag);
+    // a phone takes the GPU away when the page is left for another app; three sets itself up again when it is back, but
+    // nothing draws until asked. (The canvas goes with the view, so there is nothing to take off.)
+    canvas.addEventListener('webglcontextrestored', schedule);
     window.addEventListener('resize', resize);
 
     teardown = (): void => {

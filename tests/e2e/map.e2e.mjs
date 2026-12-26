@@ -1197,6 +1197,43 @@ try {
   await page.waitForFunction((n) => window.__debug.streetView.frames > n, f1, { timeout: 10000 });
   const afterUp = await svVp();
   assert(afterUp.edgeId !== after.edgeId || Math.abs(afterUp.s - after.s) > 5, 'the up key steps');
+  // a phone takes the GPU away when the page is left for another app: once it is back, the view redraws by itself
+  const shot = async () => (await page.screenshot({ clip: { x: 0, y: 200, width: 1280, height: 500 } })).toString('base64');
+  const unlike = (a, b) => page.evaluate(async ([a, b]) => {
+    const pixels = async (s) => {
+      const img = new Image();
+      img.src = 'data:image/png;base64,' + s;
+      await img.decode();
+      const c = document.createElement('canvas');
+      c.width = img.width; c.height = img.height;
+      const g = c.getContext('2d');
+      g.drawImage(img, 0, 0);
+      return g.getImageData(0, 0, c.width, c.height).data;
+    };
+    const [p, q] = [await pixels(a), await pixels(b)];
+    let n = 0;
+    for (let i = 0; i < p.length; i += 4) if (Math.abs(p[i] - q[i]) + Math.abs(p[i + 1] - q[i + 1]) + Math.abs(p[i + 2] - q[i + 2]) > 24) n++;
+    return n / (p.length / 4);
+  }, [a, b]);
+  await frames(page);
+  const seen = await shot();
+  const lostAt = await page.evaluate(async () => {
+    const gl = document.querySelector('#streetview canvas').getContext('webgl2');
+    const loss = gl.getExtension('WEBGL_lose_context');
+    const gone = new Promise((r) => gl.canvas.addEventListener('webglcontextlost', r, { once: true }));
+    loss.loseContext();
+    await gone;
+    // restoring is refused from within the loss's own event
+    await new Promise((r) => setTimeout(r, 100));
+    const n = window.__debug.streetView.frames;
+    loss.restoreContext();
+    return n;
+  });
+  await page.waitForFunction((n) => window.__debug.streetView.frames > n, lostAt, { timeout: 10000 });
+  await frames(page);
+  const changed = await unlike(seen, await shot());
+  assert(changed < 0.02, `after the graphics context comes back the picture is as it was (${(changed * 100).toFixed(1)}% differs)`);
+  console.log('street view redraws after losing the graphics context');
   // walking does not pile up on the GPU: textures stay the shared ones and the signs in view, geometries what is drawn
   const step = async () => {
     const before = await svVp();

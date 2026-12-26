@@ -212,7 +212,7 @@ describe('fences', () => {
       const plot = indexOf(city).byId.get(f.plotId)!;
       expect(HOUSES).toContain(plot.type);
       const { line, reach, gap } = frontage(city, plot);
-      expect(gap).toBeGreaterThanOrEqual(1.5);
+      expect(gap).toBeGreaterThanOrEqual(1);
       if (gap < 2.5) expect(f.kind).toBe('wall');
       seen.add(f.kind);
       // 0.4 m behind the pavement, following the bends (further out only at the mitre of a bend)
@@ -251,12 +251,70 @@ describe('fences', () => {
       for (const t of streets.values()) { same += Math.max(t.hedge, t.wall); kinds += t.hedge + t.wall; }
     }
     const share = Object.fromEntries(Object.keys(all).map((k) => [k, (fenced[k] ?? 0) / all[k]]));
-    console.log('houses', all, 'share with a fence', share);
     expect(share.terrace).toBeGreaterThanOrEqual(0.6);
     for (const k of ['semi', 'detached', 'villa']) expect(share[k], k).toBeGreaterThanOrEqual(0.9);
     expect(same / kinds).toBeGreaterThan(0.72);
     expect(same / kinds).toBeLessThan(0.93);
   }, 60_000);
+
+  it('seldom leave a terrace with a fence between two that have none', () => {
+    let fenced = 0, lone = 0;
+    for (const { city, scenes } of cases) {
+      // the terraces down each side of each street, in order
+      const rows = new Map<string, Plot[]>();
+      for (const p of city.plots) {
+        const k = `${p.streetId}|${p.side}`;
+        const l = rows.get(k);
+        if (l) l.push(p); else rows.set(k, [p]);
+      }
+      for (const l of rows.values()) l.sort((a, b) => a.s0 - b.s0);
+      const counted = new Set<string>();
+      for (const s of scenes) {
+        const has = fencesOf(s);
+        const seen = new Set(s.buildings.map((b) => b.plotId));
+        for (const b of s.buildings) {
+          const plot = indexOf(city).byId.get(b.plotId)!;
+          if (plot.type !== 'terrace' || !has.has(plot.id) || counted.has(plot.id)) continue;
+          const row = rows.get(`${plot.streetId}|${plot.side}`)!, i = row.indexOf(plot);
+          const beside = [row[i - 1], row[i + 1]];
+          if (!beside.every((q) => q && seen.has(q.id))) continue;
+          counted.add(plot.id);
+          fenced++;
+          if (beside.every((q) => !has.has(q.id))) lone++;
+        }
+      }
+    }
+    expect(fenced).toBeGreaterThan(300);
+    expect(lone / fenced).toBeLessThan(0.05);
+  }, 60_000);
+
+  it('never block the doorway of a building that has no fence of its own', () => {
+    let doors = 0, near = 0;
+    for (const { city, scenes } of cases) for (const s of scenes) {
+      const points = new SpatialGrid<Vec2>(city.size, 20);
+      for (const f of s.fences) for (const q of along(f.pts, 0.1)) points.insert(q, { minX: q.x, minY: q.y, maxX: q.x, maxY: q.y });
+      for (const b of s.buildings) {
+        const type = indexOf(city).byId.get(b.plotId)!.type;
+        if (HOUSES.includes(type)) continue;
+        const F = b.footprint, l = dist(F[0], F[1]);
+        let nx = (F[1].y - F[0].y) / l, ny = -(F[1].x - F[0].x) / l;
+        const c = mean(F);
+        if (nx * (F[0].x - c.x) + ny * (F[0].y - c.y) < 0) { nx = -nx; ny = -ny; }
+        // every door, and a station's way in: 4 m out of it, 1.4 m wide
+        for (const at of [...b.doors.map((d) => d.at), ...(b.entrance ? [b.entrance.at] : [])]) {
+          const way = [at, { x: at.x + nx * 4, y: at.y + ny * 4 }];
+          for (const q of points.query(around(at, 6))) {
+            const d = projectToPolyline(way, q).dist;
+            expect(d, `${type} ${b.plotId}`).toBeGreaterThanOrEqual(0.69);
+            if (d < 6) near++;
+          }
+          doors++;
+        }
+      }
+    }
+    expect(doors).toBeGreaterThan(1000);
+    expect(near).toBeGreaterThan(300);
+  }, 120_000);
 
   it('keep 0.3 m clear of every road, track and building', () => {
     let n = 0;
@@ -315,7 +373,6 @@ describe('fences', () => {
         }
       }
     }
-    console.log(`gates ${gates}, with a fence both sides ${both}, centred ${centred}; steps checked ${stepped}`);
     expect(gates).toBeGreaterThan(300);
     expect(stepped).toBeGreaterThan(100);
     expect(both).toBeGreaterThan(gates * 0.6);
@@ -325,7 +382,9 @@ describe('fences', () => {
   it('meet their neighbours without overlapping them, on the drawn ground', () => {
     let points = 0;
     for (const { city, scenes } of cases) for (const s of scenes.slice(0, 16)) {
-      const grid = new SpatialGrid<{ q: Vec2; f: number; inner: boolean }>(city.size, 20);
+      // cells as small as what is looked for, or each point is compared with thousands
+      const grid = new Map<string, { q: Vec2; f: number; inner: boolean }[]>();
+      const cell = (v: number): number => Math.floor(v / 0.2);
       const all: { q: Vec2; f: number; inner: boolean }[] = [];
       for (const [i, f] of s.fences.entries()) {
         expect(f.pts.length).toBeGreaterThanOrEqual(2);
@@ -335,13 +394,16 @@ describe('fences', () => {
         for (const q of along(f.pts, 0.1)) {
           const e = { q, f: i, inner: dist(q, f.pts[0]) > 0.6 && dist(q, f.pts[f.pts.length - 1]) > 0.6 };
           all.push(e);
-          grid.insert(e, { minX: q.x, minY: q.y, maxX: q.x, maxY: q.y });
+          const key = `${cell(q.x)},${cell(q.y)}`, l = grid.get(key);
+          if (l) l.push(e); else grid.set(key, [e]);
         }
       }
       for (const a of all) {
         if (!a.inner) continue;
         points++;
-        for (const b of grid.query(around(a.q, 0.2))) if (b.f !== a.f) expect(dist(a.q, b.q), `${s.fences[a.f].plotId} / ${s.fences[b.f].plotId}`).toBeGreaterThan(0.2);
+        for (const i of [-1, 0, 1]) for (const j of [-1, 0, 1]) for (const b of grid.get(`${cell(a.q.x) + i},${cell(a.q.y) + j}`) ?? []) {
+          if (b.f !== a.f) expect(dist(a.q, b.q), `${s.fences[a.f].plotId} / ${s.fences[b.f].plotId}`).toBeGreaterThan(0.2);
+        }
       }
     }
     expect(points).toBeGreaterThan(5000);

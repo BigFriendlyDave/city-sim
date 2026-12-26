@@ -486,7 +486,7 @@ describe('trees and fences', () => {
         }
       }
       // as thick as said, on a straight run
-      const run = vs.filter((v) => v.z > (kind === 'hedge' ? 19 : 29) && v.z < (kind === 'hedge' ? 21 : 30.5) && v.x > 0.5 === false);
+      const run = vs.filter((v) => v.z > (kind === 'hedge' ? 19 : 29) && v.z < (kind === 'hedge' ? 21 : 30.5) && v.x <= 0.5);
       const across = run.map((v) => v.z);
       expect(Math.max(...across) - Math.min(...across)).toBeCloseTo(thick, 3);
     }

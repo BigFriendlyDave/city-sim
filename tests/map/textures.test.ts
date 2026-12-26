@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { disposeObject, sceneToObject } from '../../src/map/street3d';
-import { makeKit, makeSky, WINDOW } from '../../src/map/textures';
+import { keptPixels, makeKit, makeSky, WINDOW } from '../../src/map/textures';
 import { PAVEMENT_LIFT, ROAD_LIFT } from '../../src/street/scene';
 import type { Scene, SceneBuilding, SceneRoad } from '../../src/street/types';
 
@@ -371,23 +371,46 @@ describe('a narrow front', () => {
 });
 
 describe('the pixels', () => {
-  it('are drawn once while a kit lives, and let go with it', () => {
-    const data = (): { d: Uint8Array; kit: { dispose(): void } } => {
+  type Data = { data: Uint8Array };
+  const bytesOf = (m: THREE.Material): Uint8Array => ((m as THREE.MeshLambertMaterial).map!.image as unknown as Data).data;
+
+  it('are drawn once and kept for the page: a second opening redraws nothing, and the GPU textures still go', () => {
+    const open = () => {
       const kit = makeKit(THREE);
       const g = sceneToObject(THREE, builtFrom, kit);
-      const d = ((part(g, 'carriageway')!.material as THREE.MeshLambertMaterial).map!.image as unknown as { data: Uint8Array }).data;
+      const map = (part(g, 'carriageway')!.material as THREE.MeshLambertMaterial).map!;
       disposeObject(g);
-      return { d, kit };
+      return { d: (map.image as unknown as Data).data, map, kit };
     };
-    const a = data(), b = data();
+    const a = open(), b = open();
     expect(b.d).toBe(a.d);
+    let freed = 0;
+    a.map.addEventListener('dispose', () => freed++);
     a.kit.dispose();
     b.kit.dispose();
-    const c = data();
-    expect(c.d).not.toBe(a.d);
-    expect(c.d).toEqual(a.d);
+    expect(freed).toBe(1);
+    const c = open();
+    expect(c.map).not.toBe(a.map);
+    expect(c.d).toBe(a.d);
     c.kit.dispose();
   });
+
+  it('are kept up to 10 MB, the ones used longest ago let go first', () => {
+    const kit = makeKit(THREE), hold = kit.hold();
+    // every window there is: three surfaces at six widths and five heights, a quarter of a megabyte each
+    const all = (['brick', 'stone', 'render'] as const).flatMap((s) => [2, 2.5, 3, 3.75, 5, 6.5].flatMap((w) => [3, 3.5, 4.2, 5, 11].map((h) => [s, w, h] as const)));
+    const first = all.map(([s, w, h]) => bytesOf(hold.windows(s, '#a35c45', w, h)));
+    kit.dispose();
+    expect(keptPixels()).toBeLessThanOrEqual(10 * 1024 * 1024);
+    expect(keptPixels()).toBeGreaterThan(8 * 1024 * 1024);
+    const again = makeKit(THREE), h2 = again.hold();
+    const [ls, lw, lh] = all[all.length - 1], [fs, fw, fh] = all[0];
+    expect(bytesOf(h2.windows(ls, '#a35c45', lw, lh))).toBe(first[all.length - 1]);
+    const redrawn = bytesOf(h2.windows(fs, '#a35c45', fw, fh));
+    expect(redrawn).not.toBe(first[0]);
+    expect(redrawn).toEqual(first[0]);
+    again.dispose();
+  }, 60_000);
 });
 
 describe('sky', () => {

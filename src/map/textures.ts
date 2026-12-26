@@ -124,8 +124,30 @@ function pattern(kind: Surface, w: number, h: number): Pattern {
   }
 }
 
-/** The pixels drawn so far: they are always the same, so each is drawn once while a view is open. */
+/**
+ * The pixels drawn so far, the longest unused first. They are always the same, and drawing them is much of the time a
+ * view takes to open, so they are kept for the page's life, up to KEEP bytes; each kit makes and frees its own textures.
+ */
 const drawn = new Map<string, Uint8Array>();
+const KEEP = 10 * 1024 * 1024;
+let kept = 0;
+export const keptPixels = (): number => kept;
+
+function keep(key: string, draw: () => Uint8Array): Uint8Array {
+  let data = drawn.get(key);
+  if (data) drawn.delete(key);
+  else {
+    data = draw();
+    kept += data.length;
+  }
+  drawn.set(key, data);
+  for (const [k, d] of drawn) {
+    if (kept <= KEEP) break;
+    drawn.delete(k);
+    kept -= d.length;
+  }
+  return data;
+}
 
 function pixels(width: number, height: number, at: (u: number, v: number) => Px): Uint8Array {
   const data = new Uint8Array(width * height * 4);
@@ -142,8 +164,7 @@ function pixels(width: number, height: number, at: (u: number, v: number) => Px)
 }
 
 function dataTexture(THREE: Three, key: string, width: number, height: number, at: () => (u: number, v: number) => Px): ThreeNs.DataTexture {
-  let data = drawn.get(key);
-  if (!data) { data = pixels(width, height, at()); drawn.set(key, data); }
+  const data = keep(key, () => pixels(width, height, at()));
   const t = new THREE.DataTexture(data, width, height);
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.magFilter = THREE.LinearFilter;
@@ -388,7 +409,6 @@ export function makeKit(THREE: Three): Kit {
       for (const h of held.values()) { h.material.dispose(); h.texture?.dispose(); }
       for (const m of materials.values()) m.dispose();
       for (const t of textures.values()) t.dispose();
-      drawn.clear();
       held.clear();
       materials.clear();
       textures.clear();
