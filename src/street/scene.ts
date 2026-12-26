@@ -29,7 +29,7 @@ const TREAD = 0.28, TREAD_MIN = 0.15;
 /** No steps at a door closer to a station's way in than this plus half the steps' width: its doorway stays clear. */
 const WAY_CLEAR = 0.8;
 /** How far above its heights a carriageway and a pavement are drawn (m), and the least either may stand above the ground. */
-export const ROAD_LIFT = 0.1, PAVEMENT_LIFT = 0.18;
+export const ROAD_LIFT = 0.1, PAVEMENT_LIFT = ROAD_LIFT + 0.12;
 const CLEARANCE = 0.05;
 /** Half the width of a tram track. */
 const HALF_TRAM = 0.7;

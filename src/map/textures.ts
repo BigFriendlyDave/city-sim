@@ -1,0 +1,410 @@
+// The street view's textures, drawn in code, and the kit that holds them and the materials for as long as a view is
+// open. No image files and, but for signs, no document: a surface is a data texture, so it exists in Node too.
+import type * as ThreeNs from 'three';
+import { makeRng } from '../core/rng';
+
+type Three = typeof ThreeNs;
+
+const hasDocument = (): boolean => typeof document !== 'undefined';
+
+/*
+ * A pixel is [r, g, b, a]: a fixed colour (sRGB 0-255) plus `a` (0-1) of whatever colour the material has, so frames
+ * and glass keep their own colours and the rest is tinted. The two parts add, so mipmaps average them exactly.
+ */
+type Px = [number, number, number, number];
+/** Colour at (x, y) metres on a w by h metre tile, y upwards; every pattern wraps round the tile. */
+type Pattern = (x: number, y: number) => Px;
+
+export type Surface = 'brick' | 'stone' | 'render' | 'metal' | 'slate' | 'tile' | 'flat' | 'grass' | 'tarmac' | 'paving' | 'gravel';
+/** The size in metres of each surface's repeating tile. */
+const TILE: Record<Surface, [number, number]> = {
+  brick: [1.8, 1.2], stone: [2.4, 1.8], render: [2, 2], metal: [2.4, 2.4], slate: [2, 2], tile: [2, 2], flat: [4, 4],
+  grass: [16, 16], tarmac: [4, 4], paving: [2.4, 1.8], gravel: [2, 2],
+};
+
+const tint = (a: number): Px => [0, 0, 0, a];
+
+/** Noise that wraps: `n` by `m` random values over the unit square, blended smoothly. */
+function noise(seed: number, n: number, m = n): (u: number, v: number) => number {
+  const rng = makeRng(seed);
+  const t = Array.from({ length: n * m }, () => rng.next() * 2 - 1);
+  const ease = (f: number): number => f * f * (3 - 2 * f);
+  return (u, v) => {
+    const x = (u - Math.floor(u)) * n, y = (v - Math.floor(v)) * m;
+    const i = Math.floor(x) % n, j = Math.floor(y) % m, a = ease(x - Math.floor(x)), b = ease(y - Math.floor(y));
+    const at = (p: number, q: number): number => t[(q % m) * n + (p % n)];
+    return (at(i, j) * (1 - a) + at(i + 1, j) * a) * (1 - b) + (at(i, j + 1) * (1 - a) + at(i + 1, j + 1) * a) * b;
+  };
+}
+
+/** One random value in [-1, 1) for each unit of a pattern. */
+function units(seed: number): (i: number, j: number) => number {
+  const rng = makeRng(seed);
+  const t = Array.from({ length: 4096 }, () => rng.next() * 2 - 1);
+  return (i, j) => t[((j & 63) << 6) | (i & 63)];
+}
+
+const wrap = (i: number, n: number): number => ((i % n) + n) % n;
+
+/** Courses of blocks about `bw` by `bh` metres, every other course half a block along, with a joint round each. */
+function courses(w: number, h: number, bw: number, bh: number, joint: number, seed: number): (x: number, y: number) => { joint: boolean; v: number; up: number } {
+  // whole blocks, and an even number of courses, so that the tile wraps
+  const n = Math.max(1, Math.round(w / bw)), m = 2 * Math.max(1, Math.round(h / bh / 2));
+  const u = units(seed);
+  return (x, y) => {
+    const row = Math.floor((y / h) * m), up = (y / h) * m - row;
+    const at = (x / w) * n + (row & 1 ? 0.5 : 0), col = Math.floor(at);
+    return { joint: up * (h / m) < joint || (at - col) * (w / n) < joint, v: u(wrap(col, n), wrap(row, m)), up };
+  };
+}
+
+function pattern(kind: Surface, w: number, h: number): Pattern {
+  const fine = noise(11, 64), broad = noise(12, 8), mid = noise(13, 24);
+  switch (kind) {
+    case 'brick': {
+      const at = courses(w, h, 0.225, 0.075, 0.012, 21);
+      return (x, y) => {
+        const c = at(x, y);
+        return c.joint ? [72, 70, 66, 0.82] : tint(0.945 + 0.055 * c.v);
+      };
+    }
+    case 'stone': {
+      const at = courses(w, h, 0.6, 0.3, 0.012, 22);
+      return (x, y) => {
+        const c = at(x, y);
+        return tint(c.joint ? 0.8 : 0.955 + 0.035 * c.v + 0.02 * fine(x / w, y / h));
+      };
+    }
+    case 'render':
+      return (x, y) => tint(0.96 + 0.025 * fine(x / w, y / h) + 0.015 * broad(x / w, y / h));
+    case 'metal': {
+      const ribs = Math.max(1, Math.round(w / 0.3));
+      return (x, y) => {
+        const f = (x / w) * ribs - Math.floor((x / w) * ribs);
+        return tint((f < 0.12 ? 0.84 : f < 0.24 ? 1 : 0.95) + 0.012 * broad(x / w, y / h));
+      };
+    }
+    case 'slate': case 'tile': {
+      const at = courses(w, h, kind === 'slate' ? 0.3 : 0.25, kind === 'slate' ? 0.25 : 0.32, 0.015, 23);
+      return (x, y) => {
+        const c = at(x, y);
+        // the lower edge of each course casts a little shadow on the one below
+        return tint(c.joint ? 0.78 : (c.up > 0.85 ? 0.84 : 0.95) + 0.05 * c.v);
+      };
+    }
+    case 'flat':
+      return (x, y) => tint(0.93 + 0.05 * broad(x / w, y / h) + 0.02 * fine(x / w, y / h));
+    case 'grass': {
+      const tufts = noise(14, 128);
+      return (x, y) => tint(0.91 + 0.04 * broad(x / w, y / h) + 0.03 * mid(x / w, y / h) + 0.05 * tufts(x / w, y / h));
+    }
+    case 'tarmac': {
+      const grit = noise(15, 128);
+      return (x, y) => tint(0.93 + 0.06 * grit(x / w, y / h) + 0.02 * broad(x / w, y / h));
+    }
+    case 'paving': {
+      const at = courses(w, h, 0.8, 0.6, 0.012, 24);
+      return (x, y) => {
+        const c = at(x, y);
+        return tint(c.joint ? 0.84 : 0.965 + 0.025 * c.v + 0.01 * fine(x / w, y / h));
+      };
+    }
+    case 'gravel': {
+      const stones = noise(16, 64);
+      return (x, y) => tint(0.91 + 0.09 * stones(x / w, y / h));
+    }
+  }
+}
+
+/** The pixels drawn so far: they are always the same, so each is drawn once, however many views are opened. */
+const drawn = new Map<string, Uint8Array>();
+
+function pixels(width: number, height: number, at: (u: number, v: number) => Px): Uint8Array {
+  const data = new Uint8Array(width * height * 4);
+  // row 0 is v = 0, the bottom
+  for (let j = 0; j < height; j++) for (let i = 0; i < width; i++) {
+    const [r, g, b, a] = at((i + 0.5) / width, (j + 0.5) / height);
+    const k = (j * width + i) * 4;
+    data[k] = r;
+    data[k + 1] = g;
+    data[k + 2] = b;
+    data[k + 3] = Math.round(255 * Math.min(1, a));
+  }
+  return data;
+}
+
+function dataTexture(THREE: Three, key: string, width: number, height: number, at: () => (u: number, v: number) => Px): ThreeNs.DataTexture {
+  let data = drawn.get(key);
+  if (!data) { data = pixels(width, height, at()); drawn.set(key, data); }
+  const t = new THREE.DataTexture(data, width, height);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.magFilter = THREE.LinearFilter;
+  t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.generateMipmaps = true;
+  t.anisotropy = 4;
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.userData = { kit: true };
+  t.needsUpdate = true;
+  return t;
+}
+
+/** A plain surface, repeating: its UVs are metres. */
+function surfaceTexture(THREE: Three, kind: Surface): ThreeNs.DataTexture {
+  const [w, h] = TILE[kind];
+  const t = dataTexture(THREE, kind, 256, 256, () => {
+    const at = pattern(kind, w, h);
+    return (u, v) => at(u * w, v * h);
+  });
+  t.repeat.set(1 / w, 1 / h);
+  return t;
+}
+
+/** Where a window is in its cell, as shares of the cell: a cell is one window's width of wall, one storey high. */
+export const WINDOW = { u0: 0.25, u1: 0.75, v0: 0.31, v1: 0.77 };
+/** The share of a cell, from the bottom, that is plain wall: what plinths and walls behind doors are drawn with. */
+export const PLAIN_V = 0.25;
+/** Cell sizes a window texture is drawn for; a wall takes the nearest, so it is stretched only a little. */
+const CELL_W = [2, 2.5, 3, 3.75, 5, 6.5], CELL_H = [3, 3.5, 4.2, 5, 11];
+const nearest = (list: number[], v: number): number => list.reduce((a, b) => (Math.abs(b - v) < Math.abs(a - v) ? b : a));
+const FRAME: Px = [214, 210, 198, 0], SILL: Px = [190, 186, 174, 0];
+const glass = (f: number): Px => [Math.round(40 + 92 * f), Math.round(52 + 104 * f), Math.round(66 + 112 * f), 0];
+
+/** One window cell, w by h metres: the surface, and in it a window with its frame, sill and glass. */
+function windowTexture(THREE: Three, kind: Surface, w: number, h: number): ThreeNs.DataTexture {
+  const { u0, u1, v0, v1 } = WINDOW;
+  const fu = 0.07 / w, fv = 0.07 / h, sill = 0.1 / h, lip = 0.07 / w, bar = 0.025;
+  const panes = (u1 - u0) * w > 0.9;
+  const t = dataTexture(THREE, `${kind}|${w}|${h}`, 256, 256, () => {
+    const wall = pattern(kind, w, h);
+    return (u, v) => {
+    if (u >= u0 - lip && u < u1 + lip && v >= v0 - sill && v < v0) return SILL;
+    if (u >= u0 && u < u1 && v >= v0 && v < v1) {
+      if (u < u0 + fu || u >= u1 - fu || v < v0 + fv || v >= v1 - fv) return FRAME;
+      if (panes && Math.abs(u - (u0 + u1) / 2) < bar / w) return FRAME;
+      if (Math.abs(v - (v0 + (v1 - v0) * 0.68)) < bar / h) return FRAME;
+      return glass((v - v0) / (v1 - v0));
+    }
+    const px = wall(u * w, v * h);
+    // the lintel's shadow
+    if (u >= u0 && u < u1 && v >= v1 && v < v1 + 0.08 / h) return [px[0], px[1], px[2], px[3] * 0.84];
+    return px;
+    };
+  });
+  t.userData.windows = true;
+  return t;
+}
+
+/** A front door: a pale frame round a panelled door of the material's colour, with a light over it. */
+function doorTexture(THREE: Three): ThreeNs.DataTexture {
+  return dataTexture(THREE, 'door', 64, 128, () => (u, v) => {
+    if (u < 0.08 || u >= 0.92 || v >= 0.96) return FRAME;
+    if (v >= 0.82) return v < 0.85 ? FRAME : glass((v - 0.85) / 0.11);
+    if (u >= 0.72 && u < 0.82 && v >= 0.45 && v < 0.49) return [196, 170, 110, 0];
+    const panel = u >= 0.2 && u < 0.8 && ((v >= 0.08 && v < 0.38) || (v >= 0.54 && v < 0.75));
+    return tint(panel ? 0.72 : 1);
+  });
+}
+
+/** A loading door: a pale frame round a roller shutter of the material's colour. */
+function shutterTexture(THREE: Three): ThreeNs.DataTexture {
+  return dataTexture(THREE, 'shutter', 128, 128, () => (u, v) => {
+    if (u < 0.03 || u >= 0.97 || v >= 0.96) return SILL;
+    return tint(v * 20 - Math.floor(v * 20) < 0.2 ? 0.7 : 1);
+  });
+}
+
+/** The word over a station's way in, its name under it. Colours: the subway loop's orange, the map's station blue. */
+export const ENTRANCE_COLOUR = { SUBWAY: '#e8731a', RAILWAY: '#2f5d8c' } as const;
+export const SIGN_ASPECT = 8 / 3;
+
+function canvasTexture(THREE: Three, width: number, height: number, draw: (g: CanvasRenderingContext2D) => void): ThreeNs.Texture | null {
+  if (!hasDocument()) return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const g = canvas.getContext('2d');
+  if (!g) return null;
+  draw(g);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.userData = { kit: true };
+  return tex;
+}
+
+/** Sign text on a plain panel. Null when there is no document (Node). */
+function textTexture(THREE: Three, text: string): ThreeNs.Texture | null {
+  return canvasTexture(THREE, 256, 64, (g) => {
+    g.fillStyle = '#f3efe2';
+    g.fillRect(0, 0, 256, 64);
+    g.fillStyle = '#1b1b1b';
+    g.font = 'bold 28px sans-serif';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillText(text, 128, 34, 240);
+  });
+}
+
+function entranceTexture(THREE: Three, label: keyof typeof ENTRANCE_COLOUR, name: string): ThreeNs.Texture | null {
+  const t = canvasTexture(THREE, 512, 512 / SIGN_ASPECT, (g) => {
+    g.fillStyle = ENTRANCE_COLOUR[label];
+    g.fillRect(0, 0, 512, 512 / SIGN_ASPECT);
+    g.fillStyle = '#ffffff';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.font = 'bold 96px sans-serif';
+    g.fillText(label, 256, 76, 480);
+    g.font = 'bold 48px sans-serif';
+    g.fillText(name.replace(/\s(subway station|Station)$/, ''), 256, 154, 480);
+  });
+  if (t) t.anisotropy = 4;
+  return t;
+}
+
+/** Makes a material show a texture's fixed colour plus its share of the material's colour. */
+function tinted(m: ThreeNs.Material): void {
+  m.onBeforeCompile = (shader): void => {
+    shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', '#ifdef USE_MAP\n  vec4 t = texture2D( map, vMapUv );\n  diffuseColor.rgb = t.rgb + t.a * diffuseColor.rgb;\n#endif');
+  };
+  m.customProgramCacheKey = (): string => 'tinted';
+}
+
+/** What one scene uses of a kit that belongs to it alone: a building's own colours and its signs. */
+export interface Hold {
+  wall(surface: Surface, colour: string): ThreeNs.Material;
+  /** A wall with windows, `cw` by `ch` metres a cell; its UVs count cells. */
+  windows(surface: Surface, colour: string, cw: number, ch: number): ThreeNs.Material;
+  roof(surface: Surface, colour: string): ThreeNs.Material;
+  sign(text: string): ThreeNs.Material;
+  entrance(label: keyof typeof ENTRANCE_COLOUR, name: string): ThreeNs.Material;
+  /** A name floating over a marker; null without a document. */
+  sprite(text: string): ThreeNs.SpriteMaterial | null;
+  /** The scene has gone: what nothing else holds is freed. */
+  release(): void;
+}
+
+export interface Kit {
+  /** A lit material that every scene shares. */
+  plain(colour: string, opts?: { offset?: number; surface?: Surface }): ThreeNs.Material;
+  door(colour: string): ThreeNs.Material;
+  shutter(colour: string): ThreeNs.Material;
+  hold(): Hold;
+  /** Textures alive: those every view shares, and the signs held for scenes. */
+  counts(): { shared: number; held: number };
+  dispose(): void;
+}
+
+/** Every material and texture of one street view. Nothing is made until a scene asks for it. */
+export function makeKit(THREE: Three): Kit {
+  const textures = new Map<string, ThreeNs.Texture>();
+  const materials = new Map<string, ThreeNs.Material>();
+  interface Held { material: ThreeNs.Material; texture: ThreeNs.Texture | null; uses: number }
+  const held = new Map<string, Held>();
+
+  const texture = (key: string, make: () => ThreeNs.Texture): ThreeNs.Texture => {
+    let t = textures.get(key);
+    if (!t) { t = make(); textures.set(key, t); }
+    return t;
+  };
+  const surface = (s: Surface): ThreeNs.Texture => texture(s, () => surfaceTexture(THREE, s));
+  const lambert = (colour: string, map: ThreeNs.Texture | null, offset = 0): ThreeNs.Material => {
+    const m = new THREE.MeshLambertMaterial({
+      color: colour, side: THREE.DoubleSide, ...(map ? { map } : {}),
+      ...(offset ? { polygonOffset: true, polygonOffsetFactor: -offset, polygonOffsetUnits: -offset } : {}),
+    });
+    if (map) tinted(m);
+    m.userData = { kit: true };
+    return m;
+  };
+  const shared = (key: string, make: () => ThreeNs.Material): ThreeNs.Material => {
+    let m = materials.get(key);
+    if (!m) { m = make(); materials.set(key, m); }
+    return m;
+  };
+  const flat = (map: ThreeNs.Texture | null, colour: string): ThreeNs.MeshBasicMaterial => {
+    const m = new THREE.MeshBasicMaterial({ color: map ? '#ffffff' : colour, side: THREE.DoubleSide, ...(map ? { map } : {}) });
+    m.userData = { kit: true };
+    return m;
+  };
+
+  const hold = (): Hold => {
+    const mine = new Map<string, Held>();
+    const get = (key: string, make: () => Omit<Held, 'uses'>): Held => {
+      let h = mine.get(key);
+      if (h) return h;
+      h = held.get(key);
+      if (!h) { h = { ...make(), uses: 0 }; held.set(key, h); }
+      h.uses++;
+      mine.set(key, h);
+      return h;
+    };
+    const lit = (key: string, colour: string, map: () => ThreeNs.Texture): ThreeNs.Material => get(key, () => ({ material: lambert(colour, map()), texture: null })).material;
+    return {
+      wall: (s, colour) => lit(`w|${s}|${colour}`, colour, () => surface(s)),
+      windows: (s, colour, cw, ch) => {
+        const w = nearest(CELL_W, cw), h = nearest(CELL_H, ch);
+        return lit(`g|${s}|${w}|${h}|${colour}`, colour, () => texture(`g|${s}|${w}|${h}`, () => windowTexture(THREE, s, w, h)));
+      },
+      roof: (s, colour) => lit(`r|${s}|${colour}`, colour, () => surface(s)),
+      sign: (text) => get(`s|${text}`, () => { const t = textTexture(THREE, text); return { material: flat(t, '#f3efe2'), texture: t }; }).material,
+      // lit from inside: unaffected by the sun
+      entrance: (label, name) => get(`e|${label}|${name}`, () => { const t = entranceTexture(THREE, label, name); return { material: flat(t, ENTRANCE_COLOUR[label]), texture: t }; }).material,
+      sprite: (text) => {
+        if (!hasDocument()) return null;
+        return get(`n|${text}`, () => {
+          const t = textTexture(THREE, text);
+          const m = new THREE.SpriteMaterial(t ? { map: t } : {});
+          m.userData = { kit: true };
+          return { material: m, texture: t };
+        }).material as ThreeNs.SpriteMaterial;
+      },
+      release: () => {
+        for (const [key, h] of mine) {
+          // a disposed kit has freed it already
+          if (held.get(key) !== h || --h.uses > 0) continue;
+          h.material.dispose();
+          h.texture?.dispose();
+          held.delete(key);
+        }
+        mine.clear();
+      },
+    };
+  };
+
+  return {
+    plain: (colour, opts = {}) => shared(`p|${colour}|${opts.offset ?? 0}|${opts.surface ?? ''}`, () => lambert(colour, opts.surface ? surface(opts.surface) : null, opts.offset)),
+    door: (colour) => shared(`d|${colour}`, () => lambert(colour, texture('door', () => doorTexture(THREE)))),
+    shutter: (colour) => shared(`l|${colour}`, () => lambert(colour, texture('shutter', () => shutterTexture(THREE)))),
+    hold,
+    counts: () => ({ shared: textures.size, held: [...held.values()].filter((h) => h.texture).length }),
+    dispose: () => {
+      for (const h of held.values()) { h.material.dispose(); h.texture?.dispose(); }
+      for (const m of materials.values()) m.dispose();
+      for (const t of textures.values()) t.dispose();
+      held.clear();
+      materials.clear();
+      textures.clear();
+    },
+  };
+}
+
+const ZENITH = '#7fa9cf';
+/** Beyond the far corner of a scene, inside the camera's far plane. */
+const SKY_RADIUS = 390;
+
+/** The sky: a sphere to be kept centred on the camera, blue overhead, fading to `horizon` (the fog's colour). */
+export function makeSky(THREE: Three, horizon: string): ThreeNs.Mesh<ThreeNs.BufferGeometry, ThreeNs.MeshBasicMaterial> {
+  const geo = new THREE.SphereGeometry(SKY_RADIUS, 24, 24);
+  const pos = geo.getAttribute('position');
+  const low = new THREE.Color(horizon), high = new THREE.Color(ZENITH), c = new THREE.Color();
+  const colours: number[] = [];
+  for (let i = 0; i < pos.count; i++) {
+    c.copy(low).lerp(high, Math.pow(Math.max(0, pos.getY(i)) / SKY_RADIUS, 0.6));
+    colours.push(c.r, c.g, c.b);
+  }
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colours, 3));
+  const sky = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, fog: false, side: THREE.BackSide, depthWrite: false }));
+  // after the solid things, so only the pixels of sky that show are shaded
+  sky.renderOrder = 1;
+  sky.frustumCulled = false;
+  return sky;
+}

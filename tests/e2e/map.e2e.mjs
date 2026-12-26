@@ -1197,11 +1197,36 @@ try {
   await page.waitForFunction((n) => window.__debug.streetView.frames > n, f1, { timeout: 10000 });
   const afterUp = await svVp();
   assert(afterUp.edgeId !== after.edgeId || Math.abs(afterUp.s - after.s) > 5, 'the up key steps');
+  // walking does not pile up on the GPU: textures stay the shared ones and the signs in view, geometries what is drawn
+  const step = async () => {
+    const before = await svVp();
+    for (const key of ['ArrowUp', 'ArrowDown']) {
+      const n = await page.evaluate(() => window.__debug.streetView.frames);
+      await page.keyboard.press(key);
+      const at = await svVp();
+      if (at.edgeId === before.edgeId && Math.abs(at.s - before.s) < 1) continue;
+      await page.waitForFunction((n) => window.__debug.streetView.frames > n, n, { timeout: 10000 });
+      return;
+    }
+  };
+  let mostShared = 0;
+  for (let k = 1; k <= 50; k++) {
+    await step();
+    if (k % 10) continue;
+    const i = await page.evaluate(() => window.__debug.streetView.info());
+    mostShared = Math.max(mostShared, i.kit.shared);
+    assert(i.textures <= i.kit.shared + i.kit.held, `after ${k} steps: ${i.textures} textures, ${i.kit.shared} shared and ${i.kit.held} signs`);
+    assert(i.geometries <= i.drawn, `after ${k} steps: ${i.geometries} geometries, ${i.drawn} in the scene`);
+    console.log(`street view after ${k} steps: ${i.textures} textures (${i.kit.shared} shared, ${i.kit.held} signs), ${i.geometries} geometries of ${i.drawn}`);
+  }
+  // 11 surfaces, 2 doors and the window walls, of which there are only so many sizes
+  assert(mostShared <= 13 + 4 * 30, 'the shared textures are bounded: ' + mostShared);
+  const afterWalk = await svVp();
   // Map closes and centres the map near the last viewpoint
   await page.click('#streetview .svmap');
   assert((await page.locator('#streetview').count()) === 0, 'Map closes street view');
   const centred = await page.evaluate(() => ({ x: window.__cam.cx, y: window.__cam.cy }));
-  assert(Math.hypot(centred.x - afterUp.pos.x, centred.y - afterUp.pos.y) < 20, 'the map is centred on the last viewpoint');
+  assert(Math.hypot(centred.x - afterWalk.pos.x, centred.y - afterWalk.pos.y) < 20, 'the map is centred on the last viewpoint');
   assert((await page.evaluate(() => window.__debug.streetView)) === undefined, 'the debug hook goes with the view');
 
   // a footpath at a station, clear of other roads, is labelled as one rather than as an unnamed road

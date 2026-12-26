@@ -8,9 +8,12 @@ import type { Step, Viewpoint } from '../street/types';
 import { angleBetween, keyStep, placeLabel, stepsFrom } from '../street/walk';
 import { arrowHeight, buildScene } from '../street/scene';
 import { disposeObject, sceneToObject } from './street3d';
+import { makeKit, makeSky } from './textures';
 import { showNotice } from './notice';
 
 const SKY = '#a9c4d8';
+/** The least the camera is ever pitched (rad): too little to see. */
+const LEVEL = 0.001;
 const MAX_PITCH = Math.PI / 3;
 const TURN_PER_PX = 0.005;
 const KEY_TURN = Math.PI / 36;
@@ -29,6 +32,8 @@ interface DebugView {
   frames: number;
   arrows(): { x: number; y: number; heading: number; visible: boolean }[];
   setLook(h: number, pitch: number): void;
+  /** What the GPU holds, and how many textures the kit says there should be. */
+  info(): { textures: number; geometries: number; kit: { shared: number; held: number }; drawn: number };
 }
 const debugRoot = (): { streetView?: DebugView } | undefined => (window as unknown as { __debug?: { streetView?: DebugView } }).__debug;
 
@@ -149,6 +154,9 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
     // drawn over everything: the road follows the ground across it, and would swallow a wing of a flat arrow
     const arrowMat = new THREE.MeshBasicMaterial({ color: '#ffd23a', side: THREE.DoubleSide, depthTest: false, depthWrite: false, fog: false });
 
+    const kit = makeKit(THREE);
+    const sky = makeSky(THREE, SKY);
+    scene3.add(sky);
     let group: ThreeNs.Group | null = null;
     let arrowMeshes: ThreeNs.Mesh[] = [];
 
@@ -170,7 +178,12 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
     };
     const publish = (): void => {
       const d = debugRoot();
-      if (d) d.streetView = { vp: cur, plotIds, h: heading, pitch, frames, arrows: arrowInfo, setLook };
+      if (d) d.streetView = { vp: cur, plotIds, h: heading, pitch, frames, arrows: arrowInfo, setLook, info };
+    };
+    const info = (): ReturnType<DebugView['info']> => {
+      const geos = new Set<ThreeNs.BufferGeometry>();
+      scene3.traverse((o) => { const g = (o as ThreeNs.Mesh).geometry; if (g) geos.add(g); });
+      return { textures: renderer.info.memory.textures, geometries: renderer.info.memory.geometries, kit: kit.counts(), drawn: geos.size };
     };
     /** The street label for the way the camera faces; rebuilt when it turns round, so left and right swap. */
     let labelHeading = heading;
@@ -190,9 +203,13 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
     const render = (): void => {
       raf = 0;
       if (closed) return;
-      const cp = Math.cos(pitch);
+      // never exactly level: a road's corner right under the viewer would lie in the camera's plane, and a software
+      // renderer then smears that triangle over the road ahead
+      const tilt = Math.abs(pitch) < LEVEL ? -LEVEL : pitch;
+      const cp = Math.cos(tilt);
       camera.position.set(cur.pos.x, cur.z, cur.pos.y);
-      camera.lookAt(cur.pos.x + Math.cos(heading) * cp, cur.z + Math.sin(pitch), cur.pos.y + Math.sin(heading) * cp);
+      sky.position.copy(camera.position);
+      camera.lookAt(cur.pos.x + Math.cos(heading) * cp, cur.z + Math.sin(tilt), cur.pos.y + Math.sin(heading) * cp);
       renderer.render(scene3, camera);
       frames++;
       publish();
@@ -204,7 +221,7 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
     /** Build the scene around `cur` in place of the old one (freed first), with an arrow on the road for each step. */
     const rebuild = (prebuilt?: ReturnType<typeof buildScene>): void => {
       const sc = prebuilt ?? buildScene(city, cur);
-      const next = sceneToObject(THREE, sc);
+      const next = sceneToObject(THREE, sc, kit);
       if (group) { scene3.remove(group); disposeObject(group); }
       group = next;
       scene3.add(group);
@@ -283,6 +300,9 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
     teardown = (): void => {
       window.removeEventListener('resize', resize);
       if (group) { scene3.remove(group); disposeObject(group); group = null; }
+      kit.dispose();
+      sky.geometry.dispose();
+      sky.material.dispose();
       arrowGeo.dispose();
       arrowMat.dispose();
       renderer.dispose();

@@ -255,7 +255,8 @@ describe('carriageways and pavements lie on the drawn ground', () => {
     console.log(`road points checked: ${points}, least clearance ${worst.toFixed(3)} m`);
     expect(points).toBeGreaterThan(100_000);
     expect(worst).toBeGreaterThanOrEqual(0.05 - 0.002);
-  });
+    // three million points with the kerbs and lines: about 5 s
+  }, 60_000);
 
   it('gives heights at both edges of every road off a bridge, and the outer edge of its pavement', () => {
     for (const { scenes } of cases) for (const s of scenes) for (const r of s.roads) {

@@ -240,7 +240,7 @@ describe('sceneToObject', () => {
 describe('station entrances', () => {
   const host = (over: Partial<SceneBuilding>): SceneBuilding => ({
     plotId: 'h', footprint: [{ x: 0, y: 0 }, { x: 12, y: 0 }, { x: 12, y: 10 }, { x: 0, y: 10 }], base: 0, plinth: 0, height: 4, storeys: 1,
-    roof: 'flat', wall: '#8b4b3a', roofColour: '#6b6e72', windows: { perStorey: 3, spacing: 4 }, doors: [{ at: { x: 6, y: 0 }, label: '', z: 0 }], loading: false, steps: [],
+    roof: 'flat', wall: '#8b4b3a', roofColour: '#6b6e72', surface: 'render', roofSurface: 'flat', doorColour: '#2f4a6d', windows: { perStorey: 3, spacing: 4 }, doors: [{ at: { x: 6, y: 0 }, label: '', z: 0 }], loading: false, steps: [],
     sign: 'Finfield subway station', entrance: { at: { x: 6, y: 0 }, label: 'SUBWAY' }, ...over,
   });
   const built = (bd: SceneBuilding) => sceneToObject(THREE, { ...scene, centre: { x: 0, y: 0 }, buildings: [bd], markers: [], roads: [], lines: [], water: [] });
@@ -350,7 +350,7 @@ describe('station entrances', () => {
 describe('walls, loading doors, steps and footpaths', () => {
   const block = (over: Partial<SceneBuilding>): SceneBuilding => ({
     plotId: 'b', footprint: [{ x: 0, y: 0 }, { x: 12, y: 0 }, { x: 12, y: 24 }, { x: 0, y: 24 }], base: 0, plinth: 0, height: 7, storeys: 1,
-    roof: 'flat', wall: '#8f9a8f', roofColour: '#6b6e72', windows: { perStorey: 4, spacing: 3 }, doors: [{ at: { x: 6, y: 0 }, label: '', z: 0 }],
+    roof: 'flat', wall: '#8f9a8f', roofColour: '#6b6e72', surface: 'metal', roofSurface: 'flat', doorColour: '#2f4a6d', windows: { perStorey: 4, spacing: 3 }, doors: [{ at: { x: 6, y: 0 }, label: '', z: 0 }],
     loading: false, steps: [], sign: null, entrance: null, ...over,
   });
   const built = (bd: SceneBuilding) => buildingsOf(sceneToObject(THREE, { ...scene, centre: { x: 0, y: 0 }, buildings: [bd], markers: [], roads: [], lines: [], water: [] }))[0];
@@ -385,15 +385,16 @@ describe('walls, loading doors, steps and footpaths', () => {
   it('leaves a wall under 2 m plain', () => {
     withCanvas();
     const m = built(block({ footprint: [{ x: 0, y: 0 }, { x: 12, y: 0 }, { x: 12, y: 1.5 }, { x: 0, y: 1.5 }] }));
-    expect(wall(m, 'x', 12)[0].mat.map).toBeNull();
-    expect(wall(m, 'z', 0)[0].mat.map).toBeTruthy();
+    // every wall has its surface; only some have windows drawn in it
+    expect(wall(m, 'x', 12)[0].mat.map!.userData.windows).toBeFalsy();
+    expect(wall(m, 'z', 0)[0].mat.map!.userData.windows).toBe(true);
   });
 
   it('draws a warehouse with plain walls and one loading door, 4 m wide or 60% of a narrow front', () => {
     withCanvas();
     for (const [front, wide] of [[12, 4], [5, 3]]) {
       const m = built(block({ loading: true, windows: { perStorey: 0, spacing: 0 }, footprint: [{ x: 0, y: 0 }, { x: front, y: 0 }, { x: front, y: 24 }, { x: 0, y: 24 }], doors: [{ at: { x: front / 2, y: 0 }, label: '', z: 0 }] }));
-      for (const q of quads(m)) expect(q.mat.map).toBeNull();
+      for (const q of quads(m)) expect(q.mat.map?.userData.windows).toBeFalsy();
       const doors = quads(m).filter((q) => q.pts.every((p) => p.z < -0.01));
       expect(doors.length).toBe(1);
       const xs = doors[0].pts.map((p) => p.x);

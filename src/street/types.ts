@@ -35,6 +35,11 @@ export interface SceneBuilding {
   /** #rrggbb */
   wall: string;
   roofColour: string;
+  /** What the walls and the roof are made of. */
+  surface: 'brick' | 'stone' | 'render' | 'metal';
+  roofSurface: 'slate' | 'tile' | 'flat';
+  /** #rrggbb, of its front doors. */
+  doorColour: string;
   /** `perStorey` windows on the front, `spacing` metres apart along any wall; both 0 for blank walls. */
   windows: { perStorey: number; spacing: number };
   /** Doors on the front (footprint edge 0→1), labelled with the house or close number from the plot's address ('' if it has
