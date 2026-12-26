@@ -1197,12 +1197,135 @@ try {
   await page.waitForFunction((n) => window.__debug.streetView.frames > n, f1, { timeout: 10000 });
   const afterUp = await svVp();
   assert(afterUp.edgeId !== after.edgeId || Math.abs(afterUp.s - after.s) > 5, 'the up key steps');
+  // a phone takes the GPU away when the page is left for another app: once it is back, the view redraws by itself
+  const shot = async () => (await page.screenshot({ clip: { x: 0, y: 200, width: 1280, height: 500 } })).toString('base64');
+  const unlike = (a, b) => page.evaluate(async ([a, b]) => {
+    const pixels = async (s) => {
+      const img = new Image();
+      img.src = 'data:image/png;base64,' + s;
+      await img.decode();
+      const c = document.createElement('canvas');
+      c.width = img.width; c.height = img.height;
+      const g = c.getContext('2d');
+      g.drawImage(img, 0, 0);
+      return g.getImageData(0, 0, c.width, c.height).data;
+    };
+    const [p, q] = [await pixels(a), await pixels(b)];
+    let n = 0;
+    for (let i = 0; i < p.length; i += 4) if (Math.abs(p[i] - q[i]) + Math.abs(p[i + 1] - q[i + 1]) + Math.abs(p[i + 2] - q[i + 2]) > 24) n++;
+    return n / (p.length / 4);
+  }, [a, b]);
+  await frames(page);
+  const seen = await shot();
+  const lostAt = await page.evaluate(async () => {
+    const gl = document.querySelector('#streetview canvas').getContext('webgl2');
+    const loss = gl.getExtension('WEBGL_lose_context');
+    const gone = new Promise((r) => gl.canvas.addEventListener('webglcontextlost', r, { once: true }));
+    loss.loseContext();
+    await gone;
+    // restoring is refused from within the loss's own event
+    await new Promise((r) => setTimeout(r, 100));
+    const n = window.__debug.streetView.frames;
+    loss.restoreContext();
+    return n;
+  });
+  await page.waitForFunction((n) => window.__debug.streetView.frames > n, lostAt, { timeout: 10000 });
+  await frames(page);
+  const changed = await unlike(seen, await shot());
+  assert(changed < 0.02, `after the graphics context comes back the picture is as it was (${(changed * 100).toFixed(1)}% differs)`);
+  console.log('street view redraws after losing the graphics context');
+  // walking does not pile up on the GPU: textures stay the shared ones and the signs in view, geometries what is drawn
+  const step = async () => {
+    const before = await svVp();
+    for (const key of ['ArrowUp', 'ArrowDown']) {
+      const n = await page.evaluate(() => window.__debug.streetView.frames);
+      await page.keyboard.press(key);
+      const at = await svVp();
+      if (at.edgeId === before.edgeId && Math.abs(at.s - before.s) < 1) continue;
+      await page.waitForFunction((n) => window.__debug.streetView.frames > n, n, { timeout: 10000 });
+      return true;
+    }
+    return false;
+  };
+  let mostShared = 0, moves = 0;
+  for (let k = 1; k <= 50; k++) {
+    if (await step()) moves++;
+    if (k % 10) continue;
+    const i = await page.evaluate(() => window.__debug.streetView.info());
+    mostShared = Math.max(mostShared, i.kit.shared);
+    assert(i.textures <= i.kit.shared + i.kit.held, `after ${k} steps: ${i.textures} textures, ${i.kit.shared} shared and ${i.kit.held} signs`);
+    assert(i.geometries <= i.drawn, `after ${k} steps: ${i.geometries} geometries, ${i.drawn} in the scene`);
+    console.log(`street view after ${k} steps: ${i.textures} textures (${i.kit.shared} shared, ${i.kit.held} signs), ${i.geometries} geometries of ${i.drawn}`);
+  }
+  // 12 surfaces, 2 doors and the window walls, of which there are only so many sizes
+  assert(mostShared <= 13 + 4 * 30, 'the shared textures are bounded: ' + mostShared);
+  assert(moves >= 40, `the walk moved ${moves} times of 50`);
+  console.log(`street view walk: ${moves} moves of 50`);
+  const afterWalk = await svVp();
   // Map closes and centres the map near the last viewpoint
   await page.click('#streetview .svmap');
   assert((await page.locator('#streetview').count()) === 0, 'Map closes street view');
   const centred = await page.evaluate(() => ({ x: window.__cam.cx, y: window.__cam.cy }));
-  assert(Math.hypot(centred.x - afterUp.pos.x, centred.y - afterUp.pos.y) < 20, 'the map is centred on the last viewpoint');
+  assert(Math.hypot(centred.x - afterWalk.pos.x, centred.y - afterWalk.pos.y) < 20, 'the map is centred on the last viewpoint');
   assert((await page.evaluate(() => window.__debug.streetView)) === undefined, 'the debug hook goes with the view');
+
+  // a footpath at a station, clear of other roads, is labelled as one rather than as an unnamed road
+  const footpath = await page.evaluate(() => {
+    const c = window.__city;
+    const segd = (p, a, b) => {
+      const dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy;
+      const t = l2 === 0 ? 0 : Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2));
+      return Math.hypot(p.x - a.x - dx * t, p.y - a.y - dy * t);
+    };
+    const stations = c.rail.nodes.filter((n) => n.station);
+    let best = null;
+    for (const e of c.roads.edges) {
+      if (e.cls !== 'footpath' || e.streetId !== undefined || e.bridge) continue;
+      const a = e.pts[0], b = e.pts[1], m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      const d = Math.min(...stations.map((n) => Math.hypot(n.x - m.x, n.y - m.y)));
+      if (best && d >= best.d) continue;
+      if (c.roads.edges.some((o) => o !== e && o.pts.some((q, i) => i > 0 && segd(m, o.pts[i - 1], q) < 3))) continue;
+      best = { d, ...m };
+    }
+    return best;
+  });
+  assert(footpath !== null && footpath.d < 200, 'a station has a path: ' + JSON.stringify(footpath));
+  await page.click('#streetbtn');
+  await svClickAt(footpath.x, footpath.y);
+  await page.waitForFunction(() => window.__debug.streetView?.frames > 0, null, { timeout: 60000 });
+  const pathLabel = await page.textContent('#streetview .svlabel');
+  assert(pathLabel === 'Footpath', `a path's label: "${pathLabel}"`);
+  await page.click('#streetview .svmap');
+
+  // beside a park the trees come and go with each step, and nothing of them stays behind
+  const park = await page.evaluate(() => {
+    const c = window.__city, mid = c.size / 2;
+    const inside = (p, poly) => poly.reduce((n, a, i) => {
+      const b = poly[(i + 1) % poly.length];
+      return (a.y > p.y) !== (b.y > p.y) && p.x < a.x + ((p.y - a.y) * (b.x - a.x)) / (b.y - a.y) ? !n : n;
+    }, false);
+    let best = null;
+    for (const e of c.roads.edges) {
+      if (e.bridge) continue;
+      const m = { x: (e.pts[0].x + e.pts[1].x) / 2, y: (e.pts[0].y + e.pts[1].y) / 2 };
+      const d = Math.hypot(m.x - mid, m.y - mid);
+      if ((!best || d < best.d) && c.openSpaces.some((o) => o.kind === 'park' && inside(m, o.polygon))) best = { d, ...m };
+    }
+    return best;
+  });
+  assert(park !== null, 'a road through a park');
+  await page.click('#streetbtn');
+  await svClickAt(park.x, park.y);
+  await page.waitForFunction(() => window.__debug.streetView?.frames > 0, null, { timeout: 60000 });
+  for (let k = 1; k <= 10; k++) {
+    await step();
+    const i = await page.evaluate(() => window.__debug.streetView.info());
+    assert(i.textures <= i.kit.shared + i.kit.held, `in the park: ${i.textures} textures, ${i.kit.shared} shared and ${i.kit.held} signs`);
+    assert(i.geometries <= i.drawn, `in the park: ${i.geometries} geometries, ${i.drawn} in the scene`);
+  }
+  await page.screenshot({ path: path.join(scratch, 'streetview-park.png') });
+  await page.click('#streetview .svmap');
+  console.log('street view park OK');
 
   // the building panel's link drops in facing that building
   const sPlot = await page.evaluate(() => window.__city.plots.filter((p) => p.type === 'tenement')[5].id);

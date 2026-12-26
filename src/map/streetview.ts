@@ -8,9 +8,13 @@ import type { Step, Viewpoint } from '../street/types';
 import { angleBetween, keyStep, placeLabel, stepsFrom } from '../street/walk';
 import { arrowHeight, buildScene } from '../street/scene';
 import { disposeObject, sceneToObject } from './street3d';
+import { makeKit, makeSky } from './textures';
 import { showNotice } from './notice';
 
 const SKY = '#a9c4d8';
+/** How far along the view the eye stands (m), so that a road's corner right under the viewer is behind the camera and
+ * not in its plane, where a software renderer draws the triangles wrongly. */
+const EYE_AHEAD = 0.05;
 const MAX_PITCH = Math.PI / 3;
 const TURN_PER_PX = 0.005;
 const KEY_TURN = Math.PI / 36;
@@ -29,6 +33,8 @@ interface DebugView {
   frames: number;
   arrows(): { x: number; y: number; heading: number; visible: boolean }[];
   setLook(h: number, pitch: number): void;
+  /** What the GPU holds, and how many textures the kit says there should be. */
+  info(): { textures: number; geometries: number; kit: { shared: number; held: number }; drawn: number };
 }
 const debugRoot = (): { streetView?: DebugView } | undefined => (window as unknown as { __debug?: { streetView?: DebugView } }).__debug;
 
@@ -146,8 +152,12 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
       g.setAttribute('position', new THREE.Float32BufferAttribute([1.6, 0, 0, -1.1, 0, -1.3, -0.3, 0, 0, 1.6, 0, 0, -0.3, 0, 0, -1.1, 0, 1.3], 3));
       return g;
     })();
-    const arrowMat = new THREE.MeshBasicMaterial({ color: '#ffd23a', side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4, fog: false });
+    // drawn over everything: the road follows the ground across it, and would swallow a wing of a flat arrow
+    const arrowMat = new THREE.MeshBasicMaterial({ color: '#ffd23a', side: THREE.DoubleSide, depthTest: false, depthWrite: false, fog: false });
 
+    const kit = makeKit(THREE);
+    const sky = makeSky(THREE, SKY);
+    scene3.add(sky);
     let group: ThreeNs.Group | null = null;
     let arrowMeshes: ThreeNs.Mesh[] = [];
 
@@ -169,7 +179,12 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
     };
     const publish = (): void => {
       const d = debugRoot();
-      if (d) d.streetView = { vp: cur, plotIds, h: heading, pitch, frames, arrows: arrowInfo, setLook };
+      if (d) d.streetView = { vp: cur, plotIds, h: heading, pitch, frames, arrows: arrowInfo, setLook, info };
+    };
+    const info = (): ReturnType<DebugView['info']> => {
+      const geos = new Set<ThreeNs.BufferGeometry>();
+      scene3.traverse((o) => { const g = (o as ThreeNs.Mesh).geometry; if (g) geos.add(g); });
+      return { textures: renderer.info.memory.textures, geometries: renderer.info.memory.geometries, kit: kit.counts(), drawn: geos.size };
     };
     /** The street label for the way the camera faces; rebuilt when it turns round, so left and right swap. */
     let labelHeading = heading;
@@ -177,7 +192,7 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
       labelHeading = heading;
       const pl = placeLabel(city, { ...cur, heading });
       const sides = [pl.left ? `left ${pl.left}` : '', pl.right ? `right ${pl.right}` : ''].filter((x) => x !== '').join(' · ');
-      labelEl.textContent = `${pl.street ?? 'Unnamed road'}${sides ? ` — ${sides}` : ''}`;
+      labelEl.textContent = `${pl.street ?? (pl.path ? 'Footpath' : 'Unnamed road')}${sides ? ` — ${sides}` : ''}`;
     };
     const setLook = (h: number, p: number): void => {
       heading = h;
@@ -190,8 +205,9 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
       raf = 0;
       if (closed) return;
       const cp = Math.cos(pitch);
-      camera.position.set(cur.pos.x, cur.z, cur.pos.y);
-      camera.lookAt(cur.pos.x + Math.cos(heading) * cp, cur.z + Math.sin(pitch), cur.pos.y + Math.sin(heading) * cp);
+      camera.position.set(cur.pos.x + Math.cos(heading) * EYE_AHEAD, cur.z, cur.pos.y + Math.sin(heading) * EYE_AHEAD);
+      sky.position.copy(camera.position);
+      camera.lookAt(camera.position.x + Math.cos(heading) * cp, cur.z + Math.sin(pitch), camera.position.z + Math.sin(heading) * cp);
       renderer.render(scene3, camera);
       frames++;
       publish();
@@ -203,7 +219,7 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
     /** Build the scene around `cur` in place of the old one (freed first), with an arrow on the road for each step. */
     const rebuild = (prebuilt?: ReturnType<typeof buildScene>): void => {
       const sc = prebuilt ?? buildScene(city, cur);
-      const next = sceneToObject(THREE, sc);
+      const next = sceneToObject(THREE, sc, kit);
       if (group) { scene3.remove(group); disposeObject(group); }
       group = next;
       scene3.add(group);
@@ -277,11 +293,17 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
     };
     canvas.addEventListener('pointerup', endDrag);
     canvas.addEventListener('pointercancel', endDrag);
+    // a phone takes the GPU away when the page is left for another app; three sets itself up again when it is back, but
+    // nothing draws until asked. (The canvas goes with the view, so there is nothing to take off.)
+    canvas.addEventListener('webglcontextrestored', schedule);
     window.addEventListener('resize', resize);
 
     teardown = (): void => {
       window.removeEventListener('resize', resize);
       if (group) { scene3.remove(group); disposeObject(group); group = null; }
+      kit.dispose();
+      sky.geometry.dispose();
+      sky.material.dispose();
       arrowGeo.dispose();
       arrowMat.dispose();
       renderer.dispose();

@@ -278,6 +278,8 @@ export function labelPlots(city: City, vp: Viewpoint): { street: string | null; 
 /** The street name and the house numbers on each side (plots of that street within 30 m). */
 export function placeLabel(city: City, vp: Viewpoint): PlaceLabel {
   const { street, left, right } = labelPlots(city, vp);
+  const edge = ctxOf(city).edges.get(vp.edgeId)?.e;
+  const path = edge !== undefined && edge.cls === 'footpath' && edge.streetId === undefined;
   const range = (list: Plot[]): string | null => {
     let lo = Infinity, hi = -Infinity;
     for (const pl of list) {
@@ -287,5 +289,5 @@ export function placeLabel(city: City, vp: Viewpoint): PlaceLabel {
     }
     return lo === Infinity ? null : lo === hi ? `${lo}` : `${lo}–${hi}`;
   };
-  return { street, left: range(left), right: range(right) };
+  return { street, left: range(left), right: range(right), path };
 }

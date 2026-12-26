@@ -5,7 +5,22 @@ import type { Vec2 } from '../core/geom';
 import type { BuildingType, City, Plot } from '../model/types';
 import type { Roof, SceneBuilding } from './types';
 
-export type Look = Omit<SceneBuilding, 'footprint' | 'base' | 'plinth' | 'plotId'>;
+/** A building's look: everything but where it stands on the ground. */
+export type Look = Omit<SceneBuilding, 'footprint' | 'base' | 'plinth' | 'plotId' | 'doors' | 'steps'> & { doors: { at: Vec2; label: string }[] };
+
+export const DOOR_W = 1;
+/** A loading door is 4 m wide, or 60% of a narrow front. */
+export const loadingWidth = (front: number): number => Math.min(4, 0.6 * front);
+
+/** The unit vector out of the front wall (footprint edge 0→1), away from the middle of the building. */
+export function frontNormal(F: Vec2[]): Vec2 {
+  const a = F[0], b = F[1];
+  const len = dist(a, b) || 1;
+  const n = { x: (b.y - a.y) / len, y: -(b.x - a.x) / len };
+  let cx = 0, cy = 0;
+  for (const p of F) { cx += p.x / F.length; cy += p.y / F.length; }
+  return n.x * ((a.x + b.x) / 2 - cx) + n.y * ((a.y + b.y) / 2 - cy) < 0 ? { x: -n.x, y: -n.y } : n;
+}
 
 interface Spec {
   storeys: [number, number];
@@ -49,6 +64,10 @@ const SPECS: Record<Exclude<BuildingType, 'gap_site' | 'car_park'>, Spec> = {
 };
 const RED = '#9c4a3a', BLOND = '#c9a46a';
 
+const STONE_TYPES: BuildingType[] = ['tenement', 'villa', 'church', 'university', 'council'];
+const METAL_TYPES: BuildingType[] = ['warehouse', 'industrial', 'bus_depot', 'rail_depot'];
+export const DOOR_COLOURS = ['#2f4a6d', '#6e2b2b', '#2f5a43', '#2b2b2e', '#d8d4c8', '#7a5234'];
+
 const clamp8 = (v: number): number => (v < 0 ? 0 : v > 255 ? 255 : Math.round(v));
 const hex2 = (v: number): string => clamp8(v).toString(16).padStart(2, '0');
 /** `base` (#rrggbb) with each channel moved by the same ±`amt` brightness step. */
@@ -85,13 +104,24 @@ export function lookOf(city: City, plot: Plot): Look | null {
   const rng = lookRng(city, plot);
   const storeys = rng.int(spec.storeys[0], spec.storeys[1]);
   const roof = rng.weighted(spec.roofs);
-  let wall: string;
+  let wall: string, base = '';
   if (plot.type === 'tenement') {
     // one sandstone per street, so a terrace of tenements reads as one; the shade varies per building
     wall = jitter((deriveSeed(city.seed, `street:${plot.streetId}`) & 1) === 0 ? RED : BLOND, rng, 14);
-  } else wall = jitter(rng.pick(spec.walls), rng, 10);
+  } else {
+    base = rng.pick(spec.walls);
+    wall = jitter(base, rng, 10);
+  }
+  const surface = STONE_TYPES.includes(plot.type) ? 'stone' : METAL_TYPES.includes(plot.type) ? 'metal' : BRICK.includes(base) ? 'brick' : 'render';
+  const roofSurface = roof === 'flat' ? 'flat' : spec.roofColour === SLATE ? 'slate' : spec.roofColour === TILE ? 'tile' : 'flat';
+  // its own seed, so that the draws above are as they always were
+  const doorColour = makeRng(deriveSeed(plot.seed ^ deriveSeed(city.seed, 'street'), 'door')).pick(DOOR_COLOURS);
   const roofColour = jitter(spec.roofColour, rng, 8);
   const perStorey = spec.win === 0 ? 0 : Math.max(2, Math.min(14, Math.round((frontLen(plot) / 3) * spec.win)));
+  const spacing = perStorey === 0 ? 0 : frontLen(plot) / perStorey;
+  // a warehouse has one large loading door in the middle of its front
+  const loading = plot.type === 'warehouse';
+  const doors = loading ? [{ at: lerp(plot.footprint[0], plot.footprint[1], 0.5), label: doorsOf(plot)[0].label }] : doorsOf(plot);
   let sign: string | null = null;
   const e = plot.entrance;
   if (e) sign = plot.address.name ?? null;
@@ -99,7 +129,7 @@ export function lookOf(city: City, plot: Plot): Look | null {
     const names = businessNames(city).get(plot.id);
     if (names && names.length > 0) sign = rng.pick(names);
   }
-  return { height: storeys * spec.sh, storeys, roof, wall, roofColour, windows: { perStorey }, doors: doorsOf(plot), sign, entrance: e ? { at: e.door, label: e.line === 'subway' ? 'SUBWAY' : 'RAILWAY' } : null };
+  return { height: storeys * spec.sh, storeys, roof, wall, roofColour, surface, roofSurface, doorColour, windows: { perStorey, spacing }, doors, loading, sign, entrance: e ? { at: e.door, label: e.line === 'subway' ? 'SUBWAY' : 'RAILWAY' } : null };
 }
 
 const namesCache = new WeakMap<City, Map<string, string[]>>();

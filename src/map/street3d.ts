@@ -3,7 +3,14 @@
 import type * as ThreeNs from 'three';
 import { projectToPolyline } from '../core/geom';
 import type { Vec2 } from '../core/geom';
-import type { Scene, SceneBuilding } from '../street/types';
+import { DOOR_W, frontNormal, loadingWidth } from '../street/looks';
+import { PAVEMENT_LIFT, ROAD_LIFT } from '../street/scene';
+import type { Scene, SceneBuilding, SceneFence, SceneTree } from '../street/types';
+import { offsetLine } from '../street/offset';
+import { Builder, carriageways, centreLine, crossingGaps, lerp, mid, ribbon, unjoined } from './roads3d';
+import type { Square } from './roads3d';
+import { makeKit, PLAIN_V, SIGN_ASPECT, WINDOW } from './textures';
+import type { Hold, Kit } from './textures';
 
 export type Three = typeof ThreeNs;
 
@@ -13,208 +20,29 @@ export type Three = typeof ThreeNs;
  * the map is -Z in the view.
  */
 
-const hasDocument = (): boolean => typeof document !== 'undefined';
-
-/** One storey of windows for a wall that carries `perStorey` of them: pale wall with dark panes. White-ish so the wall colour tints it. */
-export function windowTexture(THREE: Three, perStorey: number): ThreeNs.Texture | null {
-  if (!hasDocument()) return null;
-  const cell = 48;
-  const canvas = document.createElement('canvas');
-  canvas.width = cell * perStorey;
-  canvas.height = 96;
-  const g = canvas.getContext('2d');
-  if (!g) return null;
-  g.fillStyle = '#ffffff';
-  g.fillRect(0, 0, canvas.width, canvas.height);
-  g.fillStyle = '#4a5666';
-  for (let i = 0; i < perStorey; i++) g.fillRect(i * cell + 12, 22, cell - 24, 44);
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.wrapS = THREE.ClampToEdgeWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
-/** Sign text on a plain panel. Null when there is no document (Node). */
-export function textTexture(THREE: Three, text: string, fg = '#1b1b1b', bg = '#f3efe2'): ThreeNs.Texture | null {
-  if (!hasDocument()) return null;
-  const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 64;
-  const g = canvas.getContext('2d');
-  if (!g) return null;
-  g.fillStyle = bg;
-  g.fillRect(0, 0, 256, 64);
-  g.fillStyle = fg;
-  g.font = 'bold 28px sans-serif';
-  g.textAlign = 'center';
-  g.textBaseline = 'middle';
-  g.fillText(text, 128, 34, 240);
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
-/** The word over a station's way in, its name under it. Colours: the subway loop's orange, the map's station blue. */
-const ENTRANCE_COLOUR = { SUBWAY: '#e8731a', RAILWAY: '#2f5d8c' } as const;
-const SIGN_ASPECT = 8 / 3;
-
-function entranceTexture(THREE: Three, label: keyof typeof ENTRANCE_COLOUR, name: string): ThreeNs.Texture | null {
-  if (!hasDocument()) return null;
-  const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 512 / SIGN_ASPECT;
-  const g = canvas.getContext('2d');
-  if (!g) return null;
-  g.fillStyle = ENTRANCE_COLOUR[label];
-  g.fillRect(0, 0, canvas.width, canvas.height);
-  g.fillStyle = '#ffffff';
-  g.textAlign = 'center';
-  g.textBaseline = 'middle';
-  g.font = 'bold 96px sans-serif';
-  g.fillText(label, 256, 76, 480);
-  g.font = 'bold 48px sans-serif';
-  g.fillText(name.replace(/\s(subway station|Station)$/, ''), 256, 154, 480);
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
-  return tex;
-}
-
-// ---- geometry accumulation (city coordinates in, three.js coordinates out) ----
-
-class Builder {
-  pos: number[] = [];
-  uv: number[] = [];
-  idx: number[][] = [];
-  vert(x: number, y: number, z: number, u = 0, v = 0): number {
-    this.pos.push(x, z, y);
-    this.uv.push(u, v);
-    return this.pos.length / 3 - 1;
-  }
-  tri(g: number, a: number, b: number, c: number): void {
-    (this.idx[g] ??= []).push(a, b, c);
-  }
-  quad(g: number, a: number, b: number, c: number, d: number): void {
-    this.tri(g, a, b, c);
-    this.tri(g, a, c, d);
-  }
-  get empty(): boolean { return this.pos.length === 0; }
-  build(THREE: Three): ThreeNs.BufferGeometry {
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3));
-    geo.setAttribute('uv', new THREE.Float32BufferAttribute(this.uv, 2));
-    const all: number[] = [];
-    this.idx.forEach((ix, g) => {
-      const list = ix ?? [];
-      geo.addGroup(all.length, list.length, g);
-      for (const i of list) all.push(i);
-    });
-    geo.setIndex(all);
-    geo.computeVertexNormals();
-    return geo;
-  }
-}
-
-const mid = (a: Vec2, b: Vec2): Vec2 => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
-const lerp = (a: Vec2, b: Vec2, t: number): Vec2 => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
-
-/** Liang–Barsky: the part of segment a→b inside the box, as parameters, or null. */
-function clipSegment(a: Vec2, b: Vec2, x0: number, y0: number, x1: number, y1: number): [number, number] | null {
-  let t0 = 0;
-  let t1 = 1;
-  const dx = b.x - a.x;
-  const dy = b.y - a.y;
-  for (const [p, q] of [[-dx, a.x - x0], [dx, x1 - a.x], [-dy, a.y - y0], [dy, y1 - a.y]]) {
-    if (p === 0) { if (q < 0) return null; continue; }
-    const r = q / p;
-    if (p < 0) { if (r > t1) return null; if (r > t0) t0 = r; } else { if (r < t0) return null; if (r < t1) t1 = r; }
-  }
-  return t1 > t0 ? [t0, t1] : null;
-}
-
-interface Square { x0: number; y0: number; x1: number; y1: number }
-
-/** Adds a flat ribbon of `half`-wide strips along a polyline (clipped to the square) at lift above the per-point z. `off0`/`off1` give the side offsets. */
-function ribbon(b: Builder, g: number, pts: Vec2[], z: number[], sq: Square, off0: number, off1: number, lift: number): void {
-  const cl = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
-  for (let i = 0; i + 1 < pts.length; i++) {
-    const a = pts[i];
-    const c = pts[i + 1];
-    const t = clipSegment(a, c, sq.x0, sq.y0, sq.x1, sq.y1);
-    if (!t) continue;
-    const len = Math.hypot(c.x - a.x, c.y - a.y);
-    if (len < 1e-6) continue;
-    const nx = -(c.y - a.y) / len;
-    const ny = (c.x - a.x) / len;
-    const p0 = lerp(a, c, t[0]);
-    const p1 = lerp(a, c, t[1]);
-    const z0 = z[i] + (z[i + 1] - z[i]) * t[0] + lift;
-    const z1 = z[i] + (z[i + 1] - z[i]) * t[1] + lift;
-    for (const sgn of off0 === -off1 ? [1] : [1, -1]) {
-      const lo = off0 === -off1 ? off0 : sgn * off0;
-      const hi = off0 === -off1 ? off1 : sgn * off1;
-      const v = (p: Vec2, k: number, zz: number): number => b.vert(cl(p.x + nx * k, sq.x0, sq.x1), cl(p.y + ny * k, sq.y0, sq.y1), zz);
-      b.quad(g, v(p0, lo, z0), v(p1, lo, z1), v(p1, hi, z1), v(p0, hi, z0));
-    }
-  }
-}
-
 /** Triangulates a (possibly concave) polygon with three's ShapeUtils and adds it flat at height `z`. */
-function flatPolygon(THREE: Three, b: Builder, g: number, poly: Vec2[], z: number): void {
+function flatPolygon(THREE: Three, b: Builder, g: number, poly: Vec2[], z: number, origin: Vec2): void {
   const tris = THREE.ShapeUtils.triangulateShape(poly.map((p) => new THREE.Vector2(p.x, p.y)), []);
-  const ids = poly.map((p) => b.vert(p.x, p.y, z));
+  const ids = poly.map((p) => b.vert(p.x, p.y, z, p.x - origin.x, p.y - origin.y));
   for (const t of tris) b.tri(g, ids[t[0]], ids[t[1]], ids[t[2]]);
 }
 
-// ---- shared materials ----
-
-function materialCache(THREE: Three) {
-  const cache = new Map<string, ThreeNs.Material>();
-  const get = (key: string, make: () => ThreeNs.Material): ThreeNs.Material => {
-    let m = cache.get(key);
-    if (!m) { m = make(); cache.set(key, m); }
-    return m;
-  };
-  const textures = new Map<string, ThreeNs.Texture | null>();
-  const tex = (key: string, make: () => ThreeNs.Texture | null): ThreeNs.Texture | null => {
-    if (!textures.has(key)) textures.set(key, make());
-    return textures.get(key) ?? null;
-  };
-  return {
-    /** Plain lit material keyed by colour (and flags). */
-    plain: (colour: string, opts: { offset?: boolean } = {}): ThreeNs.Material =>
-      get(`p|${colour}|${opts.offset ? 1 : 0}`, () => new THREE.MeshLambertMaterial({
-        color: colour, side: THREE.DoubleSide,
-        ...(opts.offset ? { polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 } : {}),
-      })),
-    /** Wall colour tints a shared window texture, so the key is colour + windows-per-storey (just colour in Node). */
-    wall: (colour: string, perStorey: number): ThreeNs.Material => {
-      const t = tex(`w${perStorey}`, () => windowTexture(THREE, perStorey));
-      return get(`w|${colour}|${t ? perStorey : 0}`, () => new THREE.MeshLambertMaterial({ color: colour, side: THREE.DoubleSide, ...(t ? { map: t } : {}) }));
-    },
-    sign: (text: string): ThreeNs.Material => {
-      const t = tex(`t${text}`, () => textTexture(THREE, text));
-      return get(`s|${t ? text : ''}`, () => new THREE.MeshBasicMaterial({ color: t ? '#ffffff' : '#f3efe2', side: THREE.DoubleSide, ...(t ? { map: t } : {}) }));
-    },
-    entrance: (label: keyof typeof ENTRANCE_COLOUR, name: string): ThreeNs.Material => {
-      const t = tex(`e${label}${name}`, () => entranceTexture(THREE, label, name));
-      // lit from inside: unaffected by the sun
-      return get(`e|${label}|${t ? name : ''}`, () => new THREE.MeshBasicMaterial({ color: t ? '#ffffff' : ENTRANCE_COLOUR[label], side: THREE.DoubleSide, ...(t ? { map: t } : {}) }));
-    },
-    textTex: (text: string): ThreeNs.Texture | null => tex(`t${text}`, () => textTexture(THREE, text)),
-  };
-}
-
-const BLANK_V = 0.1; // the plinth shows the blank bottom of a window cell
+const BLANK_UNDER = 2; // a wall shorter than this has no windows
+const FOOTING = 0.5; // walls go this far below their lowest corner: the drawn ground can dip under it along a wall
 const ROOF_PITCH = 0.3; // ridge height as a share of the span across the ridge, 1-4 m
 const ROOF_MAX = 4; // a big shed gets a shallow roof, not one taller than its walls
-const DOOR_W = 1;
-const DOOR_H = 2.1;
+const DOOR_H = 2.1, LOADING_H = 4;
+const KERB_TOP = 0.15, KERB_RISE = PAVEMENT_LIFT - ROAD_LIFT;
+/** The tile of the ground's UVs: they are counted from a multiple of it, to keep them small. */
+const UV_ORIGIN = 64;
+/** Material groups of a building's mesh. */
+const WALL = 0, ROOF = 1, DOORWAY = 2, SURROUND = 3, PLAIN = 4, STEP = 5, LOADING = 6, DOOR = 7;
 /** A station's way in: the widest it is on its own building and on a host's front. */
+/** A shop sign's clearance, a window sill's depth below its glass, and the smallest a sign is made (m). */
+const SIGN_GAP = 0.05, SILL = 0.12, SIGN_LEAST = 0.3;
 const ENTRANCE_W = 4.4, HOST_ENTRANCE_W = 3.2;
 
-function buildingMesh(THREE: Three, mats: ReturnType<typeof materialCache>, bd: SceneBuilding): ThreeNs.Mesh[] {
+function buildingMesh(THREE: Three, kit: Kit, hold: Hold, bd: SceneBuilding): ThreeNs.Mesh[] {
   const F = bd.footprint;
   const n = F.length;
   const top0 = bd.base + bd.plinth;
@@ -222,62 +50,110 @@ function buildingMesh(THREE: Three, mats: ReturnType<typeof materialCache>, bd: 
   const b = new Builder();
   const cx = F.reduce((s, p) => s + p.x, 0) / n;
   const cy = F.reduce((s, p) => s + p.y, 0) / n;
+  const foot = bd.base - FOOTING;
+  const storeyH = bd.height / bd.storeys;
+  let cell = 0; // the width of a window cell: the front's, or the first other wall's if the front is too narrow
+  let windowless = false; // whether some wall is
+
+  // doors stand just proud of the front wall (footprint edge 0→1)
+  const front = frontNormal(F);
+  const fdx = F[1].x - F[0].x;
+  const fdy = F[1].y - F[0].y;
+  const flen = Math.hypot(fdx, fdy) || 1;
+  const doorW = bd.loading ? loadingWidth(flen) : DOOR_W, doorH = bd.loading ? LOADING_H : DOOR_H;
+  const along = (p: Vec2): number => ((p.x - F[0].x) * fdx + (p.y - F[0].y) * fdy) / flen;
+  // a station's way in: how far along the front, and half its width, kept on the front and clear of other doors
+  let way: { at: Vec2; t: number; half: number } | null = null;
+  if (bd.entrance) {
+    const t = along(bd.entrance.at);
+    let half = Math.min((bd.storeys === 1 ? ENTRANCE_W : HOST_ENTRANCE_W) / 2, t - 0.1, flen - t - 0.1);
+    for (const d of bd.doors) {
+      const gap = Math.abs(along(d.at) - t);
+      if (gap > doorW) half = Math.min(half, gap - doorW / 2 - 0.1);
+    }
+    way = { at: bd.entrance.at, t, half: Math.max(half, 0.8) };
+  }
+  // the ground at the door: the doorway stands on it, however high the plinth
+  const sill = bd.entrance?.z ?? top0;
+  // a house door where the station now is has gone into it
+  const doors = bd.doors.filter((d) => !way || Math.abs(along(d.at) - way.t) > doorW);
+  /** What stands in front of the ground floor: how far along the front, and how high. */
+  const hiding = doors.map((d) => ({ from: along(d.at) - doorW / 2, to: along(d.at) + doorW / 2, top: top0 + doorH }));
+  if (way) hiding.push({ from: way.t - way.half, to: way.t + way.half, top: sill + DOOR_H + 0.2 });
 
   for (let i = 0; i < n; i++) {
     const p = F[i];
     const q = F[(i + 1) % n];
-    if (bd.plinth > 1e-6) b.quad(0, b.vert(p.x, p.y, bd.base, 0, 0), b.vert(q.x, q.y, bd.base, 1, 0), b.vert(q.x, q.y, top0, 1, BLANK_V), b.vert(p.x, p.y, top0, 0, BLANK_V));
-    b.quad(0, b.vert(p.x, p.y, top0, 0, 0), b.vert(q.x, q.y, top0, 1, 0), b.vert(q.x, q.y, eaves, 1, bd.storeys), b.vert(p.x, p.y, eaves, 0, bd.storeys));
+    // each wall has its own count of windows; the texture repeats that many times along it
+    const len = Math.hypot(q.x - p.x, q.y - p.y);
+    const count = bd.windows.spacing > 0 && len >= BLANK_UNDER ? Math.max(1, Math.round(len / bd.windows.spacing)) : 0;
+    /** A piece of this wall between two shares of its length and two heights. */
+    const piece = (g: number, t0: number, t1: number, y0: number, y1: number, u0: number, u1: number, v0: number, v1: number): void => {
+      const a = lerp(p, q, t0), c = lerp(p, q, t1);
+      b.quad(g, b.vert(a.x, a.y, y0, u0, v0), b.vert(c.x, c.y, y0, u1, v0), b.vert(c.x, c.y, y1, u1, v1), b.vert(a.x, a.y, y1, u0, v1));
+    };
+    if (count === 0) {
+      windowless = true;
+      piece(PLAIN, 0, 1, foot, eaves, 0, len, 0, eaves - foot);
+      continue;
+    }
+    cell ||= len / count;
+    /** Plain wall from the plain bottom of the window cell, in bands, so that it is never stretched. */
+    const blank = (t0: number, t1: number, y0: number, y1: number): void => {
+      const bands = Math.ceil((y1 - y0) / (PLAIN_V * storeyH) - 1e-9);
+      for (let k = 0; k < bands; k++) {
+        const from = y0 + k * PLAIN_V * storeyH, to = Math.min(y1, from + PLAIN_V * storeyH);
+        piece(WALL, t0, t1, from, to, t0 * count, t1 * count, 0, (to - from) / storeyH);
+      }
+    };
+    blank(0, 1, foot, top0);
+    // the ground floor in runs: windows, or plain wall where one would peep out from behind a door
+    const hidden = (k: number): boolean => i === 0 && hiding.some((h) =>
+      h.from < ((k + WINDOW.u1) * len) / count && h.to > ((k + WINDOW.u0) * len) / count && h.top > top0 + WINDOW.v0 * storeyH);
+    let k0 = 0;
+    for (let k = 1; k <= count; k++) {
+      if (k < count && hidden(k) === hidden(k0)) continue;
+      const t0 = k0 / count, t1 = k / count;
+      if (hidden(k0)) blank(t0, t1, top0, top0 + storeyH);
+      else piece(WALL, t0, t1, top0, top0 + storeyH, k0, k, 0, 1);
+      k0 = k;
+    }
+    if (bd.storeys > 1) piece(WALL, 0, 1, top0 + storeyH, eaves, 0, count, 1, bd.storeys);
   }
 
+  /** A face of the roof from its eave edge p→q up: u runs along the eaves and v up the slope, both in metres. */
+  const face = (pts: { x: number; y: number; z: number }[]): void => {
+    const [p, q] = pts;
+    const l = Math.hypot(q.x - p.x, q.y - p.y) || 1;
+    const ux = (q.x - p.x) / l, uy = (q.y - p.y) / l;
+    const ids = pts.map((r) => {
+      const u = (r.x - p.x) * ux + (r.y - p.y) * uy, off = (r.x - p.x) * -uy + (r.y - p.y) * ux;
+      return b.vert(r.x, r.y, r.z, u, Math.hypot(off, r.z - p.z));
+    });
+    if (ids.length === 4) b.quad(ROOF, ids[0], ids[1], ids[2], ids[3]);
+    else b.tri(ROOF, ids[0], ids[1], ids[2]);
+  };
+  const at = (p: Vec2, z: number): { x: number; y: number; z: number } => ({ x: p.x, y: p.y, z });
   if (bd.roof === 'flat' || n < 3) {
-    flatPolygon(THREE, b, 1, F, eaves);
+    flatPolygon(THREE, b, ROOF, F, eaves, { x: cx, y: cy });
   } else if (n === 4) {
     // the ridge runs parallel to the front edge (0→1), so the roof spans edge 1→2
     const span = Math.hypot(F[2].x - F[1].x, F[2].y - F[1].y);
     const ridge = eaves + Math.min(ROOF_MAX, Math.max(1, span * ROOF_PITCH));
     const ma = mid(F[1], F[2]);
     const mb = mid(F[3], F[0]);
-    const ra = bd.roof === 'hipped' ? lerp(ma, mb, 0.25) : ma;
-    const rb = bd.roof === 'hipped' ? lerp(mb, ma, 0.25) : mb;
-    const e = F.map((p) => b.vert(p.x, p.y, eaves));
-    const A = b.vert(ra.x, ra.y, ridge);
-    const B = b.vert(rb.x, rb.y, ridge);
-    b.quad(1, e[0], e[1], A, B);
-    b.quad(1, e[2], e[3], B, A);
-    b.tri(1, e[1], e[2], A);
-    b.tri(1, e[3], e[0], B);
+    const A = at(bd.roof === 'hipped' ? lerp(ma, mb, 0.25) : ma, ridge);
+    const B = at(bd.roof === 'hipped' ? lerp(mb, ma, 0.25) : mb, ridge);
+    const e = F.map((p) => at(p, eaves));
+    face([e[0], e[1], A, B]);
+    face([e[2], e[3], B, A]);
+    face([e[1], e[2], A]);
+    face([e[3], e[0], B]);
   } else {
-    const apex = b.vert(cx, cy, eaves + 2);
-    const e = F.map((p) => b.vert(p.x, p.y, eaves));
-    for (let i = 0; i < n; i++) b.tri(1, e[i], e[(i + 1) % n], apex);
+    const apex = at({ x: cx, y: cy }, eaves + 2);
+    for (let i = 0; i < n; i++) face([at(F[i], eaves), at(F[(i + 1) % n], eaves), apex]);
   }
 
-  // doors stand just proud of the front wall (footprint edge 0→1)
-  const out = (a: Vec2, c: Vec2): Vec2 => {
-    const len = Math.hypot(c.x - a.x, c.y - a.y) || 1;
-    let nx = (c.y - a.y) / len;
-    let ny = -(c.x - a.x) / len;
-    const m = mid(a, c);
-    if (nx * (m.x - cx) + ny * (m.y - cy) < 0) { nx = -nx; ny = -ny; }
-    return { x: nx, y: ny };
-  };
-  const front = out(F[0], F[1]);
-  const fdx = F[1].x - F[0].x;
-  const fdy = F[1].y - F[0].y;
-  const flen = Math.hypot(fdx, fdy) || 1;
-  // a station's way in: how far along the front, and half its width, kept on the front and clear of other doors
-  let way: { at: Vec2; t: number; half: number } | null = null;
-  if (bd.entrance) {
-    const along = (p: Vec2): number => ((p.x - F[0].x) * fdx + (p.y - F[0].y) * fdy) / flen;
-    const t = along(bd.entrance.at);
-    let half = Math.min((bd.storeys === 1 ? ENTRANCE_W : HOST_ENTRANCE_W) / 2, t - 0.1, flen - t - 0.1);
-    for (const d of bd.doors) {
-      const gap = Math.abs(along(d.at) - t);
-      if (gap > DOOR_W) half = Math.min(half, gap - DOOR_W / 2 - 0.1);
-    }
-    way = { at: bd.entrance.at, t, half: Math.max(half, 0.8) };
-  }
   /** An upright panel on the front, `half` wide each side of `at`, from y0 to y1, `proud` of the wall, in group g. */
   const panel = (to: Builder, g: number, at: Vec2, half: number, y0: number, y1: number, proud: number): void => {
     // left to right as seen from outside: along the viewer's right, (front.y, -front.x) in map coordinates
@@ -286,26 +162,36 @@ function buildingMesh(THREE: Three, mats: ReturnType<typeof materialCache>, bd: 
     to.quad(g, to.vert(at.x - ux + ox, at.y - uy + oy, y0, 0, 0), to.vert(at.x + ux + ox, at.y + uy + oy, y0, 1, 0),
       to.vert(at.x + ux + ox, at.y + uy + oy, y1, 1, 1), to.vert(at.x - ux + ox, at.y - uy + oy, y1, 0, 1));
   };
-  // the ground at the door: the doorway stands on it, however high the plinth
-  const sill = bd.entrance?.z ?? top0;
   if (way) {
     // the surround covers the window or shop front behind, with the open doorway in it; both run down to the lowest
     // ground, so nothing floats (what is below the ground is hidden by it)
-    panel(b, 3, way.at, way.half, bd.base, sill + DOOR_H + 0.2, 0.04);
-    panel(b, 2, way.at, way.half * 0.7, bd.base, sill + DOOR_H, 0.05);
+    panel(b, SURROUND, way.at, way.half, bd.base, sill + DOOR_H + 0.2, 0.04);
+    panel(b, DOORWAY, way.at, way.half * 0.7, bd.base, sill + DOOR_H, 0.05);
   }
-  for (const d of bd.doors) {
-    // a house door where the station now is has gone into it
-    if (way && Math.abs(((d.at.x - way.at.x) * fdx + (d.at.y - way.at.y) * fdy) / flen) <= DOOR_W) continue;
-    const ux = (fdx / flen) * (DOOR_W / 2);
-    const uy = (fdy / flen) * (DOOR_W / 2);
-    const ox = front.x * 0.03;
-    const oy = front.y * 0.03;
-    b.quad(2, b.vert(d.at.x - ux + ox, d.at.y - uy + oy, top0), b.vert(d.at.x + ux + ox, d.at.y + uy + oy, top0), b.vert(d.at.x + ux + ox, d.at.y + uy + oy, top0 + DOOR_H), b.vert(d.at.x - ux + ox, d.at.y - uy + oy, top0 + DOOR_H));
+  for (const d of doors) {
+    panel(b, bd.loading ? LOADING : DOOR, d.at, doorW / 2, top0, top0 + doorH, 0.03);
   }
 
-  const materials = [mats.wall(bd.wall, bd.windows.perStorey), mats.plain(bd.roofColour), mats.plain('#3a2a22')];
-  if (bd.entrance) materials.push(mats.plain('#d9d6cc'));
+  // steps: each tread a block from its top down into the ground, so none floats
+  for (const s of bd.steps) {
+    const ux = front.y * (s.width / 2), uy = -front.x * (s.width / 2);
+    const bottom = Math.min(bd.base, s.z) - 0.5;
+    const corner = (side: number, out: number, y: number): number => b.vert(s.at.x + ux * side + front.x * out, s.at.y + uy * side + front.y * out, y);
+    for (let k = 0; k < s.count; k++) {
+      const y = top0 - k * s.rise, near = k * s.tread, far = near + s.tread;
+      b.quad(STEP, corner(-1, near, y), corner(1, near, y), corner(1, far, y), corner(-1, far, y));
+      b.quad(STEP, corner(-1, far, bottom), corner(1, far, bottom), corner(1, far, y), corner(-1, far, y));
+      for (const side of [-1, 1]) b.quad(STEP, corner(side, near, bottom), corner(side, far, bottom), corner(side, far, y), corner(side, near, y));
+    }
+  }
+
+  const windows = cell > 0 ? hold.windows(bd.surface, bd.wall, cell, storeyH) : null;
+  // a group that nothing is drawn with takes the other's material, so that no material is made for nothing
+  const plain = windowless || !windows ? hold.wall(bd.surface, bd.wall) : windows;
+  const materials = [
+    windows ?? plain, hold.roof(bd.roofSurface, bd.roofColour), kit.plain('#3a2a22'),
+    kit.plain('#d9d6cc'), plain, kit.plain('#b4afa4'), kit.shutter('#565a60'), kit.door(bd.doorColour),
+  ];
   const mesh: ThreeNs.Mesh = new THREE.Mesh(b.build(THREE), materials);
   mesh.userData = { kind: 'building', plotId: bd.plotId, storeys: bd.storeys, windows: bd.windows, doors: bd.doors, roof: bd.roof, };
   const meshes = [mesh];
@@ -314,22 +200,27 @@ function buildingMesh(THREE: Three, mats: ReturnType<typeof materialCache>, bd: 
     const s = new Builder();
     const y0 = sill + DOOR_H + 0.2;
     panel(s, 0, way.at, way.half, y0, y0 + (2 * way.half) / SIGN_ASPECT, 0.07);
-    const sm: ThreeNs.Mesh = new THREE.Mesh(s.build(THREE), mats.entrance(bd.entrance.label, bd.sign));
+    const sm: ThreeNs.Mesh = new THREE.Mesh(s.build(THREE), hold.entrance(bd.entrance.label, bd.sign));
     sm.userData = { kind: 'marker', plotId: bd.plotId, text: bd.sign, label: bd.entrance.label };
     meshes.push(sm);
   } else if (bd.sign) {
     const m = mid(F[0], F[1]);
-    const w = Math.min(flen * 0.8, 6);
+    // in the blank band over the doors and ground-floor windows, under the next floor's sills or the eaves
+    const glazed = bd.windows.spacing > 0 && flen >= BLANK_UNDER;
+    const y0 = Math.max(top0 + doorH, glazed ? top0 + WINDOW.v1 * storeyH : top0) + SIGN_GAP;
+    const ceiling = glazed && bd.storeys > 1 ? top0 + (1 + WINDOW.v0) * storeyH - SILL : eaves - SIGN_GAP;
+    // a shallow band makes a smaller sign, of the same shape
+    const tall = Math.min(Math.min(flen * 0.8, 6) / 4, Math.max(SIGN_LEAST, ceiling - y0));
+    const w = 4 * tall;
     // text runs left to right as seen from outside, facing the wall: along the viewer's right, (front.y, -front.x) in map
     // coordinates (the front edge may run either way round the footprint)
     const ux = front.y * (w / 2);
     const uy = -front.x * (w / 2);
     const ox = front.x * 0.06;
     const oy = front.y * 0.06;
-    const y0 = top0 + DOOR_H + 0.2;
     const s = new Builder();
-    s.quad(0, s.vert(m.x - ux + ox, m.y - uy + oy, y0, 0, 0), s.vert(m.x + ux + ox, m.y + uy + oy, y0, 1, 0), s.vert(m.x + ux + ox, m.y + uy + oy, y0 + w / 4, 1, 1), s.vert(m.x - ux + ox, m.y - uy + oy, y0 + w / 4, 0, 1));
-    const sm: ThreeNs.Mesh = new THREE.Mesh(s.build(THREE), mats.sign(bd.sign));
+    s.quad(0, s.vert(m.x - ux + ox, m.y - uy + oy, y0, 0, 0), s.vert(m.x + ux + ox, m.y + uy + oy, y0, 1, 0), s.vert(m.x + ux + ox, m.y + uy + oy, y0 + tall, 1, 1), s.vert(m.x - ux + ox, m.y - uy + oy, y0 + tall, 0, 1));
+    const sm: ThreeNs.Mesh = new THREE.Mesh(s.build(THREE), hold.sign(bd.sign));
     sm.userData = { kind: 'marker', plotId: bd.plotId, text: bd.sign };
     meshes.push(sm);
   }
@@ -342,6 +233,140 @@ const MARKER: Record<string, { size: [number, number, number]; colour: string }>
   bus_stop: { size: [0.12, 3, 0.12], colour: '#2f6fb8' },
   street_sign: { size: [0.08, 2.4, 0.08], colour: '#5a5f66' },
 };
+/** Leaves in three greens, by a tree's tone, and its trunk. */
+const CROWNS = ['#5f8a40', '#769a45', '#4a7544'] as const;
+const TRUNK = '#6b5543';
+/** A crown's lowest leaves are never nearer the ground than this (m); it is at most this wide each side of the trunk. */
+const CROWN_CLEAR = 2.2, CROWN_MOST = 2;
+/** A trunk goes this far into the ground, and a fence's foot: the drawn ground can dip under the height given (m). */
+const ROOT = 1, FENCE_ROOT = 0.6;
+
+/** The clumps a crown is made of: centre and radius, the first the heart of it. */
+const CLUMPS = [[0, 0, 0, 0.78], [0.45, -0.3, 0.2, 0.52], [-0.45, -0.15, -0.15, 0.55], [0.1, 0.1, -0.48, 0.48], [-0.15, 0.2, 0.45, 0.5], [0.08, 0.62, 0.02, 0.5]] as const;
+
+/** A rounded, uneven crown: 1 to each side of its axis at most, from height 0 to 1. UVs are about metres. */
+function crownGeometry(THREE: Three): ThreeNs.BufferGeometry {
+  const b = new Builder();
+  const ball = new THREE.SphereGeometry(1, 8, 6);
+  const pos = ball.getAttribute('position'), uv = ball.getAttribute('uv'), idx = ball.getIndex()!;
+  const v = new THREE.Vector3();
+  for (const [cx, cy, cz, r] of CLUMPS) {
+    const first = b.pos.length / 3;
+    for (let i = 0; i < pos.count; i++) {
+      v.fromBufferAttribute(pos, i);
+      // lumps that depend only on the direction, so that the seam stays closed
+      const lump = r * (1 + 0.16 * Math.sin(4.3 * v.x + 7 * cx + 1.1) * Math.sin(3.7 * v.y + 5 * cz + 2) + 0.12 * Math.sin(5.1 * v.z + 4 * v.y + 9 * cy));
+      b.vert(cx + v.x * lump, cz + v.z * lump, cy + v.y * lump, uv.getX(i) * 8 * r, uv.getY(i) * 4 * r);
+    }
+    for (let i = 0; i < idx.count; i += 3) b.tri(0, first + idx.getX(i), first + idx.getX(i + 1), first + idx.getX(i + 2));
+  }
+  ball.dispose();
+  let wide = 0, low = 0, high = 0;
+  for (let i = 0; i < b.pos.length; i += 3) {
+    wide = Math.max(wide, Math.hypot(b.pos[i], b.pos[i + 2]));
+    low = Math.min(low, b.pos[i + 1]);
+    high = Math.max(high, b.pos[i + 1]);
+  }
+  for (let i = 0; i < b.pos.length; i += 3) {
+    b.pos[i] /= wide;
+    b.pos[i + 1] = (b.pos[i + 1] - low) / (high - low);
+    b.pos[i + 2] /= wide;
+  }
+  return b.build(THREE);
+}
+
+/** Trees as instances: one mesh of trunks, and one of crowns for each tone. */
+function treeMeshes(THREE: Three, kit: Kit, trees: SceneTree[]): ThreeNs.InstancedMesh[] {
+  if (!trees.length) return [];
+  const dummy = new THREE.Object3D();
+  const crownBase = (t: SceneTree): number => Math.max(CROWN_CLEAR, 0.34 * t.height);
+  const instances = (part: string, geo: ThreeNs.BufferGeometry, material: ThreeNs.Material, of: SceneTree[], place: (t: SceneTree) => void): ThreeNs.InstancedMesh => {
+    const m = new THREE.InstancedMesh(geo, material, of.length);
+    of.forEach((t, i) => {
+      // turned by where it stands, so that no two neighbours show the same side
+      dummy.rotation.set(0, t.at.x * 1.7 + t.at.y * 2.3, 0);
+      place(t);
+      dummy.updateMatrix();
+      m.setMatrixAt(i, dummy.matrix);
+    });
+    m.userData = { kind: 'tree', part };
+    return m;
+  };
+  const trunk = new THREE.CylinderGeometry(0.65, 1, 1, 6, 1, true).translate(0, 0.5, 0);
+  const out = [instances('trunk', trunk, kit.plain(TRUNK), trees, (t) => {
+    const thick = 0.07 + 0.015 * t.height, base = crownBase(t);
+    dummy.position.set(t.at.x, t.z - ROOT, t.at.y);
+    dummy.scale.set(thick, ROOT + base + 0.35 * (t.height - base), thick);
+  })];
+  const crown = crownGeometry(THREE);
+  CROWNS.forEach((colour, tone) => {
+    const of = trees.filter((t) => t.tone === tone);
+    if (!of.length) return;
+    out.push(instances('crown', crown, kit.plain(colour, { surface: 'leaves' }), of, (t) => {
+      const wide = Math.min(CROWN_MOST, 1.45 + 0.12 * (t.height - 5)), base = crownBase(t);
+      dummy.position.set(t.at.x, t.z + base, t.at.y);
+      dummy.scale.set(wide, t.height - base, wide);
+    }));
+  });
+  return out;
+}
+
+/** A fence's cross-section, left to right: how far to the side, how high above its ground, and the group of the face to the next. */
+type Profile = [off: number, up: number, group: number][];
+const HEDGE_H = 1.1, HEDGE_T = 0.5, WALL_H = 0.7, WALL_T = 0.25, COPING = 0.08;
+/** A hedge has its shoulders cut off; a wall has a coping (group 1) on it. */
+const PROFILE: Record<SceneFence['kind'], Profile> = {
+  hedge: [[-HEDGE_T / 2, -FENCE_ROOT, 0], [-HEDGE_T / 2, HEDGE_H - 0.18, 0], [-HEDGE_T * 0.3, HEDGE_H, 0], [HEDGE_T * 0.3, HEDGE_H, 0], [HEDGE_T / 2, HEDGE_H - 0.18, 0], [HEDGE_T / 2, -FENCE_ROOT, 0]],
+  wall: [[-WALL_T / 2, -FENCE_ROOT, 0], [-WALL_T / 2, WALL_H - COPING, 1], [-WALL_T / 2, WALL_H, 1], [WALL_T / 2, WALL_H, 1], [WALL_T / 2, WALL_H - COPING, 0], [WALL_T / 2, -FENCE_ROOT, 0]],
+};
+
+/** Adds a run of hedge or wall to `b`, mitred at its bends, with its ends closed. UVs are metres. */
+function fenceRun(b: Builder, f: SceneFence, origin: Vec2): void {
+  const profile = PROFILE[f.kind];
+  const sides = profile.map(([off]) => offsetLine(f.pts, off));
+  const along = [0];
+  for (let i = 1; i < f.pts.length; i++) along.push(along[i - 1] + Math.hypot(f.pts[i].x - f.pts[i - 1].x, f.pts[i].y - f.pts[i - 1].y));
+  const vert = (p: Vec2, i: number, up: number, u: number, v: number): number => b.vert(p.x, p.y, f.z[i] + up, u, v);
+  /** The faces between the cross-section at points p of vertex i and at points q of vertex k. */
+  const span = (p: (k: number) => Vec2, i: number, q: (k: number) => Vec2, k: number): void => {
+    let across = 0;
+    for (let j = 0; j + 1 < profile.length; j++) {
+      const [o0, h0, g] = profile[j], [o1, h1] = profile[j + 1];
+      const next = across + Math.hypot(o1 - o0, h1 - h0);
+      b.quad(g, vert(p(j), i, h0, along[i], across), vert(q(j), k, h0, along[k], across), vert(q(j + 1), k, h1, along[k], next), vert(p(j + 1), i, h1, along[i], next));
+      across = next;
+    }
+  };
+  const into = (i: number) => (k: number): Vec2 => sides[k].into[i], out = (i: number) => (k: number): Vec2 => sides[k].out[i];
+  const last = f.pts.length - 1;
+  for (let i = 0; i <= last; i++) {
+    if (i > 0 && i < last && sides.some((s) => s.into[i] !== s.out[i])) span(into(i), i, out(i), i);
+    if (i < last) span(out(i), i, into(i + 1), i + 1);
+  }
+  for (const [i, at] of [[0, out(0)], [last, into(last)]] as const) {
+    const ids = profile.map(([off, up], k) => vert(at(k), i, up, off + (at(k).x - origin.x), up));
+    for (let k = 1; k + 1 < ids.length; k++) b.tri(0, ids[0], ids[k], ids[k + 1]);
+  }
+}
+
+/** All the hedges as one mesh, and all the walls as another. */
+function fenceMeshes(THREE: Three, kit: Kit, fences: SceneFence[], origin: Vec2): ThreeNs.Mesh[] {
+  const looks = {
+    hedge: () => [kit.plain('#5f8844', { surface: 'leaves' })],
+    wall: () => [kit.plain('#a3957d', { surface: 'stone' }), kit.plain('#c3bcab', { surface: 'render' })],
+  };
+  const out: ThreeNs.Mesh[] = [];
+  for (const kind of ['hedge', 'wall'] as const) {
+    const b = new Builder();
+    for (const f of fences) if (f.kind === kind) fenceRun(b, f, origin);
+    if (b.empty) continue;
+    const m: ThreeNs.Mesh = new THREE.Mesh(b.build(THREE), looks[kind]());
+    m.userData = { kind };
+    out.push(m);
+  }
+  return out;
+}
+
 /** A surface station's marker is a canopy this high (m) on posts: its node is on the track, and is walked through. */
 const CANOPY_AT = 3.2, CANOPY_POST = 0.2;
 /** Half the drawn width (m) of a railway or tram line. */
@@ -385,23 +410,28 @@ export function canopy(scene: Pick<Scene, 'roads' | 'lines'>, at: Vec2, w: numbe
   return { heading, posts };
 }
 
-export function sceneToObject(THREE: Three, scene: Scene): ThreeNs.Group {
+/**
+ * `kit` holds the materials and textures; without one the scene makes its own, which goes when the scene is disposed.
+ */
+export function sceneToObject(THREE: Three, scene: Scene, kit?: Kit): ThreeNs.Group {
+  const own = kit ? null : makeKit(THREE);
+  const mats = kit ?? own!;
+  const hold = mats.hold();
   const root = new THREE.Group();
-  root.userData = { centre: scene.centre, radius: scene.radius };
-  const spriteMats = new Map<string, ThreeNs.SpriteMaterial>();
-  const mats = materialCache(THREE);
+  root.userData = { centre: scene.centre, radius: scene.radius, release: own ? own.dispose : hold.release };
+  const origin = { x: Math.floor(scene.centre.x / UV_ORIGIN) * UV_ORIGIN, y: Math.floor(scene.centre.y / UV_ORIGIN) * UV_ORIGIN };
   const sq: Square = { x0: scene.centre.x - scene.radius, y0: scene.centre.y - scene.radius, x1: scene.centre.x + scene.radius, y1: scene.centre.y + scene.radius };
 
   // ground
   {
     const { x0, y0, step, n, z } = scene.ground;
     const b = new Builder();
-    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) b.vert(x0 + i * step, y0 + j * step, z[j * n + i]);
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) b.vert(x0 + i * step, y0 + j * step, z[j * n + i], x0 + i * step - origin.x, y0 + j * step - origin.y);
     for (let j = 0; j + 1 < n; j++) for (let i = 0; i + 1 < n; i++) {
       const a = j * n + i;
       b.quad(0, a, a + 1, a + n + 1, a + n);
     }
-    const m = new THREE.Mesh(b.build(THREE), mats.plain('#6f8f4e'));
+    const m = new THREE.Mesh(b.build(THREE), mats.plain('#6f8f4e', { surface: 'grass' }));
     m.userData = { kind: 'ground' };
     root.add(m);
   }
@@ -409,26 +439,66 @@ export function sceneToObject(THREE: Three, scene: Scene): ThreeNs.Group {
   // water, flat at its level
   for (const w of scene.water) {
     const b = new Builder();
-    flatPolygon(THREE, b, 0, w.polygon, w.level);
+    flatPolygon(THREE, b, 0, w.polygon, w.level, origin);
     if (b.empty) continue;
     const m = new THREE.Mesh(b.build(THREE), mats.plain('#3d6f9e'));
     m.userData = { kind: 'water', id: w.id, level: w.level };
     root.add(m);
   }
 
-  // roads: carriageways, pavements and bridge decks merged into one mesh each
+  // roads: carriageways, pavements, kerbs, centre lines and bridge decks, merged into one mesh each
   {
     const road = new Builder();
     const pave = new Builder();
+    const path = new Builder();
     const deck = new Builder();
-    for (const r of scene.roads) {
-      const half = r.width / 2;
-      ribbon(r.bridge ? deck : road, 0, r.pts, r.z, sq, -half, half, 0.1);
-      if (r.pavement > 0) ribbon(pave, 0, r.pts, r.z, sq, half, half + r.pavement, 0.18);
+    const kerbs = new Builder();
+    const lines = new Builder();
+    const covered = carriageways(scene.roads);
+    const trams = scene.lines.filter((l) => l.kind === 'tram');
+    for (const [index, r] of scene.roads.entries()) {
+      // the roads that this one shares a corner with
+      const joined: number[] = [];
+      r.ends?.forEach((c, k) => {
+        if (!c) return;
+        const at = r.pts[k === 0 ? 0 : r.pts.length - 1];
+        scene.roads.forEach((o, j) => {
+          if (j !== index && !o.bridge && o.cls !== 'footpath' && [o.pts[0], o.pts[o.pts.length - 1]].some((q) => q.x === at.x && q.y === at.y)) joined.push(j);
+        });
+      });
+      const hidden = (p: Vec2, within?: number): boolean => covered(p, index, joined, within);
+      // a pavement stops where it would lie over another street's carriageway
+      const cut = r.bridge ? undefined : hidden;
+      const half = r.width / 2, out = half + r.pavement;
+      const edge = r.edgeZ ?? { left: r.z, right: r.z }, kerb = r.kerbZ ?? { left: r.z, right: r.z };
+      // across the carriageway: right edge, centre, left edge, so that it follows the ground
+      const to = r.bridge ? deck : r.cls === 'footpath' ? path : road;
+      ribbon(to, 0, r.pts, sq, -half, edge.right, 0, r.z, ROAD_LIFT, undefined, 0, r.ends);
+      ribbon(to, 0, r.pts, sq, 0, r.z, half, edge.left, ROAD_LIFT, undefined, 0, r.ends);
+      if (r.pavement > 0) {
+        ribbon(pave, 0, r.pts, sq, half, edge.left, out, kerb.left, PAVEMENT_LIFT, cut, 0, r.ends);
+        ribbon(pave, 0, r.pts, sq, -out, kerb.right, -half, edge.right, PAVEMENT_LIFT, cut, 0, r.ends);
+        // the kerb: a face up from the carriageway's edge and a strip on top, going where the pavement beside it goes
+        const lip = Math.min(KERB_TOP, r.pavement), t = lip / r.pavement;
+        for (const [side, e, k] of [[1, edge.left, kerb.left], [-1, edge.right, kerb.right]] as const) {
+          const inner = e.map((z, i) => z + (k[i] - z) * t);
+          ribbon(kerbs, 0, r.pts, sq, side * half, e, side * half, e, ROAD_LIFT, cut, KERB_RISE, r.ends);
+          ribbon(kerbs, 0, r.pts, sq, side * half, e, side * (half + lip), inner, PAVEMENT_LIFT + 0.004, cut, 0, r.ends);
+        }
+      }
+      if (r.cls === 'main') {
+        const crossed = r.bridge ? undefined : unjoined(scene.roads, r);
+        // no line under a tram track down the middle of the road
+        const tracked = (p: Vec2, within = 0): boolean => trams.some((l) => projectToPolyline(l.pts, p).dist < HALF_LINE.tram + within);
+        centreLine(lines, r, sq, crossingGaps(scene.roads, r), (p, within) => tracked(p, within) || (crossed?.(p, within) ?? false));
+      }
     }
-    for (const [bld, colour, part] of [[road, '#4b4d52', 'carriageway'], [pave, '#a7a49b', 'pavement'], [deck, '#5d5f64', 'bridge']] as const) {
+    for (const [bld, colour, part, surface, offset] of [
+      [road, '#4b4d52', 'carriageway', 'tarmac', 2], [path, '#b9ad94', 'footpath', 'gravel', 2], [pave, '#a7a49b', 'pavement', 'paving', 2],
+      [deck, '#5d5f64', 'bridge', 'tarmac', 2], [kerbs, '#bfbcb2', 'kerb', undefined, 3], [lines, '#d9d8d0', 'centreline', undefined, 4],
+    ] as const) {
       if (bld.empty) continue;
-      const m = new THREE.Mesh(bld.build(THREE), mats.plain(colour, { offset: true }));
+      const m = new THREE.Mesh(bld.build(THREE), mats.plain(colour, { offset, surface }));
       m.userData = { kind: 'road', part };
       root.add(m);
     }
@@ -437,15 +507,18 @@ export function sceneToObject(THREE: Three, scene: Scene): ThreeNs.Group {
   // rail and tram lines
   for (const kind of ['rail', 'tram'] as const) {
     const b = new Builder();
-    for (const l of scene.lines) if (l.kind === kind) ribbon(b, 0, l.pts, l.z, sq, -HALF_LINE[kind], HALF_LINE[kind], 0.14);
+    for (const l of scene.lines) if (l.kind === kind) ribbon(b, 0, l.pts, sq, -HALF_LINE[kind], l.z, HALF_LINE[kind], l.z, 0.14);
     if (b.empty) continue;
-    const m = new THREE.Mesh(b.build(THREE), mats.plain(kind === 'rail' ? '#6b5a4a' : '#7a7d82', { offset: true }));
+    const m = new THREE.Mesh(b.build(THREE), mats.plain(kind === 'rail' ? '#6b5a4a' : '#7a7d82', { offset: 2 }));
     m.userData = { kind: 'line', line: kind };
     root.add(m);
   }
 
   // buildings
-  for (const bd of scene.buildings) for (const m of buildingMesh(THREE, mats, bd)) root.add(m);
+  for (const bd of scene.buildings) for (const m of buildingMesh(THREE, mats, hold, bd)) root.add(m);
+
+  const greenery = [...fenceMeshes(THREE, mats, scene.fences, origin), ...treeMeshes(THREE, mats, scene.trees)];
+  if (greenery.length) root.add(...greenery);
 
   // markers: a post (or a canopy for a station) at the stated x, y, with the text kept in userData and drawn as a sprite in the browser
   const geos = new Map<string, ThreeNs.BufferGeometry>();
@@ -477,11 +550,9 @@ export function sceneToObject(THREE: Three, scene: Scene): ThreeNs.Group {
         m.add(leg);
       }
     }
-    const label = mats.textTex(mk.text);
+    const label = hold.sprite(mk.text);
     if (label) {
-      let sm = spriteMats.get(mk.text);
-      if (!sm) { sm = new THREE.SpriteMaterial({ map: label }); spriteMats.set(mk.text, sm); }
-      const sp = new THREE.Sprite(sm);
+      const sp = new THREE.Sprite(label);
       sp.scale.set(4, 1, 1);
       sp.position.set(0, spec.size[1] / 2 + 0.8, 0);
       sp.userData = { kind: 'marker', text: mk.text };
@@ -493,21 +564,27 @@ export function sceneToObject(THREE: Three, scene: Scene): ThreeNs.Group {
 }
 
 /**
- * Frees everything `sceneToObject` made: every geometry, material (including material arrays) and texture, each once.
+ * Frees what `sceneToObject` made for this scene: every geometry, and the materials and textures that nothing else
+ * holds. A kit's shared ones stay until the kit goes; a scene that made its own kit takes it along.
  * Call it on the old scene before showing a new one, or the GPU fills up a little on every step.
  */
 export function disposeObject(root: ThreeNs.Object3D): void {
-  const geos = new Set<{ dispose(): void }>(), mats = new Set<ThreeNs.Material>(), texs = new Set<{ dispose(): void }>();
+  const geos = new Set<{ dispose(): void }>(), mats = new Set<ThreeNs.Material>(), texs = new Set<ThreeNs.Texture>();
   root.traverse((o) => {
     const m = o as ThreeNs.Mesh;
+    // the instances' own buffers
+    const instanced = o as ThreeNs.InstancedMesh;
+    if (instanced.isInstancedMesh) instanced.dispose();
     if (m.geometry) geos.add(m.geometry);
     const list = m.material === undefined ? [] : Array.isArray(m.material) ? m.material : [m.material];
     for (const mat of list) {
+      if (mat.userData.kit) continue;
       mats.add(mat);
-      for (const v of Object.values(mat)) if (v && typeof v === 'object' && (v as { isTexture?: boolean }).isTexture) texs.add(v as { dispose(): void });
+      for (const v of Object.values(mat)) if (v && typeof v === 'object' && (v as { isTexture?: boolean }).isTexture && !(v as ThreeNs.Texture).userData.kit) texs.add(v as ThreeNs.Texture);
     }
   });
   for (const g of geos) g.dispose();
   for (const t of texs) t.dispose();
   for (const mt of mats) mt.dispose();
+  (root.userData.release as (() => void) | undefined)?.();
 }

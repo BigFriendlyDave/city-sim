@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { generateCity } from '../../src/gen/city';
 import { disposeObject, sceneToObject } from '../../src/map/street3d';
 import { dist, projectToPolyline } from '../../src/core/geom';
@@ -49,7 +49,7 @@ describe('sceneToObject', () => {
       expect(bb.max.x).toBeCloseTo(Math.max(...xs), 2);
       expect(bb.min.z).toBeCloseTo(Math.min(...ys), 2);
       expect(bb.max.z).toBeCloseTo(Math.max(...ys), 2);
-      expect(bb.min.y).toBeCloseTo(bd.base, 2);
+      expect(bb.min.y).toBeCloseTo(bd.base - 0.5, 2);
       const eaves = bd.base + bd.plinth + bd.height;
       if (bd.roof === 'flat') expect(bb.max.y).toBeCloseTo(eaves, 2);
       else expect(bb.max.y).toBeGreaterThan(eaves + 0.5);
@@ -90,7 +90,7 @@ describe('sceneToObject', () => {
     }
     expect(checked).toBeGreaterThan(0);
     // a building put 50 m east of the viewpoint, and one 50 m north
-    const mk = (dx: number, dy: number): SceneBuilding => ({ ...scene.buildings[0], plotId: 'x', base: 0, plinth: 0, roof: 'flat', doors: [], sign: null, footprint: [{ x: c.x + dx, y: c.y + dy }, { x: c.x + dx + 5, y: c.y + dy }, { x: c.x + dx + 5, y: c.y + dy + 5 }, { x: c.x + dx, y: c.y + dy + 5 }] });
+    const mk = (dx: number, dy: number): SceneBuilding => ({ ...scene.buildings[0], plotId: 'x', base: 0, plinth: 0, roof: 'flat', doors: [], steps: [], loading: false, sign: null, footprint: [{ x: c.x + dx, y: c.y + dy }, { x: c.x + dx + 5, y: c.y + dy }, { x: c.x + dx + 5, y: c.y + dy + 5 }, { x: c.x + dx, y: c.y + dy + 5 }] });
     const east = box(buildingsOf(sceneToObject(THREE, { ...scene, buildings: [mk(50, 0)] }))[0]);
     const north = box(buildingsOf(sceneToObject(THREE, { ...scene, buildings: [mk(0, -50)] }))[0]);
     expect(east.min.x).toBeGreaterThan(c.x);
@@ -182,7 +182,7 @@ describe('sceneToObject', () => {
   });
   it('caps the roof rise at 4 m, so a big shed never gets a roof taller than its walls', () => {
     const c = busy.centre;
-    const shed: SceneBuilding = { ...busy.buildings[0], plotId: 'shed', base: 0, plinth: 0, height: 7, roof: 'pitched', doors: [], sign: null,
+    const shed: SceneBuilding = { ...busy.buildings[0], plotId: 'shed', base: 0, plinth: 0, height: 7, roof: 'pitched', doors: [], steps: [], loading: false, sign: null,
       footprint: [{ x: c.x, y: c.y }, { x: c.x + 80, y: c.y }, { x: c.x + 80, y: c.y + 60 }, { x: c.x, y: c.y + 60 }] };
     const g = sceneToObject(THREE, { ...busy, buildings: [shed] });
     const top = box(buildingsOf(g)[0]).max.y;
@@ -240,7 +240,7 @@ describe('sceneToObject', () => {
 describe('station entrances', () => {
   const host = (over: Partial<SceneBuilding>): SceneBuilding => ({
     plotId: 'h', footprint: [{ x: 0, y: 0 }, { x: 12, y: 0 }, { x: 12, y: 10 }, { x: 0, y: 10 }], base: 0, plinth: 0, height: 4, storeys: 1,
-    roof: 'flat', wall: '#8b4b3a', roofColour: '#6b6e72', windows: { perStorey: 3 }, doors: [{ at: { x: 6, y: 0 }, label: '' }],
+    roof: 'flat', wall: '#8b4b3a', roofColour: '#6b6e72', surface: 'render', roofSurface: 'flat', doorColour: '#2f4a6d', windows: { perStorey: 3, spacing: 4 }, doors: [{ at: { x: 6, y: 0 }, label: '', z: 0 }], loading: false, steps: [],
     sign: 'Finfield subway station', entrance: { at: { x: 6, y: 0 }, label: 'SUBWAY' }, ...over,
   });
   const built = (bd: SceneBuilding) => sceneToObject(THREE, { ...scene, centre: { x: 0, y: 0 }, buildings: [bd], markers: [], roads: [], lines: [], water: [] });
@@ -248,8 +248,8 @@ describe('station entrances', () => {
 
   it('draws the sign over the door bay, above the door, on the outside of the wall and within the front', () => {
     for (const [at, doors, height] of [
-      [{ x: 6, y: 0 }, [{ at: { x: 6, y: 0 }, label: '' }], 4],
-      [{ x: 2, y: 0 }, [{ at: { x: 6, y: 0 }, label: '12' }], 9.6],
+      [{ x: 6, y: 0 }, [{ at: { x: 6, y: 0 }, label: '', z: 0 }], 4],
+      [{ x: 2, y: 0 }, [{ at: { x: 6, y: 0 }, label: '12', z: 0 }], 9.6],
     ] as const) {
       const g = built(host({ height, doors: [...doors], entrance: { at, label: 'SUBWAY' } }));
       const sign = signOf(g);
@@ -279,7 +279,7 @@ describe('station entrances', () => {
   });
 
   it('keeps the sign clear of a neighbouring close door', () => {
-    const g = built(host({ height: 9.6, doors: [{ at: { x: 4.6, y: 0 }, label: '12' }], entrance: { at: { x: 2, y: 0 }, label: 'SUBWAY' } }));
+    const g = built(host({ height: 9.6, doors: [{ at: { x: 4.6, y: 0 }, label: '12', z: 0 }], entrance: { at: { x: 2, y: 0 }, label: 'SUBWAY' } }));
     expect(box(signOf(g)).max.x).toBeLessThanOrEqual(4.6 - 0.5);
   });
 
@@ -344,5 +344,164 @@ describe('station entrances', () => {
     expect(m).toBeTruthy();
     expect((m as THREE.Mesh).isMesh).toBeFalsy();
     expect(m.position.x).toBeCloseTo(scene.centre.x, 3);
+  });
+});
+
+describe('walls, loading doors, steps and footpaths', () => {
+  const block = (over: Partial<SceneBuilding>): SceneBuilding => ({
+    plotId: 'b', footprint: [{ x: 0, y: 0 }, { x: 12, y: 0 }, { x: 12, y: 24 }, { x: 0, y: 24 }], base: 0, plinth: 0, height: 7, storeys: 1,
+    roof: 'flat', wall: '#8f9a8f', roofColour: '#6b6e72', surface: 'metal', roofSurface: 'flat', doorColour: '#2f4a6d', windows: { perStorey: 4, spacing: 3 }, doors: [{ at: { x: 6, y: 0 }, label: '', z: 0 }],
+    loading: false, steps: [], sign: null, entrance: null, ...over,
+  });
+  const built = (bd: SceneBuilding) => buildingsOf(sceneToObject(THREE, { ...scene, centre: { x: 0, y: 0 }, buildings: [bd], markers: [], roads: [], lines: [], water: [] }))[0];
+  /** The wall quads: the group drawn with each material index, as lists of corner points and u. */
+  const quads = (m: THREE.Mesh) => {
+    const pos = m.geometry.getAttribute('position'), uv = m.geometry.getAttribute('uv'), idx = m.geometry.getIndex()!;
+    const out: { mat: THREE.MeshLambertMaterial; pts: THREE.Vector3[]; u: number[] }[] = [];
+    for (const g of m.geometry.groups) {
+      for (let q = g.start; q < g.start + g.count; q += 6) {
+        const ids = [0, 1, 2, 5].map((k) => idx.getX(q + k));
+        out.push({ mat: (m.material as THREE.MeshLambertMaterial[])[g.materialIndex!], pts: ids.map((i) => new THREE.Vector3().fromBufferAttribute(pos, i)), u: ids.map((i) => uv.getX(i)) });
+      }
+    }
+    return out;
+  };
+  /** Wall quads on the side x = const or z = const, full height. */
+  const wall = (m: THREE.Mesh, axis: 'x' | 'z', at: number) => quads(m).filter((q) => q.pts.every((p) => Math.abs(p[axis] - at) < 1e-3) && Math.max(...q.pts.map((p) => p.y)) > 6.9);
+  // a canvas that draws nothing, so that textures are made in Node
+  const withCanvas = (): void => { vi.stubGlobal('document', { createElement: () => ({ width: 0, height: 0, getContext: () => ({ fillRect() {}, fillText() {} }) }) }); };
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it('gives each wall its own count of windows from its length, at the front\'s spacing', () => {
+    withCanvas();
+    const m = built(block({}));
+    for (const [axis, at, n] of [['z', 0, 4], ['x', 12, 8], ['x', 0, 8]] as const) {
+      const [w] = wall(m, axis, at);
+      expect(Math.max(...w.u)).toBe(n);
+      expect(w.mat.map).toBeTruthy();
+    }
+  });
+
+  it('leaves a wall under 2 m plain', () => {
+    withCanvas();
+    const m = built(block({ footprint: [{ x: 0, y: 0 }, { x: 12, y: 0 }, { x: 12, y: 1.5 }, { x: 0, y: 1.5 }] }));
+    // every wall has its surface; only some have windows drawn in it
+    expect(wall(m, 'x', 12)[0].mat.map!.userData.windows).toBeFalsy();
+    expect(wall(m, 'z', 0)[0].mat.map!.userData.windows).toBe(true);
+  });
+
+  it('draws a warehouse with plain walls and one loading door, 4 m wide or 60% of a narrow front', () => {
+    withCanvas();
+    for (const [front, wide] of [[12, 4], [5, 3]]) {
+      const m = built(block({ loading: true, windows: { perStorey: 0, spacing: 0 }, footprint: [{ x: 0, y: 0 }, { x: front, y: 0 }, { x: front, y: 24 }, { x: 0, y: 24 }], doors: [{ at: { x: front / 2, y: 0 }, label: '', z: 0 }] }));
+      for (const q of quads(m)) expect(q.mat.map?.userData.windows).toBeFalsy();
+      const doors = quads(m).filter((q) => q.pts.every((p) => p.z < -0.01));
+      expect(doors.length).toBe(1);
+      const xs = doors[0].pts.map((p) => p.x);
+      expect(Math.max(...xs) - Math.min(...xs)).toBeCloseTo(wide, 3);
+      expect((Math.max(...xs) + Math.min(...xs)) / 2).toBeCloseTo(front / 2, 3);
+    }
+  });
+
+  it('draws steps out from the door, from the floor down into the ground', () => {
+    const bd = block({ plinth: 1, height: 6, doors: [{ at: { x: 6, y: 0 }, label: '', z: 0.1 }], steps: [{ at: { x: 6, y: 0 }, z: 0.1, width: 1.4, count: 5, rise: 0.18, tread: 0.28 }] });
+    const steps = quads(built(bd)).filter((q) => q.pts.some((p) => p.z < -0.1));
+    const pts = steps.flatMap((q) => q.pts);
+    expect(Math.min(...pts.map((p) => p.z))).toBeCloseTo(-5 * 0.28, 3);
+    expect(Math.max(...pts.map((p) => p.y))).toBeCloseTo(1, 3);
+    expect(Math.min(...pts.map((p) => p.y))).toBeLessThanOrEqual(0);
+    expect(Math.min(...pts.map((p) => p.x))).toBeCloseTo(5.3, 3);
+    expect(Math.max(...pts.map((p) => p.x))).toBeCloseTo(6.7, 3);
+    // the treads step down by 0.18 m
+    const tops = steps.filter((q) => q.pts.every((p) => Math.abs(p.y - q.pts[0].y) < 1e-4)).map((q) => q.pts[0].y).sort((a, b) => b - a);
+    expect(tops.length).toBe(5);
+    tops.forEach((y, k) => expect(y).toBeCloseTo(1 - k * 0.18, 3));
+  });
+
+  it('draws a footpath as pale gravel, apart from the tarmac', () => {
+    const road = (cls: 'local' | 'footpath', y: number): Scene['roads'][number] => ({ pts: [{ x: -10, y }, { x: 10, y }], z: [0, 0], width: 4, pavement: 0, cls, bridge: false, name: null, edgeZ: { left: [0, 0], right: [0, 0] }, kerbZ: null });
+    const g = sceneToObject(THREE, { ...scene, centre: { x: 0, y: 0 }, buildings: [], markers: [], lines: [], water: [], roads: [road('local', 0), road('footpath', 20)] });
+    const colour = (part: string): string => `#${((g.children.find((o) => o.userData.part === part) as THREE.Mesh).material as THREE.MeshLambertMaterial).color.getHexString()}`;
+    expect(colour('footpath')).toBe('#b9ad94');
+    expect(colour('carriageway')).toBe('#4b4d52');
+  });
+});
+
+describe('trees and fences', () => {
+  const bare = (): Scene => ({ ...scene, centre: { x: 0, y: 0 }, buildings: [], markers: [], roads: [], lines: [], water: [], trees: [], fences: [] });
+  const trees: Scene['trees'] = [
+    { at: { x: 0, y: 0 }, z: 2, height: 5, tone: 0 }, { at: { x: 10, y: 0 }, z: 3, height: 11, tone: 1 },
+    { at: { x: 20, y: 5 }, z: 0, height: 8, tone: 2 }, { at: { x: 30, y: 5 }, z: 1, height: 7, tone: 2 },
+  ];
+  const fences: Scene['fences'] = [
+    { plotId: 'a', kind: 'hedge', pts: [{ x: 0, y: 20 }, { x: 4, y: 20 }], z: [1, 1.5] },
+    { plotId: 'a', kind: 'hedge', pts: [{ x: 6, y: 20 }, { x: 10, y: 20 }], z: [1.8, 2] },
+    { plotId: 'b', kind: 'wall', pts: [{ x: 0, y: 30 }, { x: 5, y: 30 }, { x: 10, y: 32 }], z: [3, 3, 3] },
+    { plotId: 'c', kind: 'wall', pts: [{ x: 20, y: 30 }, { x: 24, y: 30 }], z: [0, 0] },
+  ];
+  const instanced = (g: THREE.Group): THREE.InstancedMesh[] => g.children.filter((o) => (o as THREE.InstancedMesh).isInstancedMesh) as THREE.InstancedMesh[];
+  /** Each instance's vertices in the world. */
+  const placed = (m: THREE.InstancedMesh): THREE.Vector3[][] => Array.from({ length: m.count }, (_, i) => {
+    const mat = new THREE.Matrix4();
+    m.getMatrixAt(i, mat);
+    const pos = m.geometry.getAttribute('position');
+    return Array.from({ length: pos.count }, (_, k) => new THREE.Vector3().fromBufferAttribute(pos, k).applyMatrix4(mat));
+  });
+
+  it('draws trees as at most two instanced meshes a tone, a trunk and a crown of the tree\'s height', () => {
+    const g = sceneToObject(THREE, { ...bare(), trees });
+    const meshes = instanced(g);
+    expect(meshes.length).toBeGreaterThan(0);
+    expect(meshes.length).toBeLessThanOrEqual(6);
+    const crowns = meshes.filter((m) => m.userData.part === 'crown'), trunks = meshes.filter((m) => m.userData.part === 'trunk');
+    expect(new Set(crowns.map((m) => (m.material as THREE.MeshLambertMaterial).color.getHexString())).size).toBe(3);
+    expect(crowns.reduce((n, m) => n + m.count, 0)).toBe(trees.length);
+    expect(trunks.reduce((n, m) => n + m.count, 0)).toBe(trees.length);
+    const near = (vs: THREE.Vector3[][], t: Scene['trees'][number]): THREE.Vector3[] => vs.find((v) => Math.hypot(v[0].x - t.at.x, v[0].z - t.at.y) < 3)!;
+    for (const t of trees) {
+      const crown = near(crowns.flatMap(placed), t), trunk = near(trunks.flatMap(placed), t);
+      const low = Math.min(...crown.map((v) => v.y)), high = Math.max(...crown.map((v) => v.y));
+      expect(low).toBeGreaterThanOrEqual(t.z + 2.2 - 1e-6);
+      expect(high).toBeCloseTo(t.z + t.height, 1);
+      for (const v of crown) expect(Math.hypot(v.x - t.at.x, v.z - t.at.y)).toBeLessThanOrEqual(2 + 1e-6);
+      // the trunk goes into the ground, and up into the crown
+      expect(Math.min(...trunk.map((v) => v.y))).toBeLessThan(t.z - 0.5);
+      expect(Math.max(...trunk.map((v) => v.y))).toBeGreaterThan(low + 0.3);
+    }
+  });
+
+  it('draws the hedges as one mesh and the walls as another, at their sizes, their feet in the ground', () => {
+    const g = sceneToObject(THREE, { ...bare(), fences });
+    for (const [kind, high, thick] of [['hedge', 1.1, 0.5], ['wall', 0.7, 0.25]] as const) {
+      const meshes = g.children.filter((o) => o.userData.kind === kind) as THREE.Mesh[];
+      expect(meshes.length).toBe(1);
+      const pos = meshes[0].geometry.getAttribute('position');
+      const vs = Array.from({ length: pos.count }, (_, k) => new THREE.Vector3().fromBufferAttribute(pos, k));
+      for (const f of fences.filter((x) => x.kind === kind)) {
+        for (const [i, p] of f.pts.entries()) {
+          const at = vs.filter((v) => Math.hypot(v.x - p.x, v.z - p.y) < thick);
+          expect(Math.max(...at.map((v) => v.y))).toBeCloseTo(f.z[i] + high, 4);
+          expect(Math.min(...at.map((v) => v.y))).toBeLessThanOrEqual(f.z[i] - 0.5);
+          expect(Math.max(...at.map((v) => Math.hypot(v.x - p.x, v.z - p.y)))).toBeGreaterThanOrEqual(thick / 2 - 1e-4);
+        }
+      }
+      // as thick as said, on a straight run
+      const run = vs.filter((v) => v.z > (kind === 'hedge' ? 19 : 29) && v.z < (kind === 'hedge' ? 21 : 30.5) && v.x <= 0.5);
+      const across = run.map((v) => v.z);
+      expect(Math.max(...across) - Math.min(...across)).toBeCloseTo(thick, 3);
+    }
+  });
+
+  it('draws nothing for a scene without them, and frees the instances with the rest', () => {
+    const none = sceneToObject(THREE, bare());
+    expect(instanced(none).length).toBe(0);
+    expect(none.children.filter((o) => o.userData.kind === 'hedge' || o.userData.kind === 'wall').length).toBe(0);
+    const g = sceneToObject(THREE, { ...bare(), trees, fences });
+    let freed = 0;
+    for (const m of instanced(g)) m.addEventListener('dispose', () => { freed++; });
+    const n = instanced(g).length;
+    expect(n).toBeGreaterThan(0);
+    disposeObject(g);
+    expect(freed).toBe(n);
   });
 });
