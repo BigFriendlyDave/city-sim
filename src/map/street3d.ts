@@ -192,6 +192,7 @@ function ribbon(b: Builder, g: number, pts: Vec2[], sq: Square, off0: number, z0
     };
     const whole = (): void => b.quad(g, corner(0, off0, z0), corner(1, off0, z0), corner(1, off1, z1), corner(0, off1, z1));
     const half = (t[0] + t[1]) / 2, across = (off0 + off1) / 2;
+    // nothing near enough to cover any of it
     if (!cut?.({ x: a.x + (c.x - a.x) * half + nx * across, y: a.y + (c.y - a.y) * half + ny * across }, REACH)) { whole(); continue; }
     /** The point `u` of the way along the drawn part and `w` of the way across. */
     const at = (u: number, w: number): { p: Vec2; z: number } => {
@@ -205,7 +206,6 @@ function ribbon(b: Builder, g: number, pts: Vec2[], sq: Square, off0: number, z0
       const [q0, q1, q2, q3] = [at(u0, w0), at(u1, w0), at(u1, w1), at(u0, w1)].map((q) => b.vert(q.p.x, q.p.y, q.z));
       b.quad(g, q0, q1, q2, q3);
     };
-    // only a quad that something covers is cut into pieces
     const along = Math.max(1, Math.ceil((len * (t[1] - t[0])) / PIECE));
     const keep: [number, number][] = [];
     for (let k = 0; k < along; k++) for (let w = 0; w < 2; w++) if (!cut(at((k + 0.5) / along, (w + 0.5) / 2).p)) keep.push([k, w]);
@@ -263,6 +263,7 @@ function materialCache(THREE: Three) {
 
 const BLANK_V = 0.1; // the plinth shows the blank bottom of a window cell
 const BLANK_UNDER = 2; // a wall shorter than this has no windows
+const FOOTING = 0.5; // walls go this far below their lowest corner: the drawn ground can dip under it along a wall
 const ROOF_PITCH = 0.3; // ridge height as a share of the span across the ridge, 1-4 m
 const ROOF_MAX = 4; // a big shed gets a shallow roof, not one taller than its walls
 const DOOR_H = 2.1, LOADING_H = 4;
@@ -287,7 +288,8 @@ function buildingMesh(THREE: Three, mats: ReturnType<typeof materialCache>, bd: 
     const len = Math.hypot(q.x - p.x, q.y - p.y);
     const count = bd.windows.spacing > 0 && len >= BLANK_UNDER ? Math.max(1, Math.round(len / bd.windows.spacing)) : 0;
     const g = count > 0 ? WALL : PLAIN;
-    if (bd.plinth > 1e-6) b.quad(g, b.vert(p.x, p.y, bd.base, 0, 0), b.vert(q.x, q.y, bd.base, count, 0), b.vert(q.x, q.y, top0, count, BLANK_V), b.vert(p.x, p.y, top0, 0, BLANK_V));
+    const foot = bd.base - FOOTING;
+    b.quad(g, b.vert(p.x, p.y, foot, 0, 0), b.vert(q.x, q.y, foot, count, 0), b.vert(q.x, q.y, top0, count, BLANK_V), b.vert(p.x, p.y, top0, 0, BLANK_V));
     b.quad(g, b.vert(p.x, p.y, top0, 0, 0), b.vert(q.x, q.y, top0, count, 0), b.vert(q.x, q.y, eaves, count, bd.storeys), b.vert(p.x, p.y, eaves, 0, bd.storeys));
   }
 

@@ -214,7 +214,6 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
       roadBtn.hidden = !cur.open;
       arrowMeshes = steps.map((s) => {
         const m = new THREE.Mesh(arrowGeo, arrowMat);
-        m.renderOrder = 1;
         m.position.set(cur.pos.x + Math.cos(s.heading) * ARROW_AHEAD, arrowHeight(city, sc.ground, cur, s, ARROW_AHEAD), cur.pos.y + Math.sin(s.heading) * ARROW_AHEAD);
         m.rotation.y = -s.heading; // local +X (the arrow's tip) to (cos h, 0, sin h)
         m.renderOrder = 2;

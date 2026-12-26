@@ -288,3 +288,56 @@ describe('footpath labels', () => {
   });
 });
 
+
+describe('nothing shows that should not', () => {
+  it('no daylight under a wall: every wall ends below the drawn ground all the way along', () => {
+    let walls = 0;
+    for (const { scenes } of cases) for (const s of scenes.filter((_, i) => i % 4 === 0)) {
+      const root = sceneToObject(THREE, s);
+      const bottom = new Map<string, number>();
+      for (const m of root.children) {
+        if (m.userData.kind !== 'building') continue;
+        const pos = (m as THREE.Mesh).geometry.getAttribute('position');
+        let lo = Infinity;
+        for (let i = 0; i < pos.count; i++) lo = Math.min(lo, pos.getY(i));
+        bottom.set(m.userData.plotId as string, lo);
+      }
+      for (const b of s.buildings) b.footprint.forEach((p, i) => {
+        const q = b.footprint[(i + 1) % b.footprint.length];
+        for (let t = 0; t <= 1; t += 0.05) {
+          const g = mesh(s, { x: p.x + (q.x - p.x) * t, y: p.y + (q.y - p.y) * t });
+          if (g !== null && bottom.get(b.plotId)! > g) throw new Error(`${b.plotId}: ${bottom.get(b.plotId)! - g} m of daylight`);
+        }
+        walls++;
+      });
+      disposeObject(root);
+    }
+    expect(walls).toBeGreaterThan(10_000);
+  });
+
+  it('no pavement is laid over another street', () => {
+    let pieces = 0, over = 0;
+    for (const { scenes } of cases) for (const s of scenes.filter((_, i) => i % 4 === 0)) {
+      const streets = s.roads.filter((r) => !r.bridge && r.cls !== 'footpath');
+      // a bridge's own pavement may pass over a street
+      const bridges = s.roads.filter((r) => r.bridge);
+      const root = sceneToObject(THREE, s);
+      const pave = root.children.find((m) => m.userData.part === 'pavement') as THREE.Mesh | undefined;
+      const pos = pave?.geometry.getAttribute('position');
+      for (let i = 0; pos && i + 3 < pos.count; i += 4 * 7) {
+        const p = { x: 0, y: 0 };
+        for (let k = 0; k < 4; k++) { p.x += pos.getX(i + k) / 4; p.y += pos.getZ(i + k) / 4; }
+        if (bridges.some((r) => projectToPolyline(r.pts, p).dist < r.width / 2 + r.pavement + 1)) continue;
+        pieces++;
+        // at a sharp bend a street's pavement meets its own carriageway: only another street's pavement counts
+        const near = streets.map((r) => ({ r, d: projectToPolyline(r.pts, p).dist }));
+        const beside = near.filter(({ r, d }) => d > r.width / 2 - 0.1 && d < r.width / 2 + r.pavement + 0.1);
+        if (near.some((c) => c.d < c.r.width / 2 - 0.5 && beside.some((o) => o.r !== c.r))) over++;
+      }
+      disposeObject(root);
+    }
+    console.log(`pavement pieces over a street: ${over} of ${pieces}`);
+    expect(pieces).toBeGreaterThan(5_000);
+    expect(over / pieces).toBeLessThan(0.002);
+  });
+});

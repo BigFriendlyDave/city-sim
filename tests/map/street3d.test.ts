@@ -49,7 +49,7 @@ describe('sceneToObject', () => {
       expect(bb.max.x).toBeCloseTo(Math.max(...xs), 2);
       expect(bb.min.z).toBeCloseTo(Math.min(...ys), 2);
       expect(bb.max.z).toBeCloseTo(Math.max(...ys), 2);
-      expect(bb.min.y).toBeCloseTo(bd.base, 2);
+      expect(bb.min.y).toBeCloseTo(bd.base - 0.5, 2);
       const eaves = bd.base + bd.plinth + bd.height;
       if (bd.roof === 'flat') expect(bb.max.y).toBeCloseTo(eaves, 2);
       else expect(bb.max.y).toBeGreaterThan(eaves + 0.5);
