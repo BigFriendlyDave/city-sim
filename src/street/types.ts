@@ -71,6 +71,10 @@ export interface SceneLine { kind: 'rail' | 'tram'; pts: Vec2[]; z: number[] }
 /** `entrance`: an underground station's marker at its door; the building there is what is drawn. */
 export interface SceneMarker { kind: 'station' | 'tram_stop' | 'bus_stop' | 'street_sign'; at: Vec2; z: number; text: string; entrance?: true }
 export interface SceneWater { id: string /* the WaterBody id */; polygon: Vec2[] /* clipped to the scene square */; level: number }
+/** A tree at `at` on ground `z`, `height` m to the top of its crown, in one of three greens. */
+export interface SceneTree { at: Vec2; z: number; height: number; tone: 0 | 1 | 2 }
+/** A run of garden hedge or wall in front of a house, beside a gate or cut off by what it may not stand on. `z` is per point. */
+export interface SceneFence { plotId: string; kind: 'hedge' | 'wall'; pts: Vec2[]; z: number[] }
 export interface Scene {
   centre: Vec2;
   radius: number;
@@ -81,4 +85,6 @@ export interface Scene {
   lines: SceneLine[];
   water: SceneWater[];
   markers: SceneMarker[];
+  trees: SceneTree[];
+  fences: SceneFence[];
 }

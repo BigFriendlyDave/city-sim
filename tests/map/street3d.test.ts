@@ -426,3 +426,82 @@ describe('walls, loading doors, steps and footpaths', () => {
     expect(colour('carriageway')).toBe('#4b4d52');
   });
 });
+
+describe('trees and fences', () => {
+  const bare = (): Scene => ({ ...scene, centre: { x: 0, y: 0 }, buildings: [], markers: [], roads: [], lines: [], water: [], trees: [], fences: [] });
+  const trees: Scene['trees'] = [
+    { at: { x: 0, y: 0 }, z: 2, height: 5, tone: 0 }, { at: { x: 10, y: 0 }, z: 3, height: 11, tone: 1 },
+    { at: { x: 20, y: 5 }, z: 0, height: 8, tone: 2 }, { at: { x: 30, y: 5 }, z: 1, height: 7, tone: 2 },
+  ];
+  const fences: Scene['fences'] = [
+    { plotId: 'a', kind: 'hedge', pts: [{ x: 0, y: 20 }, { x: 4, y: 20 }], z: [1, 1.5] },
+    { plotId: 'a', kind: 'hedge', pts: [{ x: 6, y: 20 }, { x: 10, y: 20 }], z: [1.8, 2] },
+    { plotId: 'b', kind: 'wall', pts: [{ x: 0, y: 30 }, { x: 5, y: 30 }, { x: 10, y: 32 }], z: [3, 3, 3] },
+    { plotId: 'c', kind: 'wall', pts: [{ x: 20, y: 30 }, { x: 24, y: 30 }], z: [0, 0] },
+  ];
+  const instanced = (g: THREE.Group): THREE.InstancedMesh[] => g.children.filter((o) => (o as THREE.InstancedMesh).isInstancedMesh) as THREE.InstancedMesh[];
+  /** Each instance's vertices in the world. */
+  const placed = (m: THREE.InstancedMesh): THREE.Vector3[][] => Array.from({ length: m.count }, (_, i) => {
+    const mat = new THREE.Matrix4();
+    m.getMatrixAt(i, mat);
+    const pos = m.geometry.getAttribute('position');
+    return Array.from({ length: pos.count }, (_, k) => new THREE.Vector3().fromBufferAttribute(pos, k).applyMatrix4(mat));
+  });
+
+  it('draws trees as at most two instanced meshes a tone, a trunk and a crown of the tree\'s height', () => {
+    const g = sceneToObject(THREE, { ...bare(), trees });
+    const meshes = instanced(g);
+    expect(meshes.length).toBeGreaterThan(0);
+    expect(meshes.length).toBeLessThanOrEqual(6);
+    const crowns = meshes.filter((m) => m.userData.part === 'crown'), trunks = meshes.filter((m) => m.userData.part === 'trunk');
+    expect(new Set(crowns.map((m) => (m.material as THREE.MeshLambertMaterial).color.getHexString())).size).toBe(3);
+    expect(crowns.reduce((n, m) => n + m.count, 0)).toBe(trees.length);
+    expect(trunks.reduce((n, m) => n + m.count, 0)).toBe(trees.length);
+    const near = (vs: THREE.Vector3[][], t: Scene['trees'][number]): THREE.Vector3[] => vs.find((v) => Math.hypot(v[0].x - t.at.x, v[0].z - t.at.y) < 3)!;
+    for (const t of trees) {
+      const crown = near(crowns.flatMap(placed), t), trunk = near(trunks.flatMap(placed), t);
+      const low = Math.min(...crown.map((v) => v.y)), high = Math.max(...crown.map((v) => v.y));
+      expect(low).toBeGreaterThanOrEqual(t.z + 2.2 - 1e-6);
+      expect(high).toBeCloseTo(t.z + t.height, 1);
+      for (const v of crown) expect(Math.hypot(v.x - t.at.x, v.z - t.at.y)).toBeLessThanOrEqual(2 + 1e-6);
+      // the trunk goes into the ground, and up into the crown
+      expect(Math.min(...trunk.map((v) => v.y))).toBeLessThan(t.z - 0.5);
+      expect(Math.max(...trunk.map((v) => v.y))).toBeGreaterThan(low + 0.3);
+    }
+  });
+
+  it('draws the hedges as one mesh and the walls as another, at their sizes, their feet in the ground', () => {
+    const g = sceneToObject(THREE, { ...bare(), fences });
+    for (const [kind, high, thick] of [['hedge', 1.1, 0.5], ['wall', 0.7, 0.25]] as const) {
+      const meshes = g.children.filter((o) => o.userData.kind === kind) as THREE.Mesh[];
+      expect(meshes.length).toBe(1);
+      const pos = meshes[0].geometry.getAttribute('position');
+      const vs = Array.from({ length: pos.count }, (_, k) => new THREE.Vector3().fromBufferAttribute(pos, k));
+      for (const f of fences.filter((x) => x.kind === kind)) {
+        for (const [i, p] of f.pts.entries()) {
+          const at = vs.filter((v) => Math.hypot(v.x - p.x, v.z - p.y) < thick);
+          expect(Math.max(...at.map((v) => v.y))).toBeCloseTo(f.z[i] + high, 4);
+          expect(Math.min(...at.map((v) => v.y))).toBeLessThanOrEqual(f.z[i] - 0.5);
+          expect(Math.max(...at.map((v) => Math.hypot(v.x - p.x, v.z - p.y)))).toBeGreaterThanOrEqual(thick / 2 - 1e-4);
+        }
+      }
+      // as thick as said, on a straight run
+      const run = vs.filter((v) => v.z > (kind === 'hedge' ? 19 : 29) && v.z < (kind === 'hedge' ? 21 : 30.5) && v.x > 0.5 === false);
+      const across = run.map((v) => v.z);
+      expect(Math.max(...across) - Math.min(...across)).toBeCloseTo(thick, 3);
+    }
+  });
+
+  it('draws nothing for a scene without them, and frees the instances with the rest', () => {
+    const none = sceneToObject(THREE, bare());
+    expect(instanced(none).length).toBe(0);
+    expect(none.children.filter((o) => o.userData.kind === 'hedge' || o.userData.kind === 'wall').length).toBe(0);
+    const g = sceneToObject(THREE, { ...bare(), trees, fences });
+    let freed = 0;
+    for (const m of instanced(g)) m.addEventListener('dispose', () => { freed++; });
+    const n = instanced(g).length;
+    expect(n).toBeGreaterThan(0);
+    disposeObject(g);
+    expect(freed).toBe(n);
+  });
+});

@@ -4,6 +4,8 @@ import { SpatialGrid } from '../core/spatial';
 import { heightAt } from '../gen/terrain';
 import type { City, GEdge, Plot, RailEdge, RailNode, RoadClass, TransitMode, WaterBody } from '../model/types';
 import { CUT_BELOW_BANK, deckHeight, waterInfo } from './deck';
+import { fences, trees } from './greenery';
+import type { World } from './greenery';
 import { DOOR_W, frontNormal, loadingWidth, lookOf } from './looks';
 import type { Look } from './looks';
 import { offsetLine } from './offset';
@@ -49,6 +51,8 @@ interface Ctx {
   doors: Map<string, Vec2>;
   /** water level per centreline vertex by body id */
   levels: Map<string, number[]>;
+  /** what the trees and fences are worked out from */
+  world: World;
 }
 const cache = new WeakMap<City, Ctx>();
 const boxOf = (pts: Vec2[]): BBox => bbox(pts);
@@ -72,7 +76,13 @@ function ctxOf(city: City): Ctx {
   for (const p of city.plots) if (p.entrance) doors.set(p.entrance.stop, p.entrance.door);
   const levels = new Map<string, number[]>();
   for (const wi of waterInfo(city)) levels.set(wi.body.id, wi.levels);
-  c = { plots, roads, rail, water: city.water.map((body) => ({ body, box: boxOf(body.polygon) })), streetName, roadNodes, railNodeById, doors, levels };
+  const world: World = {
+    city, plots, roads, rail,
+    surface: (p) => surfaceAt(city, p),
+    reach: (e) => e.width / 2 + PAVEMENT[e.cls],
+    stand: (p) => { const look = lookOf(city, p); return look && standOf(city, p, look); },
+  };
+  c = { plots, roads, rail, water: city.water.map((body) => ({ body, box: boxOf(body.polygon) })), streetName, roadNodes, railNodeById, doors, levels, world };
   cache.set(city, c);
   return c;
 }
@@ -370,6 +380,8 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     buildings.push({ plotId: pl.id, footprint: pl.footprint, base, plinth: floor - base, ...look, doors, entrance, steps });
   }
   buildings.sort((a, b) => (a.plotId < b.plotId ? -1 : a.plotId > b.plotId ? 1 : 0));
+  const inView = new Map(ctx.plots.query(box).map((p) => [p.id, p]));
+  const runs = buildings.flatMap((b) => fences(ctx.world, inView.get(b.plotId)!));
 
   // roads and street signs
   const roads: SceneRoad[] = [];
@@ -449,5 +461,5 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     }
   }
 
-  return { centre: { x: c.x, y: c.y }, radius, ground: { x0, y0, step: GROUND_STEP, n, z }, buildings, roads, lines, water, markers };
+  return { centre: { x: c.x, y: c.y }, radius, ground: { x0, y0, step: GROUND_STEP, n, z }, buildings, roads, lines, water, markers, trees: trees(ctx.world, c, radius), fences: runs };
 }

@@ -5,7 +5,8 @@ import { projectToPolyline } from '../core/geom';
 import type { Vec2 } from '../core/geom';
 import { DOOR_W, frontNormal, loadingWidth } from '../street/looks';
 import { PAVEMENT_LIFT, ROAD_LIFT } from '../street/scene';
-import type { Scene, SceneBuilding } from '../street/types';
+import type { Scene, SceneBuilding, SceneFence, SceneTree } from '../street/types';
+import { offsetLine } from '../street/offset';
 import { Builder, carriageways, centreLine, crossingGaps, lerp, mid, ribbon, unjoined } from './roads3d';
 import type { Square } from './roads3d';
 import { makeKit, PLAIN_V, SIGN_ASPECT, WINDOW } from './textures';
@@ -232,6 +233,140 @@ const MARKER: Record<string, { size: [number, number, number]; colour: string }>
   bus_stop: { size: [0.12, 3, 0.12], colour: '#2f6fb8' },
   street_sign: { size: [0.08, 2.4, 0.08], colour: '#5a5f66' },
 };
+/** Leaves in three greens, by a tree's tone, and its trunk. */
+const CROWNS = ['#5f8a40', '#769a45', '#4a7544'] as const;
+const TRUNK = '#6b5543';
+/** A crown's lowest leaves are never nearer the ground than this (m); it is at most this wide each side of the trunk. */
+const CROWN_CLEAR = 2.2, CROWN_MOST = 2;
+/** A trunk goes this far into the ground, and a fence's foot: the drawn ground can dip under the height given (m). */
+const ROOT = 1, FENCE_ROOT = 0.6;
+
+/** The clumps a crown is made of: centre and radius, the first the heart of it. */
+const CLUMPS = [[0, 0, 0, 0.78], [0.45, -0.3, 0.2, 0.52], [-0.45, -0.15, -0.15, 0.55], [0.1, 0.1, -0.48, 0.48], [-0.15, 0.2, 0.45, 0.5], [0.08, 0.62, 0.02, 0.5]] as const;
+
+/** A rounded, uneven crown: 1 to each side of its axis at most, from height 0 to 1. UVs are about metres. */
+function crownGeometry(THREE: Three): ThreeNs.BufferGeometry {
+  const b = new Builder();
+  const ball = new THREE.SphereGeometry(1, 8, 6);
+  const pos = ball.getAttribute('position'), uv = ball.getAttribute('uv'), idx = ball.getIndex()!;
+  const v = new THREE.Vector3();
+  for (const [cx, cy, cz, r] of CLUMPS) {
+    const first = b.pos.length / 3;
+    for (let i = 0; i < pos.count; i++) {
+      v.fromBufferAttribute(pos, i);
+      // lumps that depend only on the direction, so that the seam stays closed
+      const lump = r * (1 + 0.16 * Math.sin(4.3 * v.x + 7 * cx + 1.1) * Math.sin(3.7 * v.y + 5 * cz + 2) + 0.12 * Math.sin(5.1 * v.z + 4 * v.y + 9 * cy));
+      b.vert(cx + v.x * lump, cz + v.z * lump, cy + v.y * lump, uv.getX(i) * 8 * r, uv.getY(i) * 4 * r);
+    }
+    for (let i = 0; i < idx.count; i += 3) b.tri(0, first + idx.getX(i), first + idx.getX(i + 1), first + idx.getX(i + 2));
+  }
+  ball.dispose();
+  let wide = 0, low = 0, high = 0;
+  for (let i = 0; i < b.pos.length; i += 3) {
+    wide = Math.max(wide, Math.hypot(b.pos[i], b.pos[i + 2]));
+    low = Math.min(low, b.pos[i + 1]);
+    high = Math.max(high, b.pos[i + 1]);
+  }
+  for (let i = 0; i < b.pos.length; i += 3) {
+    b.pos[i] /= wide;
+    b.pos[i + 1] = (b.pos[i + 1] - low) / (high - low);
+    b.pos[i + 2] /= wide;
+  }
+  return b.build(THREE);
+}
+
+/** Trees as instances: one mesh of trunks, and one of crowns for each tone. */
+function treeMeshes(THREE: Three, kit: Kit, trees: SceneTree[]): ThreeNs.InstancedMesh[] {
+  if (!trees.length) return [];
+  const dummy = new THREE.Object3D();
+  const crownBase = (t: SceneTree): number => Math.max(CROWN_CLEAR, 0.34 * t.height);
+  const instances = (part: string, geo: ThreeNs.BufferGeometry, material: ThreeNs.Material, of: SceneTree[], place: (t: SceneTree) => void): ThreeNs.InstancedMesh => {
+    const m = new THREE.InstancedMesh(geo, material, of.length);
+    of.forEach((t, i) => {
+      // turned by where it stands, so that no two neighbours show the same side
+      dummy.rotation.set(0, t.at.x * 1.7 + t.at.y * 2.3, 0);
+      place(t);
+      dummy.updateMatrix();
+      m.setMatrixAt(i, dummy.matrix);
+    });
+    m.userData = { kind: 'tree', part };
+    return m;
+  };
+  const trunk = new THREE.CylinderGeometry(0.65, 1, 1, 6, 1, true).translate(0, 0.5, 0);
+  const out = [instances('trunk', trunk, kit.plain(TRUNK), trees, (t) => {
+    const thick = 0.07 + 0.015 * t.height, base = crownBase(t);
+    dummy.position.set(t.at.x, t.z - ROOT, t.at.y);
+    dummy.scale.set(thick, ROOT + base + 0.35 * (t.height - base), thick);
+  })];
+  const crown = crownGeometry(THREE);
+  CROWNS.forEach((colour, tone) => {
+    const of = trees.filter((t) => t.tone === tone);
+    if (!of.length) return;
+    out.push(instances('crown', crown, kit.plain(colour, { surface: 'leaves' }), of, (t) => {
+      const wide = Math.min(CROWN_MOST, 1.45 + 0.12 * (t.height - 5)), base = crownBase(t);
+      dummy.position.set(t.at.x, t.z + base, t.at.y);
+      dummy.scale.set(wide, t.height - base, wide);
+    }));
+  });
+  return out;
+}
+
+/** A fence's cross-section, left to right: how far to the side, how high above its ground, and the group of the face to the next. */
+type Profile = [off: number, up: number, group: number][];
+const HEDGE_H = 1.1, HEDGE_T = 0.5, WALL_H = 0.7, WALL_T = 0.25, COPING = 0.08;
+/** A hedge has its shoulders cut off; a wall has a coping (group 1) on it. */
+const PROFILE: Record<SceneFence['kind'], Profile> = {
+  hedge: [[-HEDGE_T / 2, -FENCE_ROOT, 0], [-HEDGE_T / 2, HEDGE_H - 0.18, 0], [-HEDGE_T * 0.3, HEDGE_H, 0], [HEDGE_T * 0.3, HEDGE_H, 0], [HEDGE_T / 2, HEDGE_H - 0.18, 0], [HEDGE_T / 2, -FENCE_ROOT, 0]],
+  wall: [[-WALL_T / 2, -FENCE_ROOT, 0], [-WALL_T / 2, WALL_H - COPING, 1], [-WALL_T / 2, WALL_H, 1], [WALL_T / 2, WALL_H, 1], [WALL_T / 2, WALL_H - COPING, 0], [WALL_T / 2, -FENCE_ROOT, 0]],
+};
+
+/** Adds a run of hedge or wall to `b`, mitred at its bends, with its ends closed. UVs are metres. */
+function fenceRun(b: Builder, f: SceneFence, origin: Vec2): void {
+  const profile = PROFILE[f.kind];
+  const sides = profile.map(([off]) => offsetLine(f.pts, off));
+  const along = [0];
+  for (let i = 1; i < f.pts.length; i++) along.push(along[i - 1] + Math.hypot(f.pts[i].x - f.pts[i - 1].x, f.pts[i].y - f.pts[i - 1].y));
+  const vert = (p: Vec2, i: number, up: number, u: number, v: number): number => b.vert(p.x, p.y, f.z[i] + up, u, v);
+  /** The faces between the cross-section at points p of vertex i and at points q of vertex k. */
+  const span = (p: (k: number) => Vec2, i: number, q: (k: number) => Vec2, k: number): void => {
+    let across = 0;
+    for (let j = 0; j + 1 < profile.length; j++) {
+      const [o0, h0, g] = profile[j], [o1, h1] = profile[j + 1];
+      const next = across + Math.hypot(o1 - o0, h1 - h0);
+      b.quad(g, vert(p(j), i, h0, along[i], across), vert(q(j), k, h0, along[k], across), vert(q(j + 1), k, h1, along[k], next), vert(p(j + 1), i, h1, along[i], next));
+      across = next;
+    }
+  };
+  const into = (i: number) => (k: number): Vec2 => sides[k].into[i], out = (i: number) => (k: number): Vec2 => sides[k].out[i];
+  const last = f.pts.length - 1;
+  for (let i = 0; i <= last; i++) {
+    if (i > 0 && i < last && sides.some((s) => s.into[i] !== s.out[i])) span(into(i), i, out(i), i);
+    if (i < last) span(out(i), i, into(i + 1), i + 1);
+  }
+  for (const [i, at] of [[0, out(0)], [last, into(last)]] as const) {
+    const ids = profile.map(([off, up], k) => vert(at(k), i, up, off + (at(k).x - origin.x), up));
+    for (let k = 1; k + 1 < ids.length; k++) b.tri(0, ids[0], ids[k], ids[k + 1]);
+  }
+}
+
+/** All the hedges as one mesh, and all the walls as another. */
+function fenceMeshes(THREE: Three, kit: Kit, fences: SceneFence[], origin: Vec2): ThreeNs.Mesh[] {
+  const looks = {
+    hedge: () => [kit.plain('#5f8844', { surface: 'leaves' })],
+    wall: () => [kit.plain('#a3957d', { surface: 'stone' }), kit.plain('#c3bcab', { surface: 'render' })],
+  };
+  const out: ThreeNs.Mesh[] = [];
+  for (const kind of ['hedge', 'wall'] as const) {
+    const b = new Builder();
+    for (const f of fences) if (f.kind === kind) fenceRun(b, f, origin);
+    if (b.empty) continue;
+    const m: ThreeNs.Mesh = new THREE.Mesh(b.build(THREE), looks[kind]());
+    m.userData = { kind };
+    out.push(m);
+  }
+  return out;
+}
+
 /** A surface station's marker is a canopy this high (m) on posts: its node is on the track, and is walked through. */
 const CANOPY_AT = 3.2, CANOPY_POST = 0.2;
 /** Half the drawn width (m) of a railway or tram line. */
@@ -373,6 +508,9 @@ export function sceneToObject(THREE: Three, scene: Scene, kit?: Kit): ThreeNs.Gr
   // buildings
   for (const bd of scene.buildings) for (const m of buildingMesh(THREE, mats, hold, bd)) root.add(m);
 
+  const greenery = [...fenceMeshes(THREE, mats, scene.fences, origin), ...treeMeshes(THREE, mats, scene.trees)];
+  if (greenery.length) root.add(...greenery);
+
   // markers: a post (or a canopy for a station) at the stated x, y, with the text kept in userData and drawn as a sprite in the browser
   const geos = new Map<string, ThreeNs.BufferGeometry>();
   for (const mk of scene.markers) {
@@ -425,6 +563,9 @@ export function disposeObject(root: ThreeNs.Object3D): void {
   const geos = new Set<{ dispose(): void }>(), mats = new Set<ThreeNs.Material>(), texs = new Set<ThreeNs.Texture>();
   root.traverse((o) => {
     const m = o as ThreeNs.Mesh;
+    // the instances' own buffers
+    const instanced = o as ThreeNs.InstancedMesh;
+    if (instanced.isInstancedMesh) instanced.dispose();
     if (m.geometry) geos.add(m.geometry);
     const list = m.material === undefined ? [] : Array.isArray(m.material) ? m.material : [m.material];
     for (const mat of list) {

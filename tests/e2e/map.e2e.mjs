@@ -1220,7 +1220,7 @@ try {
     assert(i.geometries <= i.drawn, `after ${k} steps: ${i.geometries} geometries, ${i.drawn} in the scene`);
     console.log(`street view after ${k} steps: ${i.textures} textures (${i.kit.shared} shared, ${i.kit.held} signs), ${i.geometries} geometries of ${i.drawn}`);
   }
-  // 11 surfaces, 2 doors and the window walls, of which there are only so many sizes
+  // 12 surfaces, 2 doors and the window walls, of which there are only so many sizes
   assert(mostShared <= 13 + 4 * 30, 'the shared textures are bounded: ' + mostShared);
   assert(moves >= 40, `the walk moved ${moves} times of 50`);
   console.log(`street view walk: ${moves} moves of 50`);
@@ -1259,6 +1259,36 @@ try {
   const pathLabel = await page.textContent('#streetview .svlabel');
   assert(pathLabel === 'Footpath', `a path's label: "${pathLabel}"`);
   await page.click('#streetview .svmap');
+
+  // beside a park the trees come and go with each step, and nothing of them stays behind
+  const park = await page.evaluate(() => {
+    const c = window.__city, mid = c.size / 2;
+    const inside = (p, poly) => poly.reduce((n, a, i) => {
+      const b = poly[(i + 1) % poly.length];
+      return (a.y > p.y) !== (b.y > p.y) && p.x < a.x + ((p.y - a.y) * (b.x - a.x)) / (b.y - a.y) ? !n : n;
+    }, false);
+    let best = null;
+    for (const e of c.roads.edges) {
+      if (e.bridge) continue;
+      const m = { x: (e.pts[0].x + e.pts[1].x) / 2, y: (e.pts[0].y + e.pts[1].y) / 2 };
+      const d = Math.hypot(m.x - mid, m.y - mid);
+      if ((!best || d < best.d) && c.openSpaces.some((o) => o.kind === 'park' && inside(m, o.polygon))) best = { d, ...m };
+    }
+    return best;
+  });
+  assert(park !== null, 'a road through a park');
+  await page.click('#streetbtn');
+  await svClickAt(park.x, park.y);
+  await page.waitForFunction(() => window.__debug.streetView?.frames > 0, null, { timeout: 60000 });
+  for (let k = 1; k <= 10; k++) {
+    await step();
+    const i = await page.evaluate(() => window.__debug.streetView.info());
+    assert(i.textures <= i.kit.shared + i.kit.held, `in the park: ${i.textures} textures, ${i.kit.shared} shared and ${i.kit.held} signs`);
+    assert(i.geometries <= i.drawn, `in the park: ${i.geometries} geometries, ${i.drawn} in the scene`);
+  }
+  await page.screenshot({ path: path.join(scratch, 'streetview-park.png') });
+  await page.click('#streetview .svmap');
+  console.log('street view park OK');
 
   // the building panel's link drops in facing that building
   const sPlot = await page.evaluate(() => window.__city.plots.filter((p) => p.type === 'tenement')[5].id);

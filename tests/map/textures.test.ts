@@ -7,7 +7,7 @@ import type { Scene, SceneBuilding, SceneRoad } from '../../src/street/types';
 
 const scene = (over: Partial<Scene>): Scene => ({
   centre: { x: 0, y: 0 }, radius: 100, ground: { x0: -100, y0: -100, step: 100, n: 3, z: new Float32Array(9) },
-  buildings: [], roads: [], lines: [], water: [], markers: [], ...over,
+  buildings: [], roads: [], lines: [], water: [], markers: [], trees: [], fences: [], ...over,
 });
 const block = (over: Partial<SceneBuilding>): SceneBuilding => ({
   plotId: 'b', footprint: [{ x: 0, y: 0 }, { x: 12, y: 0 }, { x: 12, y: 10 }, { x: 0, y: 10 }], base: 0, plinth: 0, height: 6, storeys: 2,

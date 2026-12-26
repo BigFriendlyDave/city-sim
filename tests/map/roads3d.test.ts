@@ -10,7 +10,7 @@ const HALF = 4.5, PAVE = 2.5;
 function built(pts: Vec2[]): THREE.Group {
   const z = pts.map(() => 0);
   const road: SceneRoad = { pts, z, width: 2 * HALF, pavement: PAVE, cls: 'local', bridge: false, name: null, edgeZ: { left: z, right: z }, kerbZ: { left: z, right: z } };
-  const scene: Scene = { centre: { x: 0, y: 0 }, radius: 100, ground: { x0: -100, y0: -100, step: 100, n: 3, z: new Float32Array(9) }, buildings: [], lines: [], water: [], markers: [], roads: [road] };
+  const scene: Scene = { centre: { x: 0, y: 0 }, radius: 100, ground: { x0: -100, y0: -100, step: 100, n: 3, z: new Float32Array(9) }, buildings: [], lines: [], water: [], markers: [], trees: [], fences: [], roads: [road] };
   const g = sceneToObject(THREE, scene);
   g.updateMatrixWorld(true);
   return g;
@@ -78,7 +78,7 @@ describe('bends', () => {
   it('cuts a long bridge deck into short pieces', () => {
     const z = [0, 0];
     const deck: SceneRoad = { pts: [{ x: 0, y: 0 }, { x: 48, y: 0 }], z, width: 14, pavement: 2.5, cls: 'main', bridge: true, name: null, edgeZ: null, kerbZ: null };
-    const g = sceneToObject(THREE, { centre: { x: 0, y: 0 }, radius: 100, ground: { x0: -100, y0: -100, step: 100, n: 3, z: new Float32Array(9) }, buildings: [], lines: [], water: [], markers: [], roads: [deck] });
+    const g = sceneToObject(THREE, { centre: { x: 0, y: 0 }, radius: 100, ground: { x0: -100, y0: -100, step: 100, n: 3, z: new Float32Array(9) }, buildings: [], lines: [], water: [], markers: [], trees: [], fences: [], roads: [deck] });
     for (const name of ['bridge', 'kerb', 'pavement']) {
       const m = part(g, name), p = m.geometry.getAttribute('position'), idx = m.geometry.getIndex()!;
       for (let t = 0; t < idx.count; t += 3) {

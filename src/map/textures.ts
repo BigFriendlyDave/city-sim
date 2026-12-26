@@ -15,11 +15,11 @@ type Px = [number, number, number, number];
 /** Colour at (x, y) metres on a w by h metre tile, y upwards; every pattern wraps round the tile. */
 type Pattern = (x: number, y: number) => Px;
 
-export type Surface = 'brick' | 'stone' | 'render' | 'metal' | 'slate' | 'tile' | 'flat' | 'grass' | 'tarmac' | 'paving' | 'gravel';
+export type Surface = 'brick' | 'stone' | 'render' | 'metal' | 'slate' | 'tile' | 'flat' | 'grass' | 'tarmac' | 'paving' | 'gravel' | 'leaves';
 /** The size in metres of each surface's repeating tile. */
 const TILE: Record<Surface, [number, number]> = {
   brick: [1.8, 1.2], stone: [2.4, 1.8], render: [2, 2], metal: [2.4, 2.4], slate: [2, 2], tile: [2, 2], flat: [4, 4],
-  grass: [16, 16], tarmac: [4, 4], paving: [2.4, 1.8], gravel: [2, 2],
+  grass: [16, 16], tarmac: [4, 4], paving: [2.4, 1.8], gravel: [2, 2], leaves: [1.6, 1.6],
 };
 
 const tint = (a: number): Px => [0, 0, 0, a];
@@ -107,6 +107,14 @@ function pattern(kind: Surface, w: number, h: number): Pattern {
       return (x, y) => {
         const c = at(x, y);
         return tint(c.joint ? 0.84 : 0.965 + 0.025 * c.v + 0.01 * fine(x / w, y / h));
+      };
+    }
+    case 'leaves': {
+      // clumps of leaves, with darker gaps between
+      const clumps = noise(17, 12), leaf = noise(18, 40);
+      return (x, y) => {
+        const n = 0.6 * clumps(x / w, y / h) + 0.7 * leaf(x / w, y / h);
+        return tint(n < -0.3 ? 0.66 : Math.min(1, 0.9 + 0.2 * n));
       };
     }
     case 'gravel': {
