@@ -1372,6 +1372,39 @@ try {
   assert((await page.evaluate(() => window.__debug.streetView)) === undefined, 'a new seed closes street view');
   console.log('street view OK');
 
+  // narrow windows: every toolbar button can be reached, and nothing opens on top of the toolbar or of each other
+  {
+    const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true });
+    const p = await phone.newPage();
+    p.on('pageerror', (e) => errors.push(e.message));
+    await p.goto(`${base}?seed=4&size=4000`);
+    await p.waitForFunction(() => window.__cityReady === true, null, { timeout: 120000 });
+    const box = (sel) => p.evaluate((q) => { const r = document.querySelector(q).getBoundingClientRect(); return { l: r.left, t: r.top, r: r.right, b: r.bottom }; }, sel);
+    const apart = (a, b) => a.r <= b.l || b.r <= a.l || a.b <= b.t || b.b <= a.t;
+    for (const [width, height] of [[390, 844], [320, 568], [768, 1024], [844, 390]]) {
+      await p.setViewportSize({ width, height });
+      const all = [];
+      for (const sel of ['#seed', '#newcity', '#search', '#journeybtn', '#streetbtn', '#casebtn']) {
+        const b = await box(sel);
+        assert(b.l >= 0 && b.r <= width && b.b <= height, `${sel} is off a ${width} px wide window: ${JSON.stringify(b)}`);
+        for (const [other, o] of all) assert(apart(b, o), `${sel} lies over ${other} at ${width} px`);
+        all.push([sel, b]);
+      }
+    }
+    await p.setViewportSize({ width: 390, height: 844 });
+    await p.tap('#journeybtn');
+    await p.tap('#casebtn');
+    await p.waitForFunction(() => document.querySelector('#casepanel:not([hidden]) h2') !== null, null, { timeout: 60000 });
+    await p.evaluate(() => { const panel = document.getElementById('panel'); panel.hidden = false; panel.textContent = 'x\n'.repeat(400); panel.style.whiteSpace = 'pre'; });
+    const parts = await Promise.all(['#bar', '#journey', '#casepanel', '#panel', '#stats'].map(async (sel) => [sel, await box(sel)]));
+    for (const [i, [sel, b]] of parts.entries()) {
+      assert(b.l >= 0 && b.r <= 390 && b.b <= 844 && b.b > b.t, `${sel} does not fit a phone: ${JSON.stringify(b)}`);
+      for (const [other, o] of parts.slice(0, i)) assert(apart(b, o), `${sel} lies over ${other} on a phone`);
+    }
+    await phone.close();
+    console.log('narrow windows OK');
+  }
+
   // no WebGL: the page says so and stays on the map
   const ctx2 = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   const page2 = await ctx2.newPage();

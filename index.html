@@ -14,9 +14,9 @@
       #progress { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 320px; text-align: center; color: #444; }
       #progress .bar { height: 8px; background: #d3cfc2; border-radius: 4px; overflow: hidden; margin-top: 8px; }
       #progress .fill { height: 100%; width: 0; background: #5b8fc0; transition: width 0.15s; }
-      #bar { position: fixed; left: 12px; top: 12px; display: flex; gap: 8px; align-items: flex-start; z-index: 5; }
+      #bar { position: fixed; left: 12px; top: 12px; max-width: calc(100% - 24px); display: flex; gap: 8px; align-items: flex-start; z-index: 5; }
       #bar input, #bar button { font: 14px system-ui, sans-serif; padding: 6px 10px; border: 1px solid #b9b5a6; border-radius: 6px; background: #fffdf7; color: #333; box-shadow: 0 1px 3px rgba(0,0,0,.15); }
-      #bar button { cursor: pointer; background: #5b8fc0; color: #fff; border-color: #4a7aa6; }
+      #bar button { cursor: pointer; white-space: nowrap; flex: none; background: #5b8fc0; color: #fff; border-color: #4a7aa6; }
       #bar button.armed { background: #d2461e; border-color: #a8340f; }
       #map.armed { cursor: crosshair; }
       #notice { position: fixed; left: 50%; bottom: 44px; transform: translateX(-50%); background: rgba(40,40,40,.88); color: #fff; font: 14px system-ui, sans-serif; padding: 8px 14px; border-radius: 6px; z-index: 20; }
@@ -33,8 +33,9 @@
       #seed { width: 110px; }
       #cityname { align-self: center; font: 600 14px system-ui, sans-serif; color: #333; background: rgba(255,253,247,.85); padding: 4px 8px; border-radius: 4px; white-space: nowrap; }
       #cityname:empty { display: none; }
-      #search { width: 280px; }
+      #search { width: 100%; box-sizing: border-box; }
       .searchwrap { position: relative; }
+      #searchwrap { flex: 0 1 280px; width: 280px; min-width: 120px; }
       #journey { position: fixed; left: 12px; top: 52px; display: flex; gap: 8px; z-index: 6; }
       #journey[hidden] { display: none; }
       #journey input { font: 14px system-ui, sans-serif; padding: 6px 10px; width: 240px; border: 1px solid #b9b5a6; border-radius: 6px; background: #fffdf7; color: #333; box-shadow: 0 1px 3px rgba(0,0,0,.15); }
@@ -112,6 +113,24 @@
       #panel ol.legs { margin: 0; padding-left: 20px; }
       #panel ol.legs li { margin: 2px 0; }
       #panel ol.legs li:last-child { list-style: none; margin-left: -20px; font-weight: 600; margin-top: 6px; }
+
+      /* phones: the toolbar in three rows, the case under it, details along the bottom */
+      @media (max-width: 760px) {
+        #bar { right: 12px; flex-wrap: wrap; pointer-events: none; }
+        #bar > * { pointer-events: auto; }
+        #cityname { max-width: calc(100% - 260px); box-sizing: border-box; overflow: hidden; text-overflow: ellipsis; }
+        #searchwrap { flex: 1 0 100%; }
+        #bar #search { font-size: 16px; padding: 5px 10px; }
+        #journey { right: 12px; top: 130px; }
+        #journey .searchwrap { flex: 1 1 0; }
+        #journey input { width: 100%; box-sizing: border-box; font-size: 16px; }
+        #casepanel { right: 12px; width: auto; top: 130px; max-height: calc(50% - 156px); }
+        #journey:not([hidden]) ~ #casepanel { top: 174px; max-height: calc(50% - 200px); }
+        #panel { left: 12px; width: auto; top: auto; bottom: 52px; max-height: calc(50% - 76px); }
+        #streetview .svmap, #streetview .svroad { top: 130px; }
+        #streetview .svlabel { bottom: 56px; }
+        #notice { bottom: 92px; }
+      }
     </style>
   </head>
   <body>
