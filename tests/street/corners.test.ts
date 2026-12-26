@@ -88,8 +88,8 @@ const cases: Case[] = [];
 beforeAll(() => {
   for (const seed of [1, 1211232]) {
     const city = generateCity(seed, { size: 15000 });
-    // (roads that all but double back on themselves keep their square ends)
-    cases.push({ city, bent: cornersOf(city).filter((n) => n.turn > 5 && n.turn < 168) });
+    // (roads that all but double back on themselves, or have a tiny first segment, keep their square ends)
+    cases.push({ city, bent: cornersOf(city).filter((n) => n.turn > 5 && n.turn < 168 && [n.a, n.b].every((x) => dist(x.pts[0], x.pts[1]) >= 1)) });
   }
 }, 600_000);
 
@@ -134,6 +134,35 @@ describe('road corners', () => {
     expect(bare.slice(0, 5), `${bare.length} bare of ${road + pave}`).toEqual([]);
       expect(road).toBeGreaterThan(2000);
       expect(pave).toBeGreaterThan(2000);
+    }
+  }, 120_000);
+
+  // two roads can share a corner at one end and meet again further along, most often at a junction at both their other ends
+  it('leaves the other road of a corner clear wherever the two come together again', () => {
+    for (const { city, bent } of cases) {
+      const over: string[] = [];
+      let checked = 0;
+      for (const n of bent) for (const [end, other] of [[n.a, n.b], [n.b, n.a]]) {
+        const spots: Vec2[] = [];
+        for (let i = 1; i < end.pts.length; i++) {
+          const a = end.pts[i - 1], u = unit(a, end.pts[i]), l = dist(a, end.pts[i]);
+          for (let s = 0; s < l; s++) for (const off of [0.1, 0.5, 1, -0.1, -0.5, -1].map((o) => o + Math.sign(o) * n.half)) {
+            const p = { x: a.x + u.x * s - u.y * off, y: a.y + u.y * s + u.x * off };
+            // on this road's kerb or pavement, and well inside the other's carriageway
+            if (dist(p, n.at) > 14 && projectToPolyline(other.pts, p).dist < n.half - 0.3 && projectToPolyline(end.pts, p).dist > n.half + 0.05) spots.push(p);
+          }
+        }
+        if (!spots.length) continue;
+        const g = roadsOnly(buildScene(city, { pos: spots[0] }, 30));
+        for (const p of spots.filter((q) => dist(q, spots[0]) < 25)) {
+          checked++;
+          const t = top(g, p);
+          if (t === 'pavement' || t === 'kerb') over.push(`${t} at ${p.x.toFixed(1)},${p.y.toFixed(1)}`);
+        }
+        disposeObject(g);
+      }
+      expect(checked).toBeGreaterThan(50);
+      expect(over.slice(0, 5), `${over.length} of ${checked}`).toEqual([]);
     }
   }, 120_000);
 

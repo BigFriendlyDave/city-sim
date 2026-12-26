@@ -66,6 +66,8 @@ interface Joint { lead: GEdge; other: GEdge; heights?: JointHeights }
 interface JointHeights { z: number; edge: [number, number] | null; kerb: [number, number] | null }
 /** Roads that come back on each other more closely than this (the cosine between them) keep their square ends. */
 const DOUBLED_BACK = 0.978;
+/** Nor is there a corner where a road's first segment is shorter than this (m). */
+const SHORTEST = 1;
 
 /**
  * Where exactly two streets of one width and class meet, neither a bridge (footpaths apart), each gets a corner. It
@@ -94,7 +96,8 @@ function cornersOf(city: City): Pick<Ctx, 'ends' | 'joints'> & { quads: { walk: 
     const node = lead.a === id ? lead.pts[0] : lead.pts[lead.pts.length - 1];
     const f = next(lead, id), g = next(other, id);
     const fl = dist(node, f), gl = dist(node, g);
-    if (fl < 1e-6 || gl < 1e-6) continue;
+    // a kink right at the node says nothing of the way the road goes
+    if (fl < SHORTEST || gl < SHORTEST) continue;
     const ux = (f.x - node.x) / fl, uy = (f.y - node.y) / fl, vx = (g.x - node.x) / gl, vy = (g.y - node.y) / gl;
     const along = ux * vx + uy * vy;
     if (along > DOUBLED_BACK) continue;

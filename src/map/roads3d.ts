@@ -62,8 +62,13 @@ export function clipSegment(a: Vec2, b: Vec2, x0: number, y0: number, x1: number
 
 export interface Square { x0: number; y0: number; x1: number; y1: number }
 
-/** Whether p is on the carriageway of a street not among `own` (nor of a bridge, which is at another height). */
-type Covered = (p: Vec2, own: number[], within?: number) => boolean;
+/**
+ * Whether p is on the carriageway of a street other than `own` (nor of a bridge, which is at another height). `joined`
+ * are the streets that share a corner with it: each road's side lies along the edge of the other's carriageway there, so
+ * those count from a hair inside their edge.
+ */
+type Covered = (p: Vec2, own: number, joined: number[], within?: number) => boolean;
+const SEAM = 0.02;
 /** A main road's centre line: its width, its dashes and the gaps between them, and how far above the tarmac it lies. */
 const LINE_W = 0.12, DASH = 3, GAP = 3, LINE_LIFT = 0.012;
 const PIECE = 1.25, CELL = 10;
@@ -90,11 +95,11 @@ export function carriageways(roads: Scene['roads']): Covered {
       }
     }
   });
-  return (p, own, within = 0) => (cells.get(cellKey(Math.floor(p.x / CELL), Math.floor(p.y / CELL))) ?? []).some((s) => {
-    if (own.includes(s.road)) return false;
+  return (p, own, joined, within = 0) => (cells.get(cellKey(Math.floor(p.x / CELL), Math.floor(p.y / CELL))) ?? []).some((s) => {
+    if (s.road === own) return false;
     const dx = s.b.x - s.a.x, dy = s.b.y - s.a.y, l2 = dx * dx + dy * dy;
     const t = l2 === 0 ? 0 : Math.max(0, Math.min(1, ((p.x - s.a.x) * dx + (p.y - s.a.y) * dy) / l2));
-    return Math.hypot(p.x - s.a.x - dx * t, p.y - s.a.y - dy * t) < s.half + within;
+    return Math.hypot(p.x - s.a.x - dx * t, p.y - s.a.y - dy * t) < s.half + within - (joined.includes(s.road) ? SEAM : 0);
   });
 }
 

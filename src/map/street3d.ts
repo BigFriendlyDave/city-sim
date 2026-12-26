@@ -457,16 +457,16 @@ export function sceneToObject(THREE: Three, scene: Scene, kit?: Kit): ThreeNs.Gr
     const covered = carriageways(scene.roads);
     const trams = scene.lines.filter((l) => l.kind === 'tram');
     for (const [index, r] of scene.roads.entries()) {
-      // a road that runs on as this one in a whole mitre is this road, as far as its own pavement goes
-      const own = [index];
+      // the roads that this one shares a corner with
+      const joined: number[] = [];
       r.ends?.forEach((c, k) => {
-        if (!c?.inner) return;
+        if (!c) return;
         const at = r.pts[k === 0 ? 0 : r.pts.length - 1];
         scene.roads.forEach((o, j) => {
-          if (j !== index && !o.bridge && o.cls !== 'footpath' && [o.pts[0], o.pts[o.pts.length - 1]].some((q) => q.x === at.x && q.y === at.y)) own.push(j);
+          if (j !== index && !o.bridge && o.cls !== 'footpath' && [o.pts[0], o.pts[o.pts.length - 1]].some((q) => q.x === at.x && q.y === at.y)) joined.push(j);
         });
       });
-      const hidden = (p: Vec2, within?: number): boolean => covered(p, own, within);
+      const hidden = (p: Vec2, within?: number): boolean => covered(p, index, joined, within);
       // a pavement stops where it would lie over another street's carriageway
       const cut = r.bridge ? undefined : hidden;
       const half = r.width / 2, out = half + r.pavement;
