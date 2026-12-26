@@ -1,5 +1,6 @@
 // Trees and garden fences. Both are properties of a place, never of the viewpoint: a tree of its cell of a world grid and
 // a fence of its plot, each worked out when first asked for and kept for the city.
+import { dhypot } from '../core/dmath';
 import { bbox, dist, pointAtChainage, pointInPolygon, projectToPolyline } from '../core/geom';
 import type { BBox, Vec2 } from '../core/geom';
 import { deriveSeed, makeRng } from '../core/rng';
@@ -382,7 +383,7 @@ export function trees(w: World, centre: Vec2, radius: number): SceneTree[] {
   for (let i = Math.floor((centre.x - radius) / CELL); i <= Math.floor((centre.x + radius) / CELL); i++) {
     for (let j = Math.floor((centre.y - radius) / CELL); j <= Math.floor((centre.y + radius) / CELL); j++) {
       // no tree of a cell this far off is within reach
-      if (Math.hypot((i + 0.5) * CELL - centre.x, (j + 0.5) * CELL - centre.y) > radius + CELL) continue;
+      if (dhypot((i + 0.5) * CELL - centre.x, (j + 0.5) * CELL - centre.y) > radius + CELL) continue;
       const t = treeAt(w, c, i, j);
       if (!t) continue;
       const d = dist(t.at, centre);

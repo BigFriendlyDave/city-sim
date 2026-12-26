@@ -1,5 +1,6 @@
 // The line `off` metres to the side of a polyline (+ is left), mitred at its bends. Carriageways, kerbs and pavements
 // are all drawn along these, and their heights are sampled on them, so that their edges meet.
+import { dhypot } from '../core/dmath';
 import type { Vec2 } from '../core/geom';
 
 /** A point per vertex of the polyline: where the line arrives and where it leaves. They differ only across a bevel. */
@@ -21,7 +22,7 @@ export function offsetLine(pts: Vec2[], off: number): Offsets {
   const kept: Kept[] = [];
   for (let i = 0; i + 1 < pts.length; i++) {
     const a = pts[i], c = pts[i + 1];
-    const len = Math.hypot(c.x - a.x, c.y - a.y);
+    const len = dhypot(c.x - a.x, c.y - a.y);
     if (len < 1e-6) continue;
     const d = { x: (c.x - a.x) / len, y: (c.y - a.y) / len };
     const seg: Seg = { i, q: { x: a.x - d.y * off, y: a.y + d.x * off }, d, len };
@@ -41,12 +42,12 @@ export function offsetLine(pts: Vec2[], off: number): Offsets {
       const wx = seg.q.x - top.q.x, wy = seg.q.y - top.q.y;
       const before = (wx * d.y - wy * d.x) / cross, from = (wx * top.d.y - wy * top.d.x) / cross;
       const x = along(top, before);
-      const far = Math.hypot(x.x - a.x, x.y - a.y) > MITRE_LIMIT * Math.abs(off);
+      const far = dhypot(x.x - a.x, x.y - a.y) > MITRE_LIMIT * Math.abs(off);
       const inside = off * cross > 0;
       // on the inside of a bend a segment shorter than the overlap has nothing left: join the one before it instead
       if (before < top.from - 1e-9 && kept.length > 1) { kept.pop(); continue; }
       // (and a road doubling right back on itself has no useful crossing at all)
-      const lost = before < 0 && from > len && Math.hypot(x.x - a.x, x.y - a.y) > LOST * Math.abs(off);
+      const lost = before < 0 && from > len && dhypot(x.x - a.x, x.y - a.y) > LOST * Math.abs(off);
       if (inside ? lost : far) bevel();
       else kept.push({ ...seg, from, into: x, out: x, before });
       break;
