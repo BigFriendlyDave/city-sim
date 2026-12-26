@@ -6,6 +6,8 @@ import type { Vec2 } from '../core/geom';
 import { DOOR_W, frontNormal, loadingWidth } from '../street/looks';
 import { PAVEMENT_LIFT, ROAD_LIFT } from '../street/scene';
 import type { Scene, SceneBuilding } from '../street/types';
+import { Builder, carriageways, centreLine, crossingGaps, lerp, mid, ribbon, unjoined } from './roads3d';
+import type { Square } from './roads3d';
 import { makeKit, PLAIN_V, SIGN_ASPECT, WINDOW } from './textures';
 import type { Hold, Kit } from './textures';
 
@@ -16,239 +18,6 @@ export type Three = typeof ThreeNs;
  * Z = y: east is +X, up is +Y, south is +Z. That is a right-handed system, so the view is not mirrored and north on
  * the map is -Z in the view.
  */
-
-// ---- geometry accumulation (city coordinates in, three.js coordinates out) ----
-
-class Builder {
-  pos: number[] = [];
-  uv: number[] = [];
-  idx: number[][] = [];
-  vert(x: number, y: number, z: number, u = 0, v = 0): number {
-    this.pos.push(x, z, y);
-    this.uv.push(u, v);
-    return this.pos.length / 3 - 1;
-  }
-  tri(g: number, a: number, b: number, c: number): void {
-    (this.idx[g] ??= []).push(a, b, c);
-  }
-  quad(g: number, a: number, b: number, c: number, d: number): void {
-    this.tri(g, a, b, c);
-    this.tri(g, a, c, d);
-  }
-  get empty(): boolean { return this.pos.length === 0; }
-  build(THREE: Three): ThreeNs.BufferGeometry {
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3));
-    geo.setAttribute('uv', new THREE.Float32BufferAttribute(this.uv, 2));
-    const all: number[] = [];
-    this.idx.forEach((ix, g) => {
-      const list = ix ?? [];
-      geo.addGroup(all.length, list.length, g);
-      for (const i of list) all.push(i);
-    });
-    geo.setIndex(all);
-    geo.computeVertexNormals();
-    return geo;
-  }
-}
-
-const mid = (a: Vec2, b: Vec2): Vec2 => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
-const lerp = (a: Vec2, b: Vec2, t: number): Vec2 => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
-
-/** Liang–Barsky: the part of segment a→b inside the box, as parameters, or null. */
-function clipSegment(a: Vec2, b: Vec2, x0: number, y0: number, x1: number, y1: number): [number, number] | null {
-  let t0 = 0;
-  let t1 = 1;
-  const dx = b.x - a.x;
-  const dy = b.y - a.y;
-  for (const [p, q] of [[-dx, a.x - x0], [dx, x1 - a.x], [-dy, a.y - y0], [dy, y1 - a.y]]) {
-    if (p === 0) { if (q < 0) return null; continue; }
-    const r = q / p;
-    if (p < 0) { if (r > t1) return null; if (r > t0) t0 = r; } else { if (r < t0) return null; if (r < t1) t1 = r; }
-  }
-  return t1 > t0 ? [t0, t1] : null;
-}
-
-interface Square { x0: number; y0: number; x1: number; y1: number }
-
-/** Whether p is on the carriageway of a street other than `own` (not of a bridge, which is at another height). */
-type Covered = (p: Vec2, own: number, within?: number) => boolean;
-const PIECE = 1.25, CELL = 10;
-/** No point of a pavement quad is further than this from its middle. */
-const REACH = 4;
-
-const cellKey = (x: number, y: number): number => x * 1e6 + y;
-
-function carriageways(roads: Scene['roads']): Covered {
-  const cells = new Map<number, { road: number; a: Vec2; b: Vec2; half: number }[]>();
-  roads.forEach((r, road) => {
-    if (r.bridge || r.cls === 'footpath') return;
-    const half = r.width / 2;
-    for (let i = 1; i < r.pts.length; i++) {
-      const a = r.pts[i - 1], b = r.pts[i];
-      const reach = half + REACH;
-      for (let x = Math.floor((Math.min(a.x, b.x) - reach) / CELL); x <= Math.floor((Math.max(a.x, b.x) + reach) / CELL); x++) {
-        for (let y = Math.floor((Math.min(a.y, b.y) - reach) / CELL); y <= Math.floor((Math.max(a.y, b.y) + reach) / CELL); y++) {
-          const key = cellKey(x, y);
-          let list = cells.get(key);
-          if (!list) { list = []; cells.set(key, list); }
-          list.push({ road, a, b, half });
-        }
-      }
-    }
-  });
-  return (p, own, within = 0) => (cells.get(cellKey(Math.floor(p.x / CELL), Math.floor(p.y / CELL))) ?? []).some((s) => {
-    if (s.road === own) return false;
-    const dx = s.b.x - s.a.x, dy = s.b.y - s.a.y, l2 = dx * dx + dy * dy;
-    const t = l2 === 0 ? 0 : Math.max(0, Math.min(1, ((p.x - s.a.x) * dx + (p.y - s.a.y) * dy) / l2));
-    return Math.hypot(p.x - s.a.x - dx * t, p.y - s.a.y - dy * t) < s.half + within;
-  });
-}
-
-/**
- * Adds a ribbon along a polyline (clipped to the square) between the side offsets `off0` and `off1` (+ is left), each
- * side at its own per-point height, all `lift` above it, and the `off1` side `rise` higher still (a kerb's face, where
- * the two offsets are the same). `cut` says where another carriageway is: the ribbon stops at its edge. UVs are metres:
- * u along the polyline from its start, v across it (up it, on a face).
- */
-function ribbon(b: Builder, g: number, pts: Vec2[], sq: Square, off0: number, z0: number[], off1: number, z1: number[], lift: number, cut?: (p: Vec2, within?: number) => boolean, rise = 0): void {
-  const cl = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
-  const across = (off0 + off1) / 2, wide = off0 === off1 ? rise : Math.abs(off1 - off0);
-  let s0 = 0;
-  for (let i = 0; i + 1 < pts.length; i++) {
-    const a = pts[i];
-    const c = pts[i + 1];
-    const len = Math.hypot(c.x - a.x, c.y - a.y);
-    const from = s0;
-    s0 += len;
-    const t = clipSegment(a, c, sq.x0, sq.y0, sq.x1, sq.y1);
-    if (!t || len < 1e-6) continue;
-    const nx = -(c.y - a.y) / len;
-    const ny = (c.x - a.x) / len;
-    // most quads are whole: no need to work out points along and across them
-    const corner = (k: number, side: 0 | 1): number => {
-      const p = lerp(a, c, t[k]), off = side ? off1 : off0, z = side ? z1 : z0;
-      return b.vert(cl(p.x + nx * off, sq.x0, sq.x1), cl(p.y + ny * off, sq.y0, sq.y1), z[i] + (z[i + 1] - z[i]) * t[k] + lift + side * rise,
-        from + len * t[k], side * wide);
-    };
-    const whole = (): void => b.quad(g, corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 1));
-    const half = (t[0] + t[1]) / 2;
-    // nothing near enough to cover any of it
-    if (!cut?.({ x: a.x + (c.x - a.x) * half + nx * across, y: a.y + (c.y - a.y) * half + ny * across }, REACH)) { whole(); continue; }
-    /** The point `u` of the way along the drawn part and `w` of the way across. */
-    const spot = (s: number, off: number): Vec2 => {
-      const p = lerp(a, c, s);
-      return { x: cl(p.x + nx * off, sq.x0, sq.x1), y: cl(p.y + ny * off, sq.y0, sq.y1) };
-    };
-    const share = (u: number): number => t[0] + (t[1] - t[0]) * u;
-    const covered = (u: number, w: number): boolean => cut(spot(share(u), off0 + (off1 - off0) * w));
-    const vert = (u: number, w: number): number => {
-      const s = share(u);
-      const p = spot(s, off0 + (off1 - off0) * w);
-      const za = z0[i] + (z0[i + 1] - z0[i]) * s, zb = z1[i] + (z1[i + 1] - z1[i]) * s;
-      return b.vert(p.x, p.y, za + (zb - za) * w + rise * w + lift, from + len * s, w * wide);
-    };
-    const along = Math.max(1, Math.ceil((len * (t[1] - t[0])) / PIECE));
-    const keep: [number, number][][] = [];
-    let cuts = false;
-    for (let k = 0; k < along; k++) for (let h = 0; h < 2; h++) {
-      const u0 = k / along, u1 = (k + 1) / along, w0 = h / 2, w1 = (h + 1) / 2;
-      const corners: [number, number][] = [[u0, w0], [u1, w0], [u1, w1], [u0, w1]];
-      const hit = corners.map(([u, w]) => covered(u, w));
-      if (hit.every((x) => !x)) { keep.push(corners); continue; }
-      cuts = true;
-      if (hit.every((x) => x)) continue;
-      // a covered corner is drawn back to the edge of what covers it: along the road, else across, else cornerwise
-      keep.push(corners.map((c, n) => {
-        if (!hit[n]) return c;
-        const near = [[1, 3, 2], [0, 2, 3], [3, 1, 0], [2, 0, 1]][n];
-        const clear = corners[near.find((m) => !hit[m]) ?? near[2]];
-        let lo = 0, hi = 1;
-        for (let step = 0; step < 8; step++) {
-          const m = (lo + hi) / 2;
-          if (covered(c[0] + (clear[0] - c[0]) * m, c[1] + (clear[1] - c[1]) * m)) lo = m; else hi = m;
-        }
-        return [c[0] + (clear[0] - c[0]) * hi, c[1] + (clear[1] - c[1]) * hi];
-      }));
-    }
-    // only a quad that something covers is cut into pieces
-    if (!cuts) whole();
-    else for (const q of keep) {
-      // drawn back to nothing, or to a sliver
-      const c4 = q.map(([u, w]) => spot(share(u), off0 + (off1 - off0) * w));
-      const area = c4.reduce((sum, p, n) => sum + p.x * c4[(n + 1) % 4].y - c4[(n + 1) % 4].x * p.y, 0) / 2;
-      if (off0 !== off1 ? Math.abs(area) < 0.01 : Math.abs(q[1][0] - q[0][0]) * len < 0.02) continue;
-      const [q0, q1, q2, q3] = q.map(([u, w]) => vert(u, w));
-      b.quad(g, q0, q1, q2, q3);
-    }
-  }
-}
-
-/**
- * Whether a point is on the carriageway of a street that crosses `r` with no junction. Those that meet it at an end are
- * for `crossingGaps`: a side road's mouth leaves the line whole.
- */
-function unjoined(roads: Scene['roads'], r: Scene['roads'][number]): (p: Vec2, within?: number) => boolean {
-  const ends = (o: Scene['roads'][number]): Vec2[] => [o.pts[0], o.pts[o.pts.length - 1]];
-  const box = (o: Scene['roads'][number]): { x0: number; y0: number; x1: number; y1: number } => {
-    const xs = o.pts.map((p) => p.x), ys = o.pts.map((p) => p.y), m = o.width / 2 + REACH;
-    return { x0: Math.min(...xs) - m, y0: Math.min(...ys) - m, x1: Math.max(...xs) + m, y1: Math.max(...ys) + m };
-  };
-  const mine = box(r);
-  const others = roads.filter((o) => {
-    if (o === r || o.bridge || o.cls === 'footpath') return false;
-    const q = box(o);
-    return q.x0 <= mine.x1 && q.x1 >= mine.x0 && q.y0 <= mine.y1 && q.y1 >= mine.y0
-      && !ends(o).some((p) => ends(r).some((e) => Math.hypot(p.x - e.x, p.y - e.y) < 0.01));
-  });
-  return (p, within = 0) => others.some((o) => projectToPolyline(o.pts, p).dist < o.width / 2 + within);
-}
-
-/** Where a centre line stops at each end of a main road: a road across it meets it there from both sides. */
-function crossingGaps(roads: Scene['roads'], r: Scene['roads'][number]): [number, number] {
-  const gap = (end: Vec2, next: Vec2): number => {
-    const l = Math.hypot(next.x - end.x, next.y - end.y) || 1;
-    const dx = (next.x - end.x) / l, dy = (next.y - end.y) / l;
-    let left = 0, right = 0;
-    for (const o of roads) {
-      if (o === r || o.cls === 'footpath') continue;
-      for (const [p, q] of [[o.pts[0], o.pts[1]], [o.pts[o.pts.length - 1], o.pts[o.pts.length - 2]]]) {
-        if (Math.hypot(p.x - end.x, p.y - end.y) > 0.01) continue;
-        const m = Math.hypot(q.x - p.x, q.y - p.y) || 1;
-        const sin = (dx * (q.y - p.y) - dy * (q.x - p.x)) / m;
-        // within 30 degrees of straight it is this road going on, not one across it
-        if (Math.abs(sin) < 0.5) continue;
-        const reach = o.width / 2 / Math.abs(sin);
-        if (sin > 0) left = Math.max(left, reach); else right = Math.max(right, reach);
-      }
-    }
-    return left > 0 && right > 0 ? Math.max(left, right) : 0;
-  };
-  const n = r.pts.length;
-  return [gap(r.pts[0], r.pts[1]), gap(r.pts[n - 1], r.pts[n - 2])];
-}
-
-/**
- * The broken white line down a main road, `height` above its points. The dashes are counted from the road's start, so
- * they stay put from wherever they are seen. `hidden` says where another carriageway lies over the line.
- */
-function centreLine(b: Builder, r: Scene['roads'][number], sq: Square, ends: [number, number], hidden?: (p: Vec2, within?: number) => boolean): void {
-  const lengths = r.pts.map((p, i) => (i === 0 ? 0 : Math.hypot(p.x - r.pts[i - 1].x, p.y - r.pts[i - 1].y)));
-  const total = lengths.reduce((s, l) => s + l, 0);
-  let s0 = 0;
-  for (let i = 1; i < r.pts.length; i++) {
-    const a = r.pts[i - 1], c = r.pts[i], len = lengths[i], from = s0;
-    s0 += len;
-    if (len < 1e-6 || !clipSegment(a, c, sq.x0, sq.y0, sq.x1, sq.y1)) continue;
-    for (let d = Math.floor(from / (DASH + GAP)) * (DASH + GAP); d < from + len; d += DASH + GAP) {
-      const s = Math.max(d, from, ends[0]), e = Math.min(d + DASH, from + len, total - ends[1]);
-      if (e - s < 1e-6) continue;
-      const pt = (x: number): Vec2 => lerp(a, c, (x - from) / len);
-      const z = (x: number): number => r.z[i - 1] + ((r.z[i] - r.z[i - 1]) * (x - from)) / len;
-      ribbon(b, 0, [pt(s), pt(e)], sq, -LINE_W / 2, [z(s), z(e)], LINE_W / 2, [z(s), z(e)], ROAD_LIFT + LINE_LIFT, hidden);
-    }
-  }
-}
 
 /** Triangulates a (possibly concave) polygon with three's ShapeUtils and adds it flat at height `z`. */
 function flatPolygon(THREE: Three, b: Builder, g: number, poly: Vec2[], z: number, origin: Vec2): void {
@@ -263,13 +32,13 @@ const ROOF_PITCH = 0.3; // ridge height as a share of the span across the ridge,
 const ROOF_MAX = 4; // a big shed gets a shallow roof, not one taller than its walls
 const DOOR_H = 2.1, LOADING_H = 4;
 const KERB_TOP = 0.15, KERB_RISE = PAVEMENT_LIFT - ROAD_LIFT;
-/** A main road's centre line: its width, its dashes and the gaps between them, and how far above the tarmac it lies. */
-const LINE_W = 0.12, DASH = 3, GAP = 3, LINE_LIFT = 0.012;
 /** The tile of the ground's UVs: they are counted from a multiple of it, to keep them small. */
 const UV_ORIGIN = 64;
 /** Material groups of a building's mesh. */
 const WALL = 0, ROOF = 1, DOORWAY = 2, SURROUND = 3, PLAIN = 4, STEP = 5, LOADING = 6, DOOR = 7;
 /** A station's way in: the widest it is on its own building and on a host's front. */
+/** A shop sign's clearance, a window sill's depth below its glass, and the smallest a sign is made (m). */
+const SIGN_GAP = 0.05, SILL = 0.12, SIGN_LEAST = 0.3;
 const ENTRANCE_W = 4.4, HOST_ENTRANCE_W = 3.2;
 
 function buildingMesh(THREE: Three, kit: Kit, hold: Hold, bd: SceneBuilding): ThreeNs.Mesh[] {
@@ -282,7 +51,7 @@ function buildingMesh(THREE: Three, kit: Kit, hold: Hold, bd: SceneBuilding): Th
   const cy = F.reduce((s, p) => s + p.y, 0) / n;
   const foot = bd.base - FOOTING;
   const storeyH = bd.height / bd.storeys;
-  let cell = 0; // the width of a front window cell
+  let cell = 0; // the width of a window cell: the front's, or the first other wall's if the front is too narrow
   let windowless = false; // whether some wall is
 
   // doors stand just proud of the front wall (footprint edge 0→1)
@@ -327,7 +96,7 @@ function buildingMesh(THREE: Three, kit: Kit, hold: Hold, bd: SceneBuilding): Th
       piece(PLAIN, 0, 1, foot, eaves, 0, len, 0, eaves - foot);
       continue;
     }
-    if (i === 0) cell = len / count;
+    cell ||= len / count;
     /** Plain wall from the plain bottom of the window cell, in bands, so that it is never stretched. */
     const blank = (t0: number, t1: number, y0: number, y1: number): void => {
       const bands = Math.ceil((y1 - y0) / (PLAIN_V * storeyH) - 1e-9);
@@ -435,16 +204,21 @@ function buildingMesh(THREE: Three, kit: Kit, hold: Hold, bd: SceneBuilding): Th
     meshes.push(sm);
   } else if (bd.sign) {
     const m = mid(F[0], F[1]);
-    const w = Math.min(flen * 0.8, 6);
+    // in the blank band over the doors and ground-floor windows, under the next floor's sills or the eaves
+    const glazed = bd.windows.spacing > 0 && flen >= BLANK_UNDER;
+    const y0 = Math.max(top0 + doorH, glazed ? top0 + WINDOW.v1 * storeyH : top0) + SIGN_GAP;
+    const ceiling = glazed && bd.storeys > 1 ? top0 + (1 + WINDOW.v0) * storeyH - SILL : eaves - SIGN_GAP;
+    // a shallow band makes a smaller sign, of the same shape
+    const tall = Math.min(Math.min(flen * 0.8, 6) / 4, Math.max(SIGN_LEAST, ceiling - y0));
+    const w = 4 * tall;
     // text runs left to right as seen from outside, facing the wall: along the viewer's right, (front.y, -front.x) in map
     // coordinates (the front edge may run either way round the footprint)
     const ux = front.y * (w / 2);
     const uy = -front.x * (w / 2);
     const ox = front.x * 0.06;
     const oy = front.y * 0.06;
-    const y0 = top0 + doorH + 0.2;
     const s = new Builder();
-    s.quad(0, s.vert(m.x - ux + ox, m.y - uy + oy, y0, 0, 0), s.vert(m.x + ux + ox, m.y + uy + oy, y0, 1, 0), s.vert(m.x + ux + ox, m.y + uy + oy, y0 + w / 4, 1, 1), s.vert(m.x - ux + ox, m.y - uy + oy, y0 + w / 4, 0, 1));
+    s.quad(0, s.vert(m.x - ux + ox, m.y - uy + oy, y0, 0, 0), s.vert(m.x + ux + ox, m.y + uy + oy, y0, 1, 0), s.vert(m.x + ux + ox, m.y + uy + oy, y0 + tall, 1, 1), s.vert(m.x - ux + ox, m.y - uy + oy, y0 + tall, 0, 1));
     const sm: ThreeNs.Mesh = new THREE.Mesh(s.build(THREE), hold.sign(bd.sign));
     sm.userData = { kind: 'marker', plotId: bd.plotId, text: bd.sign };
     meshes.push(sm);

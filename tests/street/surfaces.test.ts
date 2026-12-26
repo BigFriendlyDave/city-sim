@@ -18,10 +18,10 @@ const isBrick = (wall: string): boolean => BRICK.some((b) => {
 });
 
 describe('surfaces and door colours', () => {
-  it('leave every other look field as it was on main, for every plot of seed 1', () => {
-    const rows = city.plots.map((p) => { const l = lookOf(city, p); return l && [p.id, l.height, l.storeys, l.roof, l.wall, l.roofColour, l.windows.perStorey, l.sign, l.entrance]; });
-    // taken from main (0e48011)
-    expect([city.plots.length, fnv1a32(JSON.stringify(rows))]).toEqual([158480, 2372366915]);
+  it('leave every other look field as it was before surfaces, for every plot of seed 1', () => {
+    const rows = city.plots.map((p) => { const l = lookOf(city, p); return l && [p.id, l.height, l.storeys, l.roof, l.wall, l.roofColour, l.windows.perStorey, l.windows.spacing, l.doors, l.loading, l.sign, l.entrance]; });
+    // taken from 70aa436, which is main's looks plus spacing, doors and loading as they came to be looks
+    expect([city.plots.length, fnv1a32(JSON.stringify(rows))]).toEqual([158480, 1462868777]);
   });
 
   it('gives each building its surface: stone and metal by type, brick by colour, else render', () => {

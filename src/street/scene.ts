@@ -6,6 +6,7 @@ import type { City, GEdge, Plot, RailEdge, RailNode, RoadClass, TransitMode, Wat
 import { CUT_BELOW_BANK, deckHeight, waterInfo } from './deck';
 import { DOOR_W, frontNormal, loadingWidth, lookOf } from './looks';
 import type { Look } from './looks';
+import { offsetLine } from './offset';
 import type { Scene, SceneBuilding, SceneLine, SceneMarker, SceneRoad, SceneSteps, SceneWater, Viewpoint } from './types';
 import { EYE_HEIGHT, STEP_LENGTH } from './walk';
 import { dcos, dsin } from '../core/dmath';
@@ -268,21 +269,10 @@ export function standOf(city: City, plot: Plot, look: Look): Pick<SceneBuilding,
   return { base: lo, floor, doors, entrance, steps };
 }
 
-/**
- * The drawn ground `off` metres to the side of each point (+ is left). Segments are drawn each with their own normal, so
- * at a bend the higher of the two.
- */
+/** The drawn ground at the points `off` metres to the side of the road (+ is left), where it is drawn. */
 function edgeHeights(pts: Vec2[], z: number[], off: number, surface: (p: Vec2) => number): number[] {
-  const out = pts.map(() => -Infinity);
-  for (let i = 1; i < pts.length; i++) {
-    const a = pts[i - 1], b = pts[i];
-    const len = dist(a, b);
-    if (len < 1e-6) continue;
-    const nx = (-(b.y - a.y) / len) * off, ny = ((b.x - a.x) / len) * off;
-    out[i - 1] = Math.max(out[i - 1], surface({ x: a.x + nx, y: a.y + ny }));
-    out[i] = Math.max(out[i], surface({ x: b.x + nx, y: b.y + ny }));
-  }
-  return out.map((h, i) => (h === -Infinity ? z[i] : h));
+  const { into, out } = offsetLine(pts, off);
+  return z.map((h, i) => (into[i] === pts[i] && off !== 0 ? h : into[i] === out[i] ? surface(into[i]) : Math.max(surface(into[i]), surface(out[i]))));
 }
 
 /** A strip of a road as drawn: between two side offsets (+ is left), with each side's height per point, `lift` above it. */
@@ -295,16 +285,21 @@ interface Strip { off0: number; z0: number[]; off1: number; z1: number[]; lift: 
 function settle(pts: Vec2[], strips: Strip[], surface: (p: Vec2) => number): void {
   const raise = new Map<number[], number[]>();
   for (const s of strips) for (const z of [s.z0, s.z1]) if (!raise.has(z)) raise.set(z, z.map(() => 0));
-  for (let i = 1; i < pts.length; i++) {
-    const a = pts[i - 1], b = pts[i];
-    const len = dist(a, b);
-    if (len < 1e-6) continue;
-    for (const { off0, z0, off1, z1, lift } of strips) {
-      const off = (off0 + off1) / 2;
-      const middle = surface({ x: (a.x + b.x) / 2 - ((b.y - a.y) / len) * off, y: (a.y + b.y) / 2 + ((b.x - a.x) / len) * off });
-      const d = middle + CLEARANCE - lift - Math.min((z0[i - 1] + z1[i]) / 2, (z1[i - 1] + z0[i]) / 2);
-      if (d <= 0) continue;
-      for (const [z, k] of [[z0, i - 1], [z0, i], [z1, i - 1], [z1, i]] as const) raise.get(z)![k] = Math.max(raise.get(z)![k], d);
+  for (const { off0, z0, off1, z1, lift } of strips) {
+    const a = offsetLine(pts, off0), b = offsetLine(pts, off1);
+    /** The quad from the points p (side 0) and q (side 1) of vertex i to those of vertex k. */
+    const quad = (p0: Vec2, q0: Vec2, i: number, p1: Vec2, q1: Vec2, k: number): void => {
+      let d = 0;
+      for (const [p, hp, q, hq] of [[p0, z0[i], q1, z1[k]], [p1, z0[k], q0, z1[i]]] as const) {
+        d = Math.max(d, surface({ x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 }) + CLEARANCE - lift - (hp + hq) / 2);
+      }
+      if (d <= 0) return;
+      for (const [z, v] of [[z0, i], [z0, k], [z1, i], [z1, k]] as const) raise.get(z)![v] = Math.max(raise.get(z)![v], d);
+    };
+    for (let i = 0; i + 1 < pts.length; i++) {
+      // the wedge across a bevel, then the segment
+      if (a.into[i] !== a.out[i] || b.into[i] !== b.out[i]) quad(a.into[i], b.into[i], i, a.out[i], b.out[i], i);
+      if (dist(pts[i], pts[i + 1]) >= 1e-6) quad(a.out[i], b.out[i], i, a.into[i + 1], b.into[i + 1], i + 1);
     }
   }
   for (const [z, by] of raise) by.forEach((d, i) => { z[i] += d; });

@@ -1206,12 +1206,13 @@ try {
       const at = await svVp();
       if (at.edgeId === before.edgeId && Math.abs(at.s - before.s) < 1) continue;
       await page.waitForFunction((n) => window.__debug.streetView.frames > n, n, { timeout: 10000 });
-      return;
+      return true;
     }
+    return false;
   };
-  let mostShared = 0;
+  let mostShared = 0, moves = 0;
   for (let k = 1; k <= 50; k++) {
-    await step();
+    if (await step()) moves++;
     if (k % 10) continue;
     const i = await page.evaluate(() => window.__debug.streetView.info());
     mostShared = Math.max(mostShared, i.kit.shared);
@@ -1221,6 +1222,8 @@ try {
   }
   // 11 surfaces, 2 doors and the window walls, of which there are only so many sizes
   assert(mostShared <= 13 + 4 * 30, 'the shared textures are bounded: ' + mostShared);
+  assert(moves >= 40, `the walk moved ${moves} times of 50`);
+  console.log(`street view walk: ${moves} moves of 50`);
   const afterWalk = await svVp();
   // Map closes and centres the map near the last viewpoint
   await page.click('#streetview .svmap');

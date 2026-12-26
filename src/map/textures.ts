@@ -116,7 +116,7 @@ function pattern(kind: Surface, w: number, h: number): Pattern {
   }
 }
 
-/** The pixels drawn so far: they are always the same, so each is drawn once, however many views are opened. */
+/** The pixels drawn so far: they are always the same, so each is drawn once while a view is open. */
 const drawn = new Map<string, Uint8Array>();
 
 function pixels(width: number, height: number, at: (u: number, v: number) => Px): Uint8Array {
@@ -380,6 +380,7 @@ export function makeKit(THREE: Three): Kit {
       for (const h of held.values()) { h.material.dispose(); h.texture?.dispose(); }
       for (const m of materials.values()) m.dispose();
       for (const t of textures.values()) t.dispose();
+      drawn.clear();
       held.clear();
       materials.clear();
       textures.clear();

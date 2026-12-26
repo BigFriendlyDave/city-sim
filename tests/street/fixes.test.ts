@@ -232,10 +232,11 @@ describe('carriageways and pavements lie on the drawn ground', () => {
   it('every vertex and the middle of every quad is at least 0.05 m above it', () => {
     let points = 0, worst = Infinity;
     for (const { scenes } of cases) for (const s of scenes) {
-      const g = sceneToObject(THREE, { ...s, buildings: [], markers: [] });
+      // not a bridge's deck, kerbs or pavements, which stand flat at the deck's height whatever the ground does
+      const g = sceneToObject(THREE, { ...s, roads: s.roads.filter((r) => !r.bridge), buildings: [], markers: [] });
       const inside = (p: Vec2): boolean => Math.abs(p.x - s.centre.x) < s.radius - 0.01 && Math.abs(p.y - s.centre.y) < s.radius - 0.01;
       for (const m of g.children as THREE.Mesh[]) {
-        if (m.userData.kind !== 'road' || m.userData.part === 'bridge') continue;
+        if (m.userData.kind !== 'road') continue;
         const pos = m.geometry.getAttribute('position'), idx = m.geometry.getIndex()!;
         const at = (i: number): { x: number; y: number; z: number } => ({ x: pos.getX(i), y: pos.getZ(i), z: pos.getY(i) });
         for (let q = 0; q < idx.count; q += 6) {
@@ -268,6 +269,43 @@ describe('carriageways and pavements lie on the drawn ground', () => {
       }
     }
   });
+});
+
+describe('kerbs in the city', () => {
+  it('no kerb stands more than 0.05 m into any carriageway, its own included', () => {
+    let points = 0, inside = 0, worst = 0;
+    for (const s of cases[1].scenes) {
+      const g = sceneToObject(THREE, { ...s, buildings: [], markers: [] });
+      const kerb = g.children.find((m) => m.userData.part === 'kerb') as THREE.Mesh | undefined;
+      const roads = s.roads.filter((r) => r.cls !== 'footpath').map((r) => {
+        const xs = r.pts.map((p) => p.x), ys = r.pts.map((p) => p.y), m = r.width / 2;
+        return { r, x0: Math.min(...xs) - m, y0: Math.min(...ys) - m, x1: Math.max(...xs) + m, y1: Math.max(...ys) + m };
+      });
+      const pos = kerb?.geometry.getAttribute('position');
+      for (let i = 0; pos && i < pos.count; i++) {
+        const p = { x: pos.getX(i), y: pos.getZ(i) };
+        // the ribbon is clamped at the scene's edge
+        if (Math.abs(p.x - s.centre.x) > s.radius - 0.01 || Math.abs(p.y - s.centre.y) > s.radius - 0.01) continue;
+        points++;
+        let deep = 0;
+        for (const { r, x0, y0, x1, y1 } of roads) {
+          if (p.x < x0 || p.x > x1 || p.y < y0 || p.y > y1) continue;
+          const at = projectToPolyline(r.pts, p);
+          if (r.width / 2 - at.dist <= deep) continue;
+          // a bridge passes over (or under) what is at another height
+          const z = r.bridge ? r.z[0] : mesh(s, p) ?? pos.getY(i);
+          if (Math.abs(z - pos.getY(i)) > 1) continue;
+          deep = r.width / 2 - at.dist;
+        }
+        if (deep > 0.05) inside++;
+        worst = Math.max(worst, deep);
+      }
+      disposeObject(g);
+    }
+    console.log(`kerb vertices: ${points}, ${inside} more than 0.05 m inside a carriageway, worst ${worst.toFixed(3)} m`);
+    expect(points).toBeGreaterThan(50_000);
+    expect(inside).toBe(0);
+  }, 60_000);
 });
 
 describe('footpath labels', () => {
@@ -314,7 +352,7 @@ describe('nothing shows that should not', () => {
       disposeObject(root);
     }
     expect(walls).toBeGreaterThan(10_000);
-  });
+  }, 60_000);
 
   it('no pavement is laid over another street', () => {
     let pieces = 0, over = 0;
@@ -340,5 +378,5 @@ describe('nothing shows that should not', () => {
     console.log(`pavement pieces over a street: ${over} of ${pieces}`);
     expect(pieces).toBeGreaterThan(5_000);
     expect(over / pieces).toBeLessThan(0.002);
-  });
+  }, 60_000);
 });

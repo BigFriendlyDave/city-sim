@@ -12,8 +12,9 @@ import { makeKit, makeSky } from './textures';
 import { showNotice } from './notice';
 
 const SKY = '#a9c4d8';
-/** The least the camera is ever pitched (rad): too little to see. */
-const LEVEL = 0.001;
+/** How far along the view the eye stands (m), so that a road's corner right under the viewer is behind the camera and
+ * not in its plane, where a software renderer draws the triangles wrongly. */
+const EYE_AHEAD = 0.05;
 const MAX_PITCH = Math.PI / 3;
 const TURN_PER_PX = 0.005;
 const KEY_TURN = Math.PI / 36;
@@ -203,13 +204,10 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
     const render = (): void => {
       raf = 0;
       if (closed) return;
-      // never exactly level: a road's corner right under the viewer would lie in the camera's plane, and a software
-      // renderer then smears that triangle over the road ahead
-      const tilt = Math.abs(pitch) < LEVEL ? -LEVEL : pitch;
-      const cp = Math.cos(tilt);
-      camera.position.set(cur.pos.x, cur.z, cur.pos.y);
+      const cp = Math.cos(pitch);
+      camera.position.set(cur.pos.x + Math.cos(heading) * EYE_AHEAD, cur.z, cur.pos.y + Math.sin(heading) * EYE_AHEAD);
       sky.position.copy(camera.position);
-      camera.lookAt(cur.pos.x + Math.cos(heading) * cp, cur.z + Math.sin(tilt), cur.pos.y + Math.sin(heading) * cp);
+      camera.lookAt(camera.position.x + Math.cos(heading) * cp, cur.z + Math.sin(pitch), camera.position.z + Math.sin(heading) * cp);
       renderer.render(scene3, camera);
       frames++;
       publish();

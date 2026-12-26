@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { disposeObject, sceneToObject } from '../../src/map/street3d';
-import { makeKit, makeSky } from '../../src/map/textures';
+import { makeKit, makeSky, WINDOW } from '../../src/map/textures';
 import { PAVEMENT_LIFT, ROAD_LIFT } from '../../src/street/scene';
 import type { Scene, SceneBuilding, SceneRoad } from '../../src/street/types';
 
@@ -342,6 +342,51 @@ describe('windows and doors', () => {
     const load = quads(mesh(block({ loading: true }))).filter((q) => q.p.every((p) => p.z < -0.01));
     expect(load.length).toBe(1);
     expect(`#${load[0].mat.color.getHexString()}`).toBe('#565a60');
+  });
+});
+
+describe('shop signs', () => {
+  it('fit between the ground-floor windows and the next sills or the eaves, keeping their shape', () => {
+    canvas();
+    for (const [storeys, sh] of [[1, 3], [1, 3.6], [2, 3], [3, 3.2]]) {
+      const g = sceneToObject(THREE, scene({ buildings: [block({ storeys, height: storeys * sh, plinth: 0.5, sign: 'Baker' })] }));
+      const [q] = quads(meshes(g).find((m) => m.userData.kind === 'marker' && m.userData.plotId === 'b')!);
+      const [lo, hi] = span(q.p.map((p) => p.y)), [x0, x1] = span(q.p.map((p) => p.x));
+      const top = 0.5 + WINDOW.v1 * sh, door = 0.5 + 2.1;
+      const next = storeys > 1 ? 0.5 + (1 + WINDOW.v0) * sh - 0.1 : 0.5 + sh;
+      expect(lo, `${storeys}×${sh}`).toBeGreaterThanOrEqual(Math.max(top, door));
+      expect(hi, `${storeys}×${sh}`).toBeLessThanOrEqual(next);
+      expect(hi - lo).toBeGreaterThan(0.45);
+      expect((x1 - x0) / (hi - lo)).toBeCloseTo(4, 3);
+    }
+  });
+});
+
+describe('a narrow front', () => {
+  it('leaves the side walls their windows', () => {
+    const g = sceneToObject(THREE, scene({ buildings: [block({ footprint: [{ x: 0, y: 0 }, { x: 1.5, y: 0 }, { x: 1.5, y: 10 }, { x: 0, y: 10 }], doors: [] })] }));
+    const side = quads(meshes(g).find((m) => m.userData.kind === 'building')!).filter((q) => q.p.every((p) => Math.abs(p.x - 1.5) < 1e-6));
+    expect(side.some((q) => q.mat.map?.userData.windows)).toBe(true);
+  });
+});
+
+describe('the pixels', () => {
+  it('are drawn once while a kit lives, and let go with it', () => {
+    const data = (): { d: Uint8Array; kit: { dispose(): void } } => {
+      const kit = makeKit(THREE);
+      const g = sceneToObject(THREE, builtFrom, kit);
+      const d = ((part(g, 'carriageway')!.material as THREE.MeshLambertMaterial).map!.image as unknown as { data: Uint8Array }).data;
+      disposeObject(g);
+      return { d, kit };
+    };
+    const a = data(), b = data();
+    expect(b.d).toBe(a.d);
+    a.kit.dispose();
+    b.kit.dispose();
+    const c = data();
+    expect(c.d).not.toBe(a.d);
+    expect(c.d).toEqual(a.d);
+    c.kit.dispose();
   });
 });
 
