@@ -8,7 +8,8 @@ import { fences, trees } from './greenery';
 import type { World } from './greenery';
 import { DOOR_W, frontNormal, loadingWidth, lookOf } from './looks';
 import type { Look } from './looks';
-import { offsetLine } from './offset';
+import { cornerPiece, insideOf, offsetRoad } from './offset';
+import type { Corner, Ends } from './offset';
 import type { Scene, SceneBuilding, SceneLine, SceneMarker, SceneRoad, SceneSteps, SceneWater, Viewpoint } from './types';
 import { EYE_HEIGHT, STEP_LENGTH } from './walk';
 import { dcos, dsin } from '../core/dmath';
@@ -53,6 +54,66 @@ interface Ctx {
   levels: Map<string, number[]>;
   /** what the trees and fences are worked out from */
   world: World;
+  /** where one road runs on as another: by edge id, by node id, and the outer corners of their carriageways */
+  ends: Map<number, Ends>;
+  joints: Map<number, Joint>;
+  mouths: SpatialGrid<Vec2[]>;
+}
+
+/** The two roads that meet in one mitre at a node; `lead` is the one it is worked out along. */
+interface Joint { lead: GEdge; other: GEdge; heights?: JointHeights }
+/** The heights both take at the node, left and right as the lead road arrives there. */
+interface JointHeights { z: number; edge: [number, number] | null; kerb: [number, number] | null }
+/** Roads that come back on each other more closely than this (the cosine between them) keep their square ends. */
+const DOUBLED_BACK = 0.978;
+
+/**
+ * Where exactly two streets of one width and class meet, neither a bridge (footpaths apart), each gets a corner. It
+ * goes by the city's graph, so it is the same from any viewpoint, whatever roads a scene holds.
+ */
+function cornersOf(city: City): Pick<Ctx, 'ends' | 'joints'> & { quads: { walk: Vec2[][]; road: Vec2[][] } } {
+  const at = new Map<number, GEdge[]>();
+  for (const e of city.roads.edges) {
+    if (e.cls === 'footpath') continue;
+    for (const id of e.a === e.b ? [e.a, e.a] : [e.a, e.b]) {
+      const l = at.get(id);
+      if (l) l.push(e); else at.set(id, [e]);
+    }
+  }
+  const joints = new Map<number, Joint>();
+  for (const [id, l] of at) {
+    if (l.length !== 2) continue;
+    const [p, q] = l;
+    if (p === q || p.bridge || q.bridge || p.width !== q.width || p.cls !== q.cls) continue;
+    joints.set(id, p.id < q.id ? { lead: p, other: q } : { lead: q, other: p });
+  }
+  const ends = new Map<number, Ends>();
+  const quads = { walk: [] as Vec2[][], road: [] as Vec2[][] };
+  const next = (e: GEdge, id: number): Vec2 => (e.a === id ? e.pts[1] : e.pts[e.pts.length - 2]);
+  for (const [id, { lead, other }] of [...joints].sort((a, b) => a[0] - b[0])) {
+    const node = lead.a === id ? lead.pts[0] : lead.pts[lead.pts.length - 1];
+    const f = next(lead, id), g = next(other, id);
+    const fl = dist(node, f), gl = dist(node, g);
+    if (fl < 1e-6 || gl < 1e-6) continue;
+    const ux = (f.x - node.x) / fl, uy = (f.y - node.y) / fl, vx = (g.x - node.x) / gl, vy = (g.y - node.y) / gl;
+    const along = ux * vx + uy * vy;
+    if (along > DOUBLED_BACK) continue;
+    // the inside of the mitre reaches this far back along each road (the tangent of half the turn)
+    const back = (lead.width / 2 + PAVEMENT[lead.cls]) * (Math.abs(ux * vy - uy * vx) / (1 - along));
+    // a road with one straight segment may have a corner at its far end too: half of it each
+    const room = (e: GEdge, length: number): number => (e.pts.length === 2 && joints.has(e.a === id ? e.b : e.a) ? length / 2 : length);
+    const inner = back <= room(lead, fl) && back <= room(other, gl);
+    const mine: Corner = { from: f, next: g, lead: true, inner }, theirs: Corner = { from: g, next: f, lead: false, inner };
+    for (const [e, c] of [[lead, mine], [other, theirs]] as const) {
+      let l = ends.get(e.id);
+      if (!l) { l = [null, null]; ends.set(e.id, l); }
+      l[e.a === id ? 0 : 1] = c;
+    }
+    for (const [list, reach] of [[quads.walk, lead.width / 2 + PAVEMENT[lead.cls]], [quads.road, lead.width / 2]] as const) {
+      list.push(cornerPiece(mine, node, reach));
+    }
+  }
+  return { ends, joints, quads };
 }
 const cache = new WeakMap<City, Ctx>();
 const boxOf = (pts: Vec2[]): BBox => bbox(pts);
@@ -76,13 +137,17 @@ function ctxOf(city: City): Ctx {
   for (const p of city.plots) if (p.entrance) doors.set(p.entrance.stop, p.entrance.door);
   const levels = new Map<string, number[]>();
   for (const wi of waterInfo(city)) levels.set(wi.body.id, wi.levels);
+  const { ends, joints, quads } = cornersOf(city);
+  const corners = new SpatialGrid<Vec2[]>(city.size, CELL), mouths = new SpatialGrid<Vec2[]>(city.size, CELL);
+  for (const q of quads.walk) corners.insert(q, boxOf(q));
+  for (const q of quads.road) mouths.insert(q, boxOf(q));
   const world: World = {
-    city, plots, roads, rail,
+    city, plots, roads, rail, corners,
     surface: (p) => surfaceAt(city, p),
     reach: (e) => e.width / 2 + PAVEMENT[e.cls],
     stand: (p) => { const look = lookOf(city, p); return look && standOf(city, p, look); },
   };
-  c = { plots, roads, rail, water: city.water.map((body) => ({ body, box: boxOf(body.polygon) })), streetName, roadNodes, railNodeById, doors, levels, world };
+  c = { plots, roads, rail, water: city.water.map((body) => ({ body, box: boxOf(body.polygon) })), streetName, roadNodes, railNodeById, doors, levels, world, ends, joints, mouths };
   cache.set(city, c);
   return c;
 }
@@ -234,7 +299,9 @@ function fitTread(ctx: Ctx, at: Vec2, out: Vec2, width: number, count: number): 
   const roads = ctx.roads.query({ minX: at.x - reach - CELL / 4, minY: at.y - reach - CELL / 4, maxX: at.x + reach + CELL / 4, maxY: at.y + reach + CELL / 4 });
   // into the door's own axes: x along the front, y out from it
   const local = (p: Vec2): Vec2 => ({ x: (p.x - at.x) * -out.y + (p.y - at.y) * out.x, y: (p.x - at.x) * out.x + (p.y - at.y) * out.y });
-  const clear = (depth: number): boolean => roads.every((e) => e.pts.every((p, i) => i === 0 || segmentToRect(local(e.pts[i - 1]), local(p), width / 2, depth) >= e.width / 2));
+  const mouths = [...ctx.mouths.query({ minX: at.x - reach, minY: at.y - reach, maxX: at.x + reach, maxY: at.y + reach })].map((q) => q.map(local));
+  const clear = (depth: number): boolean => roads.every((e) => e.pts.every((p, i) => i === 0 || segmentToRect(local(e.pts[i - 1]), local(p), width / 2, depth) >= e.width / 2))
+    && mouths.every((q) => !pointInPolygon({ x: 0, y: 0 }, q) && q.every((p, i) => segmentToRect(p, q[(i + 1) % q.length], width / 2, depth) > 0));
   if (clear(count * TREAD)) return TREAD;
   let lo = count * TREAD_MIN, hi = count * TREAD;
   if (!clear(lo)) return null;
@@ -280,8 +347,8 @@ export function standOf(city: City, plot: Plot, look: Look): Pick<SceneBuilding,
 }
 
 /** The drawn ground at the points `off` metres to the side of the road (+ is left), where it is drawn. */
-function edgeHeights(pts: Vec2[], z: number[], off: number, surface: (p: Vec2) => number): number[] {
-  const { into, out } = offsetLine(pts, off);
+function edgeHeights(pts: Vec2[], z: number[], off: number, surface: (p: Vec2) => number, ends?: Ends): number[] {
+  const { into, out } = offsetRoad(pts, off, ends);
   return z.map((h, i) => (into[i] === pts[i] && off !== 0 ? h : into[i] === out[i] ? surface(into[i]) : Math.max(surface(into[i]), surface(out[i]))));
 }
 
@@ -292,11 +359,11 @@ interface Strip { off0: number; z0: number[]; off1: number; z1: number[]; lift: 
  * Ground that bends up between the corners of a strip's quad (a ridge of the ground mesh) would show through it: raise
  * the quad's corners until its middle is CLEARANCE above the ground, whichever way it is split into triangles.
  */
-function settle(pts: Vec2[], strips: Strip[], surface: (p: Vec2) => number): void {
+function settle(pts: Vec2[], strips: Strip[], surface: (p: Vec2) => number, ends?: Ends): void {
   const raise = new Map<number[], number[]>();
   for (const s of strips) for (const z of [s.z0, s.z1]) if (!raise.has(z)) raise.set(z, z.map(() => 0));
   for (const { off0, z0, off1, z1, lift } of strips) {
-    const a = offsetLine(pts, off0), b = offsetLine(pts, off1);
+    const a = offsetRoad(pts, off0, ends), b = offsetRoad(pts, off1, ends);
     /** The quad from the points p (side 0) and q (side 1) of vertex i to those of vertex k. */
     const quad = (p0: Vec2, q0: Vec2, i: number, p1: Vec2, q1: Vec2, k: number): void => {
       let d = 0;
@@ -311,8 +378,76 @@ function settle(pts: Vec2[], strips: Strip[], surface: (p: Vec2) => number): voi
       if (a.into[i] !== a.out[i] || b.into[i] !== b.out[i]) quad(a.into[i], b.into[i], i, a.out[i], b.out[i], i);
       if (dist(pts[i], pts[i + 1]) >= 1e-6) quad(a.out[i], b.out[i], i, a.into[i + 1], b.into[i + 1], i + 1);
     }
+    // the wedge of a bevelled corner at the last point
+    const n = pts.length - 1;
+    if (a.into[n] !== a.out[n] || b.into[n] !== b.out[n]) quad(a.into[n], b.into[n], n, a.out[n], b.out[n], n);
   }
   for (const [z, by] of raise) by.forEach((d, i) => { z[i] += d; });
+}
+
+type Profile = Pick<SceneRoad, 'pts' | 'z' | 'edgeZ' | 'kerbZ'>;
+
+/** A road's points, with one at least every ROAD_STEP inside `grid`, and its heights: centre, edges and kerbs. */
+function profileOf(city: City, e: GEdge, grid: BBox, surface: (p: Vec2) => number, ends?: Ends): Profile {
+  const pts = e.bridge ? e.pts : resample(e.pts, grid, ROAD_STEP);
+  const dk = e.bridge ? deckHeight(city, e.pts) : 0;
+  const z = pts.map((p) => (e.bridge ? dk : surface(p)));
+  const pavement = PAVEMENT[e.cls];
+  const sides = (off: number): { left: number[]; right: number[] } => ({ left: edgeHeights(pts, z, off, surface, ends), right: edgeHeights(pts, z, -off, surface, ends) });
+  const half = e.width / 2, out = half + pavement;
+  const edgeZ = e.bridge ? null : sides(half), kerbZ = e.bridge || pavement === 0 ? null : sides(out);
+  if (edgeZ) {
+    const strips: Strip[] = [{ off0: -half, z0: edgeZ.right, off1: 0, z1: z, lift: ROAD_LIFT }, { off0: 0, z0: z, off1: half, z1: edgeZ.left, lift: ROAD_LIFT }];
+    if (kerbZ) strips.push({ off0: half, z0: edgeZ.left, off1: out, z1: kerbZ.left, lift: PAVEMENT_LIFT }, { off0: -out, z0: kerbZ.right, off1: -half, z1: edgeZ.right, lift: PAVEMENT_LIFT });
+    settle(pts, strips, surface, ends);
+  }
+  return { pts, z, edgeZ, kerbZ };
+}
+
+const EVERYWHERE: BBox = { minX: -Infinity, minY: -Infinity, maxX: Infinity, maxY: Infinity };
+
+/** The heights at a corner: the higher of what the two roads need there, each worked out over its whole length. */
+function jointHeights(city: City, ctx: Ctx, id: number, surface: (p: Vec2) => number): JointHeights {
+  const joint = ctx.joints.get(id)!;
+  if (joint.heights) return joint.heights;
+  /** A road's heights at the node, left and right as it arrives there. */
+  const at = (e: GEdge): JointHeights => {
+    const p = profileOf(city, e, EVERYWHERE, surface, ctx.ends.get(e.id));
+    const last = e.a !== id, i = last ? p.pts.length - 1 : 0;
+    const side = (s: Profile['edgeZ']): [number, number] | null => s && (last ? [s.left[i], s.right[i]] : [s.right[i], s.left[i]]);
+    return { z: p.z[i], edge: side(p.edgeZ), kerb: side(p.kerbZ) };
+  };
+  const a = at(joint.lead), b = at(joint.other);
+  // the other road comes the other way: its left is the lead's right
+  const both = (p: [number, number] | null, q: [number, number] | null): [number, number] | null => p && q && [Math.max(p[0], q[1]), Math.max(p[1], q[0])];
+  joint.heights = { z: Math.max(a.z, b.z), edge: both(a.edge, b.edge), kerb: both(a.kerb, b.kerb) };
+  return joint.heights;
+}
+
+/** Gives a road the shared heights at its corners, on the sides where the two roads' points are the same. */
+function join(city: City, ctx: Ctx, e: GEdge, p: Profile, surface: (p: Vec2) => number): void {
+  const ends = ctx.ends.get(e.id);
+  ends?.forEach((c, k) => {
+    if (!c) return;
+    const h = jointHeights(city, ctx, k === 0 ? e.a : e.b, surface);
+    const i = k === 0 ? 0 : p.pts.length - 1, step = k === 0 ? 1 : -1;
+    p.z[i] = h.z;
+    for (const [list, values, off] of [[p.edgeZ, h.edge, e.width / 2], [p.kerbZ, h.kerb, e.width / 2 + PAVEMENT[e.cls]]] as const) {
+      if (!list || !values) continue;
+      for (const sign of [1, -1]) {
+        // as the road arrives at this end: at its first point that is the other way about
+        const arriving = k === 0 ? -sign : sign;
+        if (!c.inner && insideOf(c, p.pts[i], arriving)) continue;
+        const side = sign > 0 ? list.left : list.right;
+        const line = offsetRoad(p.pts, sign * off, ends);
+        const own = k === 0 ? line.out[0] : line.into[i];
+        // the lead road's left, as it arrives, is the other's right
+        const value = values[(arriving > 0) === c.lead ? 0 : 1];
+        side[i] = value;
+        for (let v = i + step; v > 0 && v < p.pts.length - 1 && line.into[v] === own; v += step) side[v] = value;
+      }
+    }
+  });
 }
 
 /** The flat arrow's outline about its centre: along, across (m). */
@@ -391,19 +526,10 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     const eb = boxOf(e.pts);
     if (!overlaps(eb, box)) continue;
     const name = e.streetId !== undefined ? ctx.streetName.get(e.streetId) ?? null : null;
-    const pts = e.bridge ? e.pts : resample(e.pts, grid, ROAD_STEP);
-    const dk = e.bridge ? deckHeight(city, e.pts) : 0;
-    const zs = pts.map((p) => (e.bridge ? dk : surface(p)));
-    const pavement = PAVEMENT[e.cls];
-    const sides = (off: number): { left: number[]; right: number[] } => ({ left: edgeHeights(pts, zs, off, surface), right: edgeHeights(pts, zs, -off, surface) });
-    const half = e.width / 2, out = half + pavement;
-    const edgeZ = e.bridge ? null : sides(half), kerbZ = e.bridge || pavement === 0 ? null : sides(out);
-    if (edgeZ) {
-      const strips: Strip[] = [{ off0: -half, z0: edgeZ.right, off1: 0, z1: zs, lift: ROAD_LIFT }, { off0: 0, z0: zs, off1: half, z1: edgeZ.left, lift: ROAD_LIFT }];
-      if (kerbZ) strips.push({ off0: half, z0: edgeZ.left, off1: out, z1: kerbZ.left, lift: PAVEMENT_LIFT }, { off0: -out, z0: kerbZ.right, off1: -half, z1: edgeZ.right, lift: PAVEMENT_LIFT });
-      settle(pts, strips, surface);
-    }
-    roads.push({ pts, z: zs, width: e.width, pavement, cls: e.cls, bridge: e.bridge, name, edgeZ, kerbZ });
+    const ends = ctx.ends.get(e.id);
+    const profile = profileOf(city, e, grid, surface, ends);
+    if (ends) join(city, ctx, e, profile, surface);
+    roads.push({ ...profile, width: e.width, pavement: PAVEMENT[e.cls], cls: e.cls, bridge: e.bridge, name, ...(ends ? { ends } : {}) });
     if (name === null) continue;
     for (const nid of e.a === e.b ? [e.a] : [e.a, e.b]) {
       const p = ctx.roadNodes.get(nid);

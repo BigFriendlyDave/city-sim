@@ -69,3 +69,92 @@ export function offsetLine(pts: Vec2[], off: number): Offsets {
   for (let v = last.i + 1; v < pts.length; v++) set(v, end, end);
   return { into, out };
 }
+
+/**
+ * Where a road runs on as another at an angle: the two share one mitre there. `from` is this road's own next point out
+ * from the node and `next` the other road's, both as the city has them.
+ */
+export interface Corner {
+  from: Vec2;
+  next: Vec2;
+  /** Of the two roads, this is the one the mitre is worked out along, so that both get the same numbers. */
+  lead: boolean;
+  /** The inside is mitred too; where a road is too short for that, the two overlap there as two square ends. */
+  inner: boolean;
+}
+/** A road's corners at its first and its last point. */
+export type Ends = [Corner | null, Corner | null];
+
+/**
+ * A corner `off` to the left of a road arriving at `node`: `own` is where the road's side arrives and `seam` where it
+ * meets the other road's. A mitre has the two in one place. Past the mitre limit the outside is cut off instead, by a
+ * straight piece that touches the circle `off` round the node, so that no kerb comes inside the carriageway there;
+ * the two roads have half of it each.
+ */
+function meet(c: Corner, node: Vec2, off: number): { own: Vec2; seam: Vec2 } {
+  const o = c.lead ? offsetLine([c.from, node, c.next], off) : offsetLine([c.next, node, c.from], -off);
+  const into = o.into[1], out = o.out[1];
+  if (into === out) return { own: into, seam: into };
+  const mine = c.lead ? into : out;
+  const mid = { x: (into.x + out.x) / 2, y: (into.y + out.y) / 2 };
+  const far = dhypot(mid.x - node.x, mid.y - node.y);
+  // the middle of the straight piece: out from the node towards the middle of the two sides' ends
+  if (insideOf(c, node, off) || far < 1e-6) return { own: mine, seam: mid };
+  const bx = (mid.x - node.x) / far, by = (mid.y - node.y) / far;
+  const seam = { x: node.x + bx * Math.abs(off), y: node.y + by * Math.abs(off) };
+  // and this road's side goes on past the node as far as that piece
+  const length = dhypot(node.x - c.from.x, node.y - c.from.y);
+  const dx = (node.x - c.from.x) / length, dy = (node.y - c.from.y) / length;
+  const run = (Math.abs(off) - ((mine.x - node.x) * bx + (mine.y - node.y) * by)) / (dx * bx + dy * by);
+  return { own: { x: mine.x + dx * run, y: mine.y + dy * run }, seam };
+}
+
+/** Whether `off` to the left of a road arriving at `node` is the inside of the corner. */
+export const insideOf = (c: Corner, node: Vec2, off: number): boolean =>
+  off * ((node.x - c.from.x) * (c.next.y - node.y) - (node.y - c.from.y) * (c.next.x - node.x)) > 0;
+
+/**
+ * `offsetLine` of a road with its corners: at such an end the line turns towards the other road's and stops where the
+ * other's starts, at the same point from both. Across a bevel the end point has `into` and `out` apart.
+ */
+export function offsetRoad(pts: Vec2[], off: number, ends?: Ends): Offsets {
+  const n = pts.length;
+  // the road leaving its first point is the road arriving there, the other way about
+  const at = ends && off !== 0 ? ([[ends[0], 0, -off], [ends[1], n - 1, off]] as const)
+    .filter(([c, i, side]) => c !== null && (c.inner || !insideOf(c, pts[i], side))) : [];
+  if (!at.length) return offsetLine(pts, off);
+  // the line goes on into the other road, so that points near the end drop out as they would at a bend
+  const head = at.find(([, i]) => i === 0)?.[0], tail = at.find(([, i]) => i !== 0)?.[0];
+  const whole = offsetLine([...(head ? [head.next] : []), ...pts, ...(tail ? [tail.next] : [])], off);
+  const skip = head ? 1 : 0;
+  const into = whole.into.slice(skip, skip + n), out = whole.out.slice(skip, skip + n);
+  for (const [c, i, side] of at) {
+    const { own, seam } = meet(c!, pts[i], side);
+    // the points that came to the corner with the end are the end's own
+    const step = i === 0 ? 1 : -1;
+    for (let v = i + step; v > 0 && v < n - 1 && Math.abs(into[v].x - own.x) + Math.abs(into[v].y - own.y) < 1e-6; v += step) into[v] = out[v] = own;
+    into[i] = i === 0 ? seam : own;
+    out[i] = i === 0 ? own : seam;
+  }
+  return { into, out };
+}
+
+/**
+ * The outside of a corner `reach` metres out, the piece neither road has beside it: the node, one road's side, the
+ * mitre (or the two ends of the straight piece and its middle), the other road's side.
+ */
+export function cornerPiece(c: Corner, node: Vec2, reach: number): Vec2[] {
+  const off = insideOf(c, node, reach) ? -reach : reach;
+  const beside = (p: Vec2, sign: number): Vec2 => {
+    const dx = p.x - node.x, dy = p.y - node.y, k = (sign * off) / (dhypot(dx, dy) || 1);
+    return { x: node.x - dy * k, y: node.y + dx * k };
+  };
+  const mine = meet(c, node, off);
+  // the other road's corner, as it arrives
+  const theirs = meet({ ...c, from: c.next, next: c.from, lead: !c.lead }, node, -off);
+  const out = [node, beside(c.from, -1), mine.own];
+  // square to the road arriving from `from`, and to the road leaving to `next`
+  if (mine.own !== mine.seam) out.push(mine.seam, theirs.own);
+  out.push(beside(c.next, 1));
+  return out;
+}

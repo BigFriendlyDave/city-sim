@@ -457,24 +457,33 @@ export function sceneToObject(THREE: Three, scene: Scene, kit?: Kit): ThreeNs.Gr
     const covered = carriageways(scene.roads);
     const trams = scene.lines.filter((l) => l.kind === 'tram');
     for (const [index, r] of scene.roads.entries()) {
-      const hidden = (p: Vec2, within?: number): boolean => covered(p, index, within);
+      // a road that runs on as this one in a whole mitre is this road, as far as its own pavement goes
+      const own = [index];
+      r.ends?.forEach((c, k) => {
+        if (!c?.inner) return;
+        const at = r.pts[k === 0 ? 0 : r.pts.length - 1];
+        scene.roads.forEach((o, j) => {
+          if (j !== index && !o.bridge && o.cls !== 'footpath' && [o.pts[0], o.pts[o.pts.length - 1]].some((q) => q.x === at.x && q.y === at.y)) own.push(j);
+        });
+      });
+      const hidden = (p: Vec2, within?: number): boolean => covered(p, own, within);
       // a pavement stops where it would lie over another street's carriageway
       const cut = r.bridge ? undefined : hidden;
       const half = r.width / 2, out = half + r.pavement;
       const edge = r.edgeZ ?? { left: r.z, right: r.z }, kerb = r.kerbZ ?? { left: r.z, right: r.z };
       // across the carriageway: right edge, centre, left edge, so that it follows the ground
       const to = r.bridge ? deck : r.cls === 'footpath' ? path : road;
-      ribbon(to, 0, r.pts, sq, -half, edge.right, 0, r.z, ROAD_LIFT);
-      ribbon(to, 0, r.pts, sq, 0, r.z, half, edge.left, ROAD_LIFT);
+      ribbon(to, 0, r.pts, sq, -half, edge.right, 0, r.z, ROAD_LIFT, undefined, 0, r.ends);
+      ribbon(to, 0, r.pts, sq, 0, r.z, half, edge.left, ROAD_LIFT, undefined, 0, r.ends);
       if (r.pavement > 0) {
-        ribbon(pave, 0, r.pts, sq, half, edge.left, out, kerb.left, PAVEMENT_LIFT, cut);
-        ribbon(pave, 0, r.pts, sq, -out, kerb.right, -half, edge.right, PAVEMENT_LIFT, cut);
+        ribbon(pave, 0, r.pts, sq, half, edge.left, out, kerb.left, PAVEMENT_LIFT, cut, 0, r.ends);
+        ribbon(pave, 0, r.pts, sq, -out, kerb.right, -half, edge.right, PAVEMENT_LIFT, cut, 0, r.ends);
         // the kerb: a face up from the carriageway's edge and a strip on top, going where the pavement beside it goes
         const lip = Math.min(KERB_TOP, r.pavement), t = lip / r.pavement;
         for (const [side, e, k] of [[1, edge.left, kerb.left], [-1, edge.right, kerb.right]] as const) {
           const inner = e.map((z, i) => z + (k[i] - z) * t);
-          ribbon(kerbs, 0, r.pts, sq, side * half, e, side * half, e, ROAD_LIFT, cut, KERB_RISE);
-          ribbon(kerbs, 0, r.pts, sq, side * half, e, side * (half + lip), inner, PAVEMENT_LIFT + 0.004, cut);
+          ribbon(kerbs, 0, r.pts, sq, side * half, e, side * half, e, ROAD_LIFT, cut, KERB_RISE, r.ends);
+          ribbon(kerbs, 0, r.pts, sq, side * half, e, side * (half + lip), inner, PAVEMENT_LIFT + 0.004, cut, 0, r.ends);
         }
       }
       if (r.cls === 'main') {

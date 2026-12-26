@@ -2,7 +2,8 @@
 import type * as ThreeNs from 'three';
 import { dist, projectToPolyline } from '../core/geom';
 import type { Vec2 } from '../core/geom';
-import { offsetLine } from '../street/offset';
+import { offsetRoad } from '../street/offset';
+import type { Ends } from '../street/offset';
 import { ROAD_LIFT } from '../street/scene';
 import type { Scene } from '../street/types';
 import type { Three } from './street3d';
@@ -61,8 +62,8 @@ export function clipSegment(a: Vec2, b: Vec2, x0: number, y0: number, x1: number
 
 export interface Square { x0: number; y0: number; x1: number; y1: number }
 
-/** Whether p is on the carriageway of a street other than `own` (not of a bridge, which is at another height). */
-type Covered = (p: Vec2, own: number, within?: number) => boolean;
+/** Whether p is on the carriageway of a street not among `own` (nor of a bridge, which is at another height). */
+type Covered = (p: Vec2, own: number[], within?: number) => boolean;
 /** A main road's centre line: its width, its dashes and the gaps between them, and how far above the tarmac it lies. */
 const LINE_W = 0.12, DASH = 3, GAP = 3, LINE_LIFT = 0.012;
 const PIECE = 1.25, CELL = 10;
@@ -90,7 +91,7 @@ export function carriageways(roads: Scene['roads']): Covered {
     }
   });
   return (p, own, within = 0) => (cells.get(cellKey(Math.floor(p.x / CELL), Math.floor(p.y / CELL))) ?? []).some((s) => {
-    if (s.road === own) return false;
+    if (own.includes(s.road)) return false;
     const dx = s.b.x - s.a.x, dy = s.b.y - s.a.y, l2 = dx * dx + dy * dy;
     const t = l2 === 0 ? 0 : Math.max(0, Math.min(1, ((p.x - s.a.x) * dx + (p.y - s.a.y) * dy) / l2));
     return Math.hypot(p.x - s.a.x - dx * t, p.y - s.a.y - dy * t) < s.half + within;
@@ -109,10 +110,10 @@ interface Span { a0: Vec2; b0: Vec2; a1: Vec2; b1: Vec2; z0: [number, number]; z
  * kerb's face, where the two offsets are the same). `cut` says where another carriageway is: the ribbon stops at its
  * edge. UVs are metres: u along the polyline from its start, v across it (up it, on a face).
  */
-export function ribbon(b: Builder, g: number, pts: Vec2[], sq: Square, off0: number, z0: number[], off1: number, z1: number[], lift: number, cut?: (p: Vec2, within?: number) => boolean, rise = 0): void {
+export function ribbon(b: Builder, g: number, pts: Vec2[], sq: Square, off0: number, z0: number[], off1: number, z1: number[], lift: number, cut?: (p: Vec2, within?: number) => boolean, rise = 0, ends?: Ends): void {
   const cl = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
   const face = off0 === off1, wide = face ? rise : Math.abs(off1 - off0);
-  const side0 = offsetLine(pts, off0), side1 = offsetLine(pts, off1);
+  const side0 = offsetRoad(pts, off0, ends), side1 = offsetRoad(pts, off1, ends);
   const clamped = (p: Vec2): Vec2 => ({ x: cl(p.x, sq.x0, sq.x1), y: cl(p.y, sq.y0, sq.y1) });
   /** Draws the part of a span between the shares `from` and `to` of its length. */
   const draw = (sp: Span, from: number, to: number): void => {
@@ -170,8 +171,8 @@ export function ribbon(b: Builder, g: number, pts: Vec2[], sq: Square, off0: num
   };
   let s0 = 0;
   for (let i = 0; i < pts.length; i++) {
-    // across a bevel, the wedge between the segment before and the one after
-    if (i > 0 && i + 1 < pts.length && (side0.into[i] !== side0.out[i] || side1.into[i] !== side1.out[i])
+    // across a bevel, the wedge between the segment before and the one after (at a corner, this road's half of it)
+    if ((side0.into[i] !== side0.out[i] || side1.into[i] !== side1.out[i])
       && pts[i].x >= sq.x0 && pts[i].x <= sq.x1 && pts[i].y >= sq.y0 && pts[i].y <= sq.y1) {
       draw({ a0: side0.into[i], b0: side0.out[i], a1: side1.into[i], b1: side1.out[i], z0: [z0[i], z0[i]], z1: [z1[i], z1[i]], u: [s0, s0] }, 0, 1);
     }

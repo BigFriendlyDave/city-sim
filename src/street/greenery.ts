@@ -19,6 +19,8 @@ export interface World {
   plots: SpatialGrid<Plot>;
   roads: SpatialGrid<GEdge>;
   rail: SpatialGrid<RailEdge>;
+  /** The outer corners of pavement where one road runs on as another: beyond the reach of either road's line. */
+  corners: SpatialGrid<Vec2[]>;
   /** From a road's centre line to the outer edge of its pavement. */
   reach(e: GEdge): number;
   /** A building's doors and steps; null where there is none. */
@@ -262,6 +264,7 @@ function makeFences(w: World, c: Cache, p: Plot): SceneFence[] {
     if (!l) for (const door of d.doors) bar(door.at, { x: door.at.x + d.out.x * APPROACH, y: door.at.y + d.out.y * APPROACH }, GATE / 2);
     for (const s of d.steps) steps.push({ s, out: d.out });
   }
+  for (const q of w.corners.query(wide)) wall(q, bbox(q));
   // water by its edges near here: a whole river is far too long to go round for every look at the line
   const wet: Vec2[][] = [];
   for (const b of c.water) {
@@ -338,6 +341,7 @@ function roomFor(w: World, c: Cache, p: Vec2): boolean {
     pointInPolygon(p, o.polygon) && (o.kind !== 'playing_field' || toLine(p, [...o.polygon, o.polygon[0]]) <= FIELD_EDGE));
   if (!open) return false;
   for (const e of w.roads.query(boxAround(p, 40))) if (toLine(p, e.pts) < w.reach(e) + CLEAR) return false;
+  for (const q of w.corners.query(boxAround(p, CLEAR))) if (nearPolygon(p, q, CLEAR)) return false;
   for (const e of w.rail.query(boxAround(p, 10))) if (!e.tunnel && toLine(p, e.pts) < HALF_TRACK.rail + CLEAR) return false;
   for (const [a, b] of c.trams.query(boxAround(p, 10))) if (toSegment(p, a, b) < HALF_TRACK.tram + CLEAR) return false;
   for (const q of c.ways.query(boxAround(p, STATION_CLEAR))) if (toSegment(p, q.a, q.b) < q.clear) return false;

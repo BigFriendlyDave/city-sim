@@ -1,3 +1,4 @@
+import type { Ends } from './offset';
 import type { Vec2 } from '../core/geom';
 import type { RoadClass } from '../model/types';
 
@@ -66,6 +67,8 @@ export interface SceneRoad {
   pts: Vec2[]; z: number[]; width: number; pavement: number; cls: RoadClass; bridge: boolean; name: string | null;
   edgeZ: { left: number[]; right: number[] } | null;
   kerbZ: { left: number[]; right: number[] } | null;
+  /** Where it runs on as another road at its first or last point: the mitre the two share (see offset.ts). */
+  ends?: Ends;
 }
 export interface SceneLine { kind: 'rail' | 'tram'; pts: Vec2[]; z: number[] }
 /** `entrance`: an underground station's marker at its door; the building there is what is drawn. */
