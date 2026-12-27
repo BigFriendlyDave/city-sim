@@ -522,7 +522,7 @@ export function sceneToObject(THREE: Three, scene: Scene, kit?: Kit, on: string 
   // buildings
   for (const bd of scene.buildings) for (const m of buildingMesh(THREE, mats, hold, bd)) root.add(m);
 
-  const greenery = [...fenceMeshes(THREE, mats, scene.fences, origin), ...treeMeshes(THREE, mats, scene.trees), ...furnitureMeshes(THREE, mats, scene.lamps, scene.cars)];
+  const greenery = [...fenceMeshes(THREE, mats, scene.fences, origin), ...treeMeshes(THREE, mats, scene.trees), ...furnitureMeshes(THREE, mats, scene)];
   if (greenery.length) root.add(...greenery);
 
   // markers: a post (or a canopy for a station) at the stated x, y, with the text kept in userData and drawn as a sprite in the browser

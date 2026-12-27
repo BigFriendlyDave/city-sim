@@ -431,7 +431,7 @@ describe('trees and fences', () => {
   // (every name at a junction used to be drawn in one spot, one over the other)
   it('names at a junction the streets you would come to, one plate over another, never the one you are on', () => {
     const at = { x: 3, y: 4 }, sign = (text: string, p = at) => ({ kind: 'street_sign' as const, at: p, z: 5, text });
-    const s: Scene = { ...scene, buildings: [], roads: [], lines: [], water: [], trees: [], fences: [], lamps: [], cars: [], markers: [sign('Ash Road'), sign('Birch Lane'), sign('Cedar Way'), sign('Birch Lane', { x: 30, y: 4 })] };
+    const s: Scene = { ...scene, buildings: [], roads: [], lines: [], water: [], trees: [], fences: [], lamps: [], cars: [], benches: [], bins: [], markers: [sign('Ash Road'), sign('Birch Lane'), sign('Cedar Way'), sign('Birch Lane', { x: 30, y: 4 })] };
     const plates = (on: string | null): { x: number; y: number; text: string }[] => {
       const out: { x: number; y: number; text: string }[] = [];
       const g = sceneToObject(THREE, s, undefined, on);
@@ -468,7 +468,7 @@ describe('trees and fences', () => {
     for (const k of ['building', 'marker']) expect([...seen.get(k)!], k).toEqual([true]);
   });
 
-  const bare = (): Scene => ({ ...scene, centre: { x: 0, y: 0 }, buildings: [], markers: [], roads: [], lines: [], water: [], trees: [], fences: [], lamps: [], cars: [] });
+  const bare = (): Scene => ({ ...scene, centre: { x: 0, y: 0 }, buildings: [], markers: [], roads: [], lines: [], water: [], trees: [], fences: [], lamps: [], cars: [], benches: [], bins: [] });
   const trees: Scene['trees'] = [
     { at: { x: 0, y: 0 }, z: 2, height: 5, tone: 0 }, { at: { x: 10, y: 0 }, z: 3, height: 11, tone: 1 },
     { at: { x: 20, y: 5 }, z: 0, height: 8, tone: 2 }, { at: { x: 30, y: 5 }, z: 1, height: 7, tone: 2 },
@@ -516,6 +516,19 @@ describe('trees and fences', () => {
     // the lamp's arm reaches over the road
     const arm = put(of('lamp'), 0, new THREE.Vector3(1, 5, 0));
     expect([arm.x, arm.z]).toEqual([expect.closeTo(60, 5), expect.closeTo(1, 5)]);
+  });
+
+  it('draws benches and bins on the ground, facing the way they should', () => {
+    const g = sceneToObject(THREE, { ...bare(), benches: [{ at: { x: 3, y: 4 }, z: 5, facing: { x: 0, y: 1 } }], bins: [{ at: { x: 9, y: 4 }, z: 6, facing: { x: -1, y: 0 } }] });
+    const box = (kind: string): THREE.Box3 => { let b = new THREE.Box3(); g.traverse((o) => { if (o.userData.kind === kind) b = new THREE.Box3().setFromObject(o); }); return b; };
+    const bench = box('bench'), bin = box('bin');
+    // the bench lies across the way it faces, its back behind it
+    expect(bench.max.x - bench.min.x).toBeCloseTo(1.7, 2);
+    expect(bench.max.z - bench.min.z).toBeLessThan(0.61);
+    expect(bench.max.y).toBeCloseTo(5.86, 1);
+    expect(bench.min.y).toBeLessThan(5);
+    expect(bin.max.y).toBeCloseTo(7.1, 2);
+    expect(bin.getCenter(new THREE.Vector3()).x).toBeCloseTo(9, 5);
   });
 
   it('draws trees as at most two instanced meshes a tone, a trunk and a crown of the tree\'s height', () => {

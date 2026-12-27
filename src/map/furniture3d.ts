@@ -1,7 +1,7 @@
-// Street lamps and parked cars, each kind drawn once and placed as instances.
+// Street lamps, parked cars, benches and bins, each kind drawn once and placed as instances.
 import type * as ThreeNs from 'three';
-import { CAR_SIZE } from '../street/furniture';
-import type { SceneCar, SceneLamp } from '../street/types';
+import { BENCH, CAR_SIZE } from '../street/furniture';
+import type { SceneCar, SceneLamp, SceneThing } from '../street/types';
 import type { Three } from './street3d';
 import type { Kit } from './textures';
 
@@ -129,21 +129,58 @@ function lampShape(THREE: Three, tall: boolean): ThreeNs.BufferGeometry {
   return f.build();
 }
 
+/** A box from one corner to the opposite one. */
+function block(f: Faces, colour: string, [x0, y0, z0]: P3, [x1, y1, z1]: P3): void {
+  f.loft(colour, [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]], [[x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1]]);
+}
+
+/** A slatted bench on y = 0, facing +x. Its legs go into the ground, which may fall away a little. */
+function benchShape(THREE: Three): ThreeNs.BufferGeometry {
+  const f = new Faces(THREE), long = BENCH.length / 2, deep = BENCH.depth / 2;
+  const wood = '#8a5f3a', iron = '#2f3336';
+  for (const z of [-long + 0.15, long - 0.15]) {
+    block(f, iron, [deep - 0.1, -0.3, z - 0.025], [deep - 0.04, 0.42, z + 0.025]);
+    block(f, iron, [-deep + 0.08, -0.3, z - 0.025], [-deep + 0.14, 0.42, z + 0.025]);
+    block(f, iron, [-deep + 0.08, 0.37, z - 0.025], [deep - 0.04, 0.42, z + 0.025]);
+    // the back leans away
+    f.loft(iron, [[-deep + 0.08, 0.42, z - 0.025], [-deep + 0.14, 0.42, z - 0.025], [-deep + 0.14, 0.42, z + 0.025], [-deep + 0.08, 0.42, z + 0.025]],
+      [[-deep, 0.86, z - 0.025], [-deep + 0.05, 0.86, z - 0.025], [-deep + 0.05, 0.86, z + 0.025], [-deep, 0.86, z + 0.025]]);
+  }
+  for (const x of [-0.11, 0.02, 0.15]) block(f, wood, [x, 0.42, -long], [x + 0.11, 0.455, long]);
+  for (const [x, y] of [[-deep + 0.11, 0.55], [-deep + 0.075, 0.72]]) block(f, wood, [x, y, -long], [x + 0.035, y + 0.12, long]);
+  return f.build();
+}
+
+/** A litter bin on y = 0 with its mouth towards +x. */
+function binShape(THREE: Three): ThreeNs.BufferGeometry {
+  const f = new Faces(THREE), body = '#2f4b3c', dark = '#121513';
+  block(f, dark, [-0.2, -0.1, -0.2], [0.2, 0.06, 0.2]);
+  block(f, body, [-0.24, 0.06, -0.24], [0.24, 0.98, 0.24]);
+  f.loft(body, [[-0.27, 0.98, -0.27], [0.27, 0.98, -0.27], [0.27, 0.98, 0.27], [-0.27, 0.98, 0.27]], [[-0.18, 1.1, -0.18], [0.18, 1.1, -0.18], [0.18, 1.1, 0.18], [-0.18, 1.1, 0.18]]);
+  for (const s of [1, -1]) {
+    f.face(dark, [s * 0.246, 0.76, -0.17], [s * 0.246, 0.76, 0.17], [s * 0.246, 0.91, 0.17], [s * 0.246, 0.91, -0.17]);
+    f.face('#c9b458', [s * 0.246, 0.62, -0.24], [s * 0.246, 0.62, 0.24], [s * 0.246, 0.66, 0.24], [s * 0.246, 0.66, -0.24]);
+  }
+  return f.build();
+}
+
 const SHAPES = ['hatch', 'saloon', 'estate', 'van'] as const;
 
-/** The scene's lamps, a mesh for each height, and its cars, two for each shape: the paint, and all else. */
-export function furnitureMeshes(THREE: Three, kit: Kit, lamps: SceneLamp[], cars: SceneCar[]): ThreeNs.InstancedMesh[] {
+/** The scene's lamps, a mesh for each height, its benches and bins, and its cars, two for each shape: the paint, and all else. */
+export function furnitureMeshes(THREE: Three, kit: Kit, { lamps, cars, benches, bins }: { lamps: SceneLamp[]; cars: SceneCar[]; benches: SceneThing[]; bins: SceneThing[] }): ThreeNs.InstancedMesh[] {
   const out: ThreeNs.InstancedMesh[] = [];
   const material = kit.painted();
-  for (const tall of [false, true]) {
-    const of = lamps.filter((l) => l.tall === tall);
-    if (!of.length) continue;
-    const m = new THREE.InstancedMesh(lampShape(THREE, tall), material, of.length);
+  const stand = (kind: string, of: SceneThing[], shape: () => ThreeNs.BufferGeometry): void => {
+    if (!of.length) return;
+    const m = new THREE.InstancedMesh(shape(), material, of.length);
     const at = new THREE.Matrix4();
-    of.forEach((l, i) => m.setMatrixAt(i, at.makeRotationY(-Math.atan2(l.toRoad.y, l.toRoad.x)).setPosition(l.at.x, l.z, l.at.y)));
-    m.userData = { kind: 'lamp' };
+    of.forEach((l, i) => m.setMatrixAt(i, at.makeRotationY(-Math.atan2(l.facing.y, l.facing.x)).setPosition(l.at.x, l.z, l.at.y)));
+    m.userData = { kind };
     out.push(m);
-  }
+  };
+  for (const tall of [false, true]) stand('lamp', lamps.filter((l) => l.tall === tall).map((l) => ({ at: l.at, z: l.z, facing: l.toRoad })), () => lampShape(THREE, tall));
+  stand('bench', benches, () => benchShape(THREE));
+  stand('bin', bins, () => binShape(THREE));
   for (const shape of SHAPES) {
     const of = cars.filter((c) => c.shape === shape);
     if (!of.length) continue;

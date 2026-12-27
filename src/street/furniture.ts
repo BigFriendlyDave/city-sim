@@ -1,10 +1,11 @@
-// Street lamps and parked cars. Each belongs to its road, never to the viewpoint: a road's are worked out when first
+// Street lamps, parked cars, benches and bins. Each belongs to its road, never to the viewpoint: a road's are worked out when first
 // asked for and kept for the city.
 import { bbox, dist, pointAtChainage, pointInPolygon, polylineLength, projectToPolyline } from '../core/geom';
 import type { BBox, Vec2 } from '../core/geom';
 import { deriveSeed, makeRng } from '../core/rng';
 import { SpatialGrid } from '../core/spatial';
 import type { City, GEdge, Plot, RailEdge } from '../model/types';
+import { fences } from './greenery';
 import type { World } from './greenery';
 import { frontNormal } from './looks';
 import type { SceneBuilding, SceneCar } from './types';
@@ -12,7 +13,9 @@ import type { SceneBuilding, SceneCar } from './types';
 /** `off` is how far to the road's left it stands (m). A car faces `along`, which goes the way of the road's line or (`way` -1) against it. */
 export interface PlacedLamp { at: Vec2; toRoad: Vec2; off: number; tall: boolean }
 export interface PlacedCar { at: Vec2; along: Vec2; way: 1 | -1; off: number; shape: SceneCar['shape']; colour: string }
-export interface Placed { lamps: PlacedLamp[]; cars: PlacedCar[] }
+/** A bench or a bin; it faces `facing` (a unit vector): a path, or the road. */
+export interface PlacedThing { at: Vec2; facing: Vec2; off: number }
+export interface Placed { lamps: PlacedLamp[]; cars: PlacedCar[]; benches: PlacedThing[]; bins: PlacedThing[] }
 
 /** A lamp's post stands this far in from the kerb, and lamps follow each other, side by side about, this often (m). */
 const LAMP_IN = 0.4, LAMP_EVERY = { main: 24, local: 20 } as const;
@@ -20,6 +23,19 @@ const LAMP_IN = 0.4, LAMP_EVERY = { main: 24, local: 20 } as const;
 const LAMP_TRIES = [0, 1.5, -1.5, 3, -3];
 /** What a lamp keeps clear of other carriageways, the line out of a door, steps, station ways in, tracks and walls (m). */
 const LAMP_ROAD = 0.5, LAMP_DOOR = 0.9, LAMP_STEP = 0.3, LAMP_WAY = 2.5, LAMP_TRACK = 1, LAMP_WALL = 0.3;
+
+/** Benches along a path: how often, how far their middle is from its edge, and where else each may go along it (m). */
+const BENCH_EVERY = 45, BENCH_IN = 0.75, BENCH_TRIES = [0, 3, -3, 6, -6, 10, -10];
+/** A bench's length and depth, what its corners keep from water, walls and fences, and the most the ground under it falls (m). */
+export const BENCH = { length: 1.7, depth: 0.6 };
+const BENCH_WATER = 1, BENCH_WALL = 1.2, BENCH_FALL = 0.2;
+/** Bins stand this far in from the kerb: one every so often beside shops, and one on each side at a stop (m). */
+const BIN_IN = 0.5, BIN_EVERY = 32, BIN_TRIES = [0, 2, -2, 4, -4], STOP_TRIES = [4, -4, 6, -6, 8, -8, 11, -11, 14, -14];
+/** Bins keep this far from each other and from lamps (m). */
+const BIN_APART = 12, BIN_LAMP = 1.2;
+/** And bins of two roads at a corner, this far (m). */
+const BIN_CORNER = 7;
+const SHOPS = new Set<Plot['type']>(['shop', 'shop_with_flats', 'shopping_centre']);
 
 /** Length and width of each shape of car (m). */
 export const CAR_SIZE: Record<SceneCar['shape'], { length: number; width: number }> = {
@@ -47,6 +63,8 @@ const COLOURS = ['#c9cbcc', '#8d9296', '#54595e', '#34383d', '#e4e3dd', '#2f4a6b
 
 interface Doorway { at: Vec2; out: Vec2 }
 interface Cache {
+  /** What each road would have by itself, and what it has beside its neighbours. */
+  alone: Map<number, Placed>;
   placed: Map<number, Placed>;
   /** How many roads meet at a node. */
   degree: Map<number, number>;
@@ -81,7 +99,7 @@ function cacheOf(w: World): Cache {
       ways.insert({ a, b }, bbox([a, b]));
     }
   }
-  c = { placed: new Map(), degree, trams, stops, ways, stands: new Map() };
+  c = { alone: new Map(), placed: new Map(), degree, trams, stops, ways, stands: new Map() };
   caches.set(city, c);
   return c;
 }
@@ -110,9 +128,10 @@ const nearTrack = (w: World, c: Cache, p: Vec2, tram: number, rail: number): boo
   [...c.trams.query(around(p, tram))].some((t) => toLine(p, t) < tram)
   || [...w.rail.query(around(p, rail))].some((r: RailEdge) => !r.tunnel && toLine(p, r.pts) < rail);
 
-function lampFits(w: World, c: Cache, e: GEdge, p: Vec2): boolean {
+/** Whether something slim may stand at p beside road e, at least `inside` from its edge. */
+function lampFits(w: World, c: Cache, e: GEdge, p: Vec2, inside = LAMP_IN - 0.05): boolean {
   for (const { o, d } of others(w, c, e, p, 20)) if (d < o.width / 2 + LAMP_ROAD) return false;
-  if (toLine(p, e.pts) < e.width / 2 + LAMP_IN - 0.05) return false; // inside a bend
+  if (toLine(p, e.pts) < e.width / 2 + inside) return false; // inside a bend
   if (nearTrack(w, c, p, 0.7 + LAMP_TRACK, 1.2 + LAMP_TRACK)) return false;
   for (const { a, b } of c.ways.query(around(p, LAMP_WAY))) if (toLine(p, [a, b]) < LAMP_WAY) return false;
   for (const q of w.plots.query(around(p, 12))) {
@@ -146,29 +165,79 @@ function carFits(w: World, c: Cache, e: GEdge, p: Vec2, along: Vec2, size: { len
   return true;
 }
 
-/** How likely a space is to be taken: by the building nearest to a point just behind the pavement beside it. */
-function takenAt(w: World, p: Vec2): number {
+/** What the building nearest to a point just behind the pavement is, if there is one beside it. */
+function beside(w: World, p: Vec2): Plot['type'] | null {
   let best = BESIDE, type: Plot['type'] | null = null, id = '';
   for (const q of w.plots.query(around(p, BESIDE))) {
     const d = toPolygon(p, q.footprint);
     if (d < best || (d === best && q.id < id)) { best = d; type = q.type; id = q.id; }
   }
-  return type === null ? OPEN : TAKEN[type] ?? OTHER;
+  return type;
+}
+/** How likely a space for a car there is to be taken. */
+const takenAt = (w: World, p: Vec2): number => { const t = beside(w, p); return t === null ? OPEN : TAKEN[t] ?? OTHER; };
+
+function benchFits(w: World, c: Cache, e: GEdge, p: Vec2, facing: Vec2): boolean {
+  const corners = [[1, 1], [1, -1], [-1, 1], [-1, -1]].map(([l, d]) => ({
+    x: p.x + (-facing.y * l * BENCH.length + facing.x * d * BENCH.depth) / 2, y: p.y + (facing.x * l * BENCH.length + facing.y * d * BENCH.depth) / 2,
+  }));
+  if (corners.some((q) => toLine(q, e.pts) < e.width / 2 + 0.1 || !lampFits(w, c, e, q, 0))) return false;
+  const z = corners.map((q) => w.surface(q));
+  if (Math.max(...z) - Math.min(...z) > BENCH_FALL) return false;
+  for (const b of w.city.water) if (corners.some((q) => toPolygon(q, b.polygon) < BENCH_WATER)) return false;
+  for (const q of w.plots.query(around(p, 15))) {
+    if (corners.some((k) => toPolygon(k, q.footprint) < BENCH_WALL)) return false;
+    for (const f of fences(w, q)) if (corners.some((k) => toLine(k, f.pts) < BENCH_WALL)) return false;
+  }
+  return true;
 }
 
-/** The lamps and parked cars of a road. */
+/** What stands along a road or path. Where two roads' bins would share a corner, the first road's stands. */
 export function furnitureOf(w: World, e: GEdge): Placed {
   const c = cacheOf(w);
   let out = c.placed.get(e.id);
+  if (!out) {
+    const own = aloneOf(w, c, e);
+    const bins = own.bins.filter((b) => [...w.roads.query(around(b.at, BIN_CORNER + 10))].every((o) => {
+      if (o === e || toLine(b.at, o.pts) > w.reach(o) + BIN_CORNER) return true;
+      const other = aloneOf(w, c, o);
+      return other.lamps.every((l) => dist(l.at, b.at) >= BIN_LAMP) && (o.id > e.id || other.bins.every((q) => dist(q.at, b.at) >= BIN_CORNER));
+    }));
+    out = { ...own, bins };
+    c.placed.set(e.id, out);
+  }
+  return out;
+}
+
+function aloneOf(w: World, c: Cache, e: GEdge): Placed {
+  let out = c.alone.get(e.id);
   if (out) return out;
-  out = { lamps: [], cars: [] };
-  c.placed.set(e.id, out);
-  if (e.bridge || e.streetId === undefined || (e.cls !== 'local' && e.cls !== 'main')) return out;
+  out = { lamps: [], cars: [], benches: [], bins: [] };
+  c.alone.set(e.id, out);
   const total = polylineLength(e.pts), half = e.width / 2;
   const at = (s: number, off: number): { p: Vec2; dir: Vec2 } => {
     const { pt, dir } = pointAtChainage(e.pts, s);
     return { p: { x: pt.x - dir.y * off, y: pt.y + dir.x * off }, dir };
   };
+
+  if (e.bridge) return out;
+  if (e.cls === 'footpath') {
+    const rng = makeRng(deriveSeed(w.city.seed, `benches:${e.id}`));
+    const n = Math.floor(total / BENCH_EVERY + 0.5), first = rng.int(0, 1);
+    for (let k = 0; k < n; k++) {
+      const side = (k + first) % 2 ? 1 : -1, off = side * (half + BENCH_IN);
+      for (const t of BENCH_TRIES) {
+        const s = ((k + 0.5) * total) / n + t;
+        if (s < 0 || s > total) continue;
+        const { p, dir } = at(s, off), facing = { x: dir.y * side, y: -dir.x * side };
+        if (!benchFits(w, c, e, p, facing)) continue;
+        out.benches.push({ at: p, facing, off });
+        break;
+      }
+    }
+    return out;
+  }
+  if (e.streetId === undefined || (e.cls !== 'local' && e.cls !== 'main')) return out;
 
   const lights = makeRng(deriveSeed(w.city.seed, `lamps:${e.id}`));
   const n = Math.max(1, Math.round(total / LAMP_EVERY[e.cls])), first = lights.int(0, 1);
@@ -183,6 +252,26 @@ export function furnitureOf(w: World, e: GEdge): Placed {
       break;
     }
   }
+
+  const bins = out.bins, posts = out.lamps;
+  const bin = (s0: number, side: number, tries: number[], shops: boolean): void => {
+    const off = side * (half + BIN_IN);
+    for (const t of tries) {
+      const s = s0 + t;
+      if (s < 0 || s > total) continue;
+      const { p, dir } = at(s, off);
+      if (shops && !SHOPS.has(beside(w, at(s, side * (w.reach(e) + 1)).p)!)) continue;
+      if (posts.some((l) => dist(l.at, p) < BIN_LAMP) || bins.some((b) => dist(b.at, p) < BIN_APART) || !lampFits(w, c, e, p)) continue;
+      bins.push({ at: p, facing: { x: dir.y * side, y: -dir.x * side }, off });
+      return;
+    }
+  };
+  // stops first; one at a junction belongs to the first of its roads
+  const mine = [...c.stops.query(bbox(e.pts))].filter((s) => toLine(s, e.pts) < 0.5
+    && [...w.roads.query(around(s, 1))].every((o) => o.id >= e.id || o.bridge || (o.cls !== 'local' && o.cls !== 'main') || toLine(s, o.pts) >= 0.5));
+  for (const s of mine.sort((a, b) => a.x - b.x || a.y - b.y)) for (const side of [1, -1]) bin(projectToPolyline(e.pts, s).s, side, STOP_TRIES, false);
+  const m = Math.floor(total / BIN_EVERY + 0.5);
+  for (const side of [1, -1]) for (let k = 0; k < m; k++) bin(((k + (side > 0 ? 0.3 : 0.7)) * total) / m, side, BIN_TRIES, true);
 
   if (e.cls !== 'local') return out;
   const spaces = Math.floor(total / SPACE), start = (total - spaces * SPACE) / 2;
