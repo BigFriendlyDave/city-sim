@@ -233,6 +233,8 @@ const MARKER: Record<string, { size: [number, number, number]; colour: string }>
   bus_stop: { size: [0.12, 3, 0.12], colour: '#2f6fb8' },
   street_sign: { size: [0.08, 2.4, 0.08], colour: '#5a5f66' },
 };
+/** From one name plate on a post to the next (m). */
+const PLATE = 1.05;
 /** Leaves in three greens, by a tree's tone, and its trunk. */
 const CROWNS = ['#5f8a40', '#769a45', '#4a7544'] as const;
 const TRUNK = '#6b5543';
@@ -412,8 +414,9 @@ export function canopy(scene: Pick<Scene, 'roads' | 'lines'>, at: Vec2, w: numbe
 
 /**
  * `kit` holds the materials and textures; without one the scene makes its own, which goes when the scene is disposed.
+ * `on` is the street the viewer is on: the sign at a junction names the others there.
  */
-export function sceneToObject(THREE: Three, scene: Scene, kit?: Kit): ThreeNs.Group {
+export function sceneToObject(THREE: Three, scene: Scene, kit?: Kit, on: string | null = null): ThreeNs.Group {
   const own = kit ? null : makeKit(THREE);
   const mats = kit ?? own!;
   const hold = mats.hold();
@@ -522,7 +525,23 @@ export function sceneToObject(THREE: Three, scene: Scene, kit?: Kit): ThreeNs.Gr
 
   // markers: a post (or a canopy for a station) at the stated x, y, with the text kept in userData and drawn as a sprite in the browser
   const geos = new Map<string, ThreeNs.BufferGeometry>();
+  const junctions = new Map<string, string[]>();
+  const spot = (p: Vec2): string => `${p.x}|${p.y}`;
   for (const mk of scene.markers) {
+    if (mk.kind !== 'street_sign') continue;
+    const names = junctions.get(spot(mk.at));
+    if (names) names.push(mk.text); else junctions.set(spot(mk.at), [mk.text]);
+  }
+  for (const mk of scene.markers) {
+    let names = [mk.text];
+    if (mk.kind === 'street_sign') {
+      // one post to a junction, with a plate for each street but the viewer's own (unless there is no other)
+      const all = junctions.get(spot(mk.at));
+      if (!all) continue;
+      junctions.delete(spot(mk.at));
+      const others = all.filter((n) => n !== on);
+      names = others.length ? others : all;
+    }
     // an underground station's entrance is its building, with its sign: a marker box would stand in the doorway
     if (mk.entrance) {
       const o = new THREE.Object3D();
@@ -536,7 +555,7 @@ export function sceneToObject(THREE: Three, scene: Scene, kit?: Kit): ThreeNs.Gr
     if (!geo) { geo = new THREE.BoxGeometry(...spec.size); geos.set(mk.kind, geo); }
     const m = new THREE.Mesh(geo, mats.plain(spec.colour));
     m.position.set(mk.at.x, mk.z + (mk.kind === 'station' ? CANOPY_AT : 0) + spec.size[1] / 2, mk.at.y);
-    m.userData = { kind: 'marker', marker: mk.kind, text: mk.text };
+    m.userData = { kind: 'marker', marker: mk.kind, text: names.join(', '), ...(mk.kind === 'street_sign' ? { names } : {}) };
     if (mk.kind === 'station') {
       let post = geos.get('canopy_post');
       if (!post) { post = new THREE.BoxGeometry(CANOPY_POST, CANOPY_AT, CANOPY_POST); geos.set('canopy_post', post); }
@@ -550,12 +569,13 @@ export function sceneToObject(THREE: Three, scene: Scene, kit?: Kit): ThreeNs.Gr
         m.add(leg);
       }
     }
-    const label = hold.sprite(mk.text);
-    if (label) {
+    for (const [k, name] of names.entries()) {
+      const label = hold.sprite(name);
+      if (!label) continue;
       const sp = new THREE.Sprite(label);
       sp.scale.set(4, 1, 1);
-      sp.position.set(0, spec.size[1] / 2 + 0.8, 0);
-      sp.userData = { kind: 'marker', text: mk.text };
+      sp.position.set(0, spec.size[1] / 2 + 0.8 + k * PLATE, 0);
+      sp.userData = { kind: 'marker', text: name };
       m.add(sp);
     }
     root.add(m);

@@ -7,7 +7,7 @@ import { buildWalkGraph, walkPath } from '../../src/transit/walk';
 import { heightAt } from '../../src/gen/terrain';
 import type { City, GEdge, Plot } from '../../src/model/types';
 import { deckHeight } from '../../src/street/deck';
-import { EYE_HEIGHT, STEP_LENGTH, keyStep, placeLabel, stepsFrom, viewpointAt, viewpointFacing } from '../../src/street/walk';
+import { EYE_HEIGHT, STEP_LENGTH, keyStep, placeLabel, whereabouts, stepsFrom, viewpointAt, viewpointFacing } from '../../src/street/walk';
 import { arrowHeight, buildScene } from '../../src/street/scene';
 import type { Viewpoint } from '../../src/street/types';
 
@@ -45,6 +45,17 @@ function bruteNearest(c: City, p: Vec2): number {
     }
   return best;
 }
+
+it('says where a viewpoint is: metres east and north of the map\'s bottom left corner, and the way it faces', () => {
+  const p = { x: 8135.4, y: 10466.2 }, s = 15000;
+  expect(whereabouts(s, p, 0)).toBe('E 8135 · N 4534 · facing east');
+  // y runs down the map
+  expect(whereabouts(s, p, Math.PI / 2)).toBe('E 8135 · N 4534 · facing south');
+  expect(whereabouts(s, p, -Math.PI / 2)).toBe('E 8135 · N 4534 · facing north');
+  expect(whereabouts(s, p, Math.PI)).toBe('E 8135 · N 4534 · facing west');
+  expect(whereabouts(s, p, -Math.PI / 4 - 8 * Math.PI)).toBe('E 8135 · N 4534 · facing north-east');
+  expect(whereabouts(s, p, 2 * Math.PI - 0.1)).toBe('E 8135 · N 4534 · facing east');
+});
 
 describe.each([0, 1])('street walk (city %i)', (k) => {
   const city = (): City => cities[k];
