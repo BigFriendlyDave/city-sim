@@ -350,7 +350,7 @@ export function makeKit(THREE: Three): Kit {
     return m;
   };
   const flat = (map: ThreeNs.Texture | null, colour: string): ThreeNs.MeshBasicMaterial => {
-    const m = new THREE.MeshBasicMaterial({ color: map ? '#ffffff' : colour, side: THREE.DoubleSide, ...(map ? { map } : {}) });
+    const m = new THREE.MeshBasicMaterial({ toneMapped: false, color: map ? '#ffffff' : colour, side: THREE.DoubleSide, ...(map ? { map } : {}) });
     m.userData = { kit: true };
     return m;
   };
@@ -381,7 +381,7 @@ export function makeKit(THREE: Three): Kit {
         if (!hasDocument()) return null;
         return get(`n|${text}`, () => {
           const t = textTexture(THREE, text);
-          const m = new THREE.SpriteMaterial(t ? { map: t } : {});
+          const m = new THREE.SpriteMaterial({ toneMapped: false, ...(t ? { map: t } : {}) });
           m.userData = { kit: true };
           return { material: m, texture: t };
         }).material as ThreeNs.SpriteMaterial;
@@ -416,22 +416,31 @@ export function makeKit(THREE: Three): Kit {
   };
 }
 
-const ZENITH = '#7fa9cf';
+const ZENITH = '#5b92cb';
+/** The sky about the sun. */
+const GLOW = '#fff3da';
 /** Beyond the far corner of a scene, inside the camera's far plane. */
 const SKY_RADIUS = 390;
 
-/** The sky: a sphere to be kept centred on the camera, blue overhead, fading to `horizon` (the fog's colour). */
-export function makeSky(THREE: Three, horizon: string): ThreeNs.Mesh<ThreeNs.BufferGeometry, ThreeNs.MeshBasicMaterial> {
-  const geo = new THREE.SphereGeometry(SKY_RADIUS, 24, 24);
+/**
+ * The sky: a sphere to be kept centred on the camera, blue overhead, fading to `horizon` (the fog's colour), and paler
+ * about the sun, which stands in the direction `sun`.
+ */
+export function makeSky(THREE: Three, horizon: string, sun?: { x: number; y: number; z: number }): ThreeNs.Mesh<ThreeNs.BufferGeometry, ThreeNs.MeshBasicMaterial> {
+  const geo = new THREE.SphereGeometry(SKY_RADIUS, 48, 32);
   const pos = geo.getAttribute('position');
-  const low = new THREE.Color(horizon), high = new THREE.Color(ZENITH), c = new THREE.Color();
+  const low = new THREE.Color(horizon), high = new THREE.Color(ZENITH), glow = new THREE.Color(GLOW), c = new THREE.Color();
   const colours: number[] = [];
   for (let i = 0; i < pos.count; i++) {
     c.copy(low).lerp(high, Math.pow(Math.max(0, pos.getY(i)) / SKY_RADIUS, 0.6));
+    if (sun) {
+      const near = (pos.getX(i) * sun.x + pos.getY(i) * sun.y + pos.getZ(i) * sun.z) / (SKY_RADIUS * Math.hypot(sun.x, sun.y, sun.z));
+      c.lerp(glow, 0.75 * Math.pow(Math.max(0, near), 12));
+    }
     colours.push(c.r, c.g, c.b);
   }
   geo.setAttribute('color', new THREE.Float32BufferAttribute(colours, 3));
-  const sky = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, fog: false, side: THREE.BackSide, depthWrite: false }));
+  const sky = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, fog: false, toneMapped: false, side: THREE.BackSide, depthWrite: false }));
   // after the solid things, so only the pixels of sky that show are shaded
   sky.renderOrder = 1;
   sky.frustumCulled = false;
