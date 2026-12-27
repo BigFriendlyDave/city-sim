@@ -1239,6 +1239,8 @@ try {
   const changed = await unlike(seen, await shot());
   assert(changed < 0.02, `after the graphics context comes back the picture is as it was (${(changed * 100).toFixed(1)}% differs)`);
   console.log('street view redraws after losing the graphics context');
+  // the sun's shadow map is a colour and a depth texture, for as long as the view is open
+  const SHADOW_TEXTURES = 2;
   // walking does not pile up on the GPU: textures stay the shared ones and the signs in view, geometries what is drawn
   const step = async () => {
     const before = await svVp();
@@ -1258,7 +1260,7 @@ try {
     if (k % 10) continue;
     const i = await page.evaluate(() => window.__debug.streetView.info());
     mostShared = Math.max(mostShared, i.kit.shared);
-    assert(i.textures <= i.kit.shared + i.kit.held, `after ${k} steps: ${i.textures} textures, ${i.kit.shared} shared and ${i.kit.held} signs`);
+    assert(i.textures <= i.kit.shared + i.kit.held + SHADOW_TEXTURES, `after ${k} steps: ${i.textures} textures, ${i.kit.shared} shared and ${i.kit.held} signs`);
     assert(i.geometries <= i.drawn, `after ${k} steps: ${i.geometries} geometries, ${i.drawn} in the scene`);
     console.log(`street view after ${k} steps: ${i.textures} textures (${i.kit.shared} shared, ${i.kit.held} signs), ${i.geometries} geometries of ${i.drawn}`);
   }
@@ -1325,7 +1327,7 @@ try {
   for (let k = 1; k <= 10; k++) {
     await step();
     const i = await page.evaluate(() => window.__debug.streetView.info());
-    assert(i.textures <= i.kit.shared + i.kit.held, `in the park: ${i.textures} textures, ${i.kit.shared} shared and ${i.kit.held} signs`);
+    assert(i.textures <= i.kit.shared + i.kit.held + SHADOW_TEXTURES, `in the park: ${i.textures} textures, ${i.kit.shared} shared and ${i.kit.held} signs`);
     assert(i.geometries <= i.drawn, `in the park: ${i.geometries} geometries, ${i.drawn} in the scene`);
   }
   await page.screenshot({ path: path.join(scratch, 'streetview-park.png') });
