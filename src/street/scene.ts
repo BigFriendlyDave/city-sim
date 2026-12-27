@@ -11,7 +11,7 @@ import { DOOR_W, frontNormal, loadingWidth, lookOf } from './looks';
 import type { Look } from './looks';
 import { cornerPiece, insideOf, offsetRoad } from './offset';
 import type { Corner, Ends } from './offset';
-import type { Scene, SceneBuilding, SceneCar, SceneLamp, SceneLine, SceneMarker, SceneRoad, SceneSteps, SceneWater, Viewpoint } from './types';
+import type { Scene, SceneBuilding, SceneCar, SceneLamp, SceneLine, SceneMarker, SceneRoad, SceneSteps, SceneThing, SceneWater, Viewpoint } from './types';
 import { EYE_HEIGHT, STEP_LENGTH } from './walk';
 import { dcos, dsin } from '../core/dmath';
 
@@ -541,6 +541,8 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
   const roads: SceneRoad[] = [];
   const lamps: SceneLamp[] = [];
   const cars: SceneCar[] = [];
+  const benches: SceneThing[] = [];
+  const bins: SceneThing[] = [];
   const markers: SceneMarker[] = [];
   const signed = new Set<string>();
   for (const e of [...ctx.roads.query(box)].sort((a, b) => a.id - b.id)) {
@@ -555,6 +557,8 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     for (const l of placed.lamps) {
       if (dist(l.at, c) <= radius) lamps.push({ at: l.at, z: heightOn(e, profile, l.at, l.off), toRoad: l.toRoad, tall: l.tall });
     }
+    for (const { at, facing } of placed.benches) if (dist(at, c) <= radius) benches.push({ at, z: surface(at), facing });
+    for (const { at, facing, off } of placed.bins) if (dist(at, c) <= radius) bins.push({ at, z: heightOn(e, profile, at, off), facing });
     for (const { at, along, way, off, shape, colour } of placed.cars) {
       if (dist(at, c) > radius) continue;
       /** The road under a wheel: `f` metres ahead of the middle and `r` to the car's right. */
@@ -622,5 +626,5 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     }
   }
 
-  return { centre: { x: c.x, y: c.y }, radius, ground: { x0, y0, step: GROUND_STEP, n, z }, buildings, roads, lines, water, markers, trees: trees(ctx.world, c, radius), fences: runs, lamps, cars };
+  return { centre: { x: c.x, y: c.y }, radius, ground: { x0, y0, step: GROUND_STEP, n, z }, buildings, roads, lines, water, markers, trees: trees(ctx.world, c, radius), fences: runs, lamps, cars, benches, bins };
 }

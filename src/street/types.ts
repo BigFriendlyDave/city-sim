@@ -80,6 +80,8 @@ export interface SceneTree { at: Vec2; z: number; height: number; tone: 0 | 1 | 
 export interface SceneFence { plotId: string; kind: 'hedge' | 'wall'; pts: Vec2[]; z: number[] }
 /** A street lamp at `at`, its arm reaching towards `toRoad` (a unit vector). `z` is the drawn pavement. */
 export interface SceneLamp { at: Vec2; z: number; toRoad: Vec2; tall: boolean }
+/** A park bench or a litter bin on the drawn ground or pavement at `z`, facing a path or the road (a unit vector). */
+export interface SceneThing { at: Vec2; z: number; facing: Vec2 }
 /**
  * A parked car: its middle, on the drawn road at `z`, facing `along` (a unit vector). The road climbs `rise` per metre
  * that way, and `lean` per metre to the car's right.
@@ -99,4 +101,6 @@ export interface Scene {
   fences: SceneFence[];
   lamps: SceneLamp[];
   cars: SceneCar[];
+  benches: SceneThing[];
+  bins: SceneThing[];
 }

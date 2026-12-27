@@ -101,4 +101,42 @@ describe('street furniture', () => {
       expect(Math.abs(c.lean)).toBeLessThan(0.25);
     }
   });
+
+  it('sets benches beside paths, facing them, clear of roads, water, walls, trees and tracks', () => {
+    for (const { city, roads } of cases) {
+      const paths = city.roads.edges.filter((e) => e.cls === 'footpath' && !e.bridge);
+      const scenes = paths.map((e) => buildScene(city, { pos: e.pts[0] }));
+      expect(new Set(scenes.flatMap((s) => s.benches.map((b) => `${b.at.x}|${b.at.y}`))).size).toBeGreaterThan(20);
+      for (const s of scenes) for (const b of s.benches) {
+        const near = [...roads.query(around(b.at, 30))].map((e) => ({ e, d: projectToPolyline(e.pts, b.at).dist - e.width / 2 }));
+        for (const { d } of near) expect(d).toBeGreaterThan(0.35);
+        const ahead = { x: b.at.x + b.facing.x * 1.5, y: b.at.y + b.facing.y * 1.5 };
+        expect(near.some(({ e }) => e.cls === 'footpath' && projectToPolyline(e.pts, ahead).dist < e.width / 2)).toBe(true);
+        for (const w of city.water) expect(pointInPolygon(b.at, w.polygon)).toBe(false);
+        for (const t of s.trees) expect(dist(t.at, b.at)).toBeGreaterThan(1.2);
+        for (const h of s.buildings) expect(pointInPolygon(b.at, h.footprint)).toBe(false);
+        for (const l of s.lines) expect(projectToPolyline(l.pts, b.at).dist).toBeGreaterThan(1.5);
+      }
+    }
+  });
+
+  it('stands bins on pavements: by nearly every bus stop, and otherwise by shops, clear of lamps and each other', () => {
+    for (const { city, roads } of cases) {
+      const stops = city.transit!.stops.filter((t) => t.id.startsWith('b'));
+      let served = 0;
+      for (const t of stops) {
+        const s = buildScene(city, { pos: t.at }, 120);
+        if (s.bins.some((b) => dist(b.at, t.at) < 20)) served++;
+        for (const [i, b] of s.bins.entries()) {
+          for (const e of roads.query(around(b.at, 30))) expect(projectToPolyline(e.pts, b.at).dist - e.width / 2).toBeGreaterThan(0.3);
+          for (const l of s.lamps) expect(dist(l.at, b.at)).toBeGreaterThan(1.1);
+          for (const o of s.bins.slice(i + 1)) expect(dist(o.at, b.at)).toBeGreaterThan(6.9);
+          const byStop = city.transit!.stops.some((q) => dist(q.at, b.at) < 22);
+          const byShop = city.plots.some((p) => ['shop', 'shop_with_flats', 'shopping_centre'].includes(p.type) && dist(p.footprint[0], b.at) < 150 && projectToPolyline([...p.footprint, p.footprint[0]], b.at).dist < 25);
+          expect(byStop || byShop).toBe(true);
+        }
+      }
+      expect(served / stops.length).toBeGreaterThan(0.9);
+    }
+  });
 });
