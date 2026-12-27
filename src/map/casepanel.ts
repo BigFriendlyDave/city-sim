@@ -4,7 +4,7 @@ import type { City, Plot } from '../model/types';
 import { GONE_LINE } from '../game/cluedata';
 import type { AnswerOf, ClueNote, GameAction, StaffAnswer, TalkAnswer, WhoAnswer } from '../game/protocol';
 import {
-  canAct, chainTo, hold, load, newState, provenTies, record, save, travel, waitUntilEvening, waitUntilMorning, type CaseState, type How,
+  canAct, chainTo, hold, load, newState, provenTies, record, save, travel, waitUntilEvening, waitUntilMorning, wasMeant, type CaseState, type How,
 } from '../game/state';
 import type { Journey } from '../transit/planner';
 import { caseKey } from './casekey';
@@ -405,7 +405,7 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
       out = {
         how: 'read', keeper: k ? `Registered to ${k.name}, ${k.label}.` : 'Nobody round here is on record for it.',
         means: answer.identified.length ? `This is the car in your clue. ${k!.name} is in your notebook.`
-          : answer.learned ? `You were told about this car. ${k!.name} is in your notebook.` : 'Nothing you know points to this car.',
+          : wasMeant(now, answer) ? `You were told about this car. ${k!.name} is in your notebook.` : 'Nothing you know points to this car.',
         clock: `Day ${dayOf(s!.t)}, ${timeOfDay(s!.t)}`,
       };
       if (!again) await refreshWho();

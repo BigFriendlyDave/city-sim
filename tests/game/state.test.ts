@@ -177,3 +177,18 @@ describe('where a clue was found', () => {
     expect(load(save({ ...premises, clues: { p1: { ...premises.clues.p1, at: 3 as never } } }), 7, 4000)).toBeNull();
   });
 });
+
+describe('a car a witness spoke of', () => {
+  const at = { t: 600, from: { id: 'w', name: 'W W', plotId: 'p' } };
+  const check = (text: string, learned = true): boolean => {
+    const s = { ...start(), log: [{ ...at, text }] };
+    const answer = { words: 'dark red van', plate: '1234 KX', keeper: { id: 'k', name: 'K K', plotId: 'q', label: 'x' }, learned, identified: [], mood: '' };
+    return 'k' in record(s, { kind: 'plate', carId: 'c', plotId: 'p', held: [], t: 700, acts: [] }, answer).people;
+  };
+  it('puts its keeper in the notebook only if that was really said', () => {
+    expect(check('Watch the dark red van on Some Street, by Other Road. Ends KX, the plate.')).toBe(true);
+    expect(check('Yes, I know them. All right.')).toBe(false);
+    expect(check('Watch the dark red van on Some Street, by Other Road. Ends KV, the plate.')).toBe(false);
+    expect(check('Watch the dark red van on Some Street, by Other Road. Ends KX, the plate.', false)).toBe(false);
+  });
+});

@@ -106,6 +106,14 @@ function did(s: CaseState, kind: Act['kind'], target: string): CaseState {
   return { ...s, acts: [...s.acts, { t: s.t, kind, target }] };
 }
 
+/**
+ * Does what the player knows point to this car: a held clue, or a witness? The worker's `learned` goes by who was
+ * talked to, and one of them may have owned up instead of speaking of the car; the log has what was really said.
+ */
+export function wasMeant(s: CaseState, a: Exclude<PlateAnswer, { refused: string }>): boolean {
+  return a.identified.length > 0 || (a.learned && s.log.some((l) => l.text.includes(a.words) && l.text.includes(`nds ${a.plate.slice(-2)}`)));
+}
+
 /** Take in the worker's answer to an action: what was learned, and the time it took. A refused action changes nothing. */
 export function record<A extends Exclude<GameAction, { kind: 'newCase' }>>(s: CaseState, action: A, answer: AnswerOf<A>): CaseState {
   if (!canAct(s).ok) return s;
@@ -136,7 +144,7 @@ export function record<A extends Exclude<GameAction, { kind: 'newCase' }>>(s: Ca
       const a = answer as PlateAnswer;
       if ('refused' in a) return s;
       const out = pin(did(s, 'plate', (action as Extract<GameAction, { kind: 'plate' }>).carId), a.identified, 'plate');
-      return advance(a.learned && a.keeper ? learn(out, a.keeper, 'plate') : out, PLATE);
+      return advance(a.keeper && wasMeant(s, a) ? learn(out, a.keeper, 'plate') : out, PLATE);
     }
     case 'accuse': return (answer as Verdict).won ? { ...s, over: 'won' } : advance(s, WRONG);
     default: return s;
