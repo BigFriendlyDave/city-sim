@@ -489,8 +489,8 @@ describe('trees and fences', () => {
   });
 
   it('draws each lamp and car where it stands: cars facing along, wheels on the road, in their own colour', () => {
-    const car = (over: Partial<Scene['cars'][number]>): Scene['cars'][number] => ({ at: { x: 0, y: 0 }, z: 5, along: { x: 1, y: 0 }, rise: 0, lean: 0, shape: 'hatch', colour: '#6d2a2a', ...over });
-    const cars = [car({}), car({ at: { x: 20, y: 0 }, along: { x: 0, y: 1 }, rise: 0.1 }), car({ at: { x: 40, y: 0 }, lean: 0.1, colour: '#2f4a6b' })];
+    const car = (over: Partial<Scene['cars'][number]>): Scene['cars'][number] => ({ id: 'e:1:0', at: { x: 0, y: 0 }, z: 5, along: { x: 1, y: 0 }, rise: 0, lean: 0, shape: 'hatch', colour: '#6d2a2a', ...over });
+    const cars = [car({}), car({ id: 'e:1:1', at: { x: 20, y: 0 }, along: { x: 0, y: 1 }, rise: 0.1 }), car({ id: 'e:1:2', at: { x: 40, y: 0 }, lean: 0.1, colour: '#2f4a6b' })];
     const g = sceneToObject(THREE, { ...bare(), cars, lamps: [{ at: { x: 60, y: 0 }, z: 5, toRoad: { x: 0, y: 1 }, tall: false }] });
     g.updateMatrixWorld(true);
     const meshes: THREE.InstancedMesh[] = [];
@@ -498,6 +498,8 @@ describe('trees and fences', () => {
     const of = (kind: string, part?: string) => meshes.find((m) => m.userData.kind === kind && m.userData.part === part)!;
     const put = (m: THREE.InstancedMesh, i: number, p: THREE.Vector3): THREE.Vector3 => { const at = new THREE.Matrix4(); m.getMatrixAt(i, at); return p.applyMatrix4(at); };
     expect(meshes.length).toBe(3);
+    // a click on an instance tells which car it is
+    for (const part of ['paint', 'trim']) expect(of('car', part).userData.ids).toEqual(cars.map((c) => c.id));
     const paint = of('car', 'paint'), trim = of('car', 'trim');
     expect([paint.count, trim.count]).toEqual([3, 3]);
     expect([paint.castShadow, trim.castShadow, of('lamp').castShadow]).toEqual([true, false, true]);

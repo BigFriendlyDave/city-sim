@@ -117,8 +117,27 @@
       /* in street view the status line says where you are */
       #streetview .svwhere { position: absolute; left: 12px; bottom: 10px; font-size: 12px; color: #444; background: rgba(255,253,247,.85); padding: 3px 8px; border-radius: 4px; }
       #streetview .svwhere:empty { display: none; }
+      #streetview .svcar { position: absolute; left: 50%; bottom: 56px; transform: translateX(-50%); box-sizing: border-box; width: min(320px, calc(100vw - 24px)); font: 14px system-ui, sans-serif; color: #222; background: rgba(255,253,247,.96); padding: 10px 14px 12px; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,.3); }
+      #streetview .svcar[hidden] { display: none; }
+      #streetview .svcar h3 { margin: 0 28px 6px 0; font-size: 15px; }
+      #streetview .svcar p { margin: 6px 0 0; }
+      #streetview .svcar .plate { display: inline-block; font: 700 17px ui-monospace, monospace; letter-spacing: 1px; background: #f4d44d; color: #111; border-radius: 4px; padding: 2px 8px; }
+      #streetview .svcar button { font: inherit; padding: 6px 12px; margin-top: 8px; border: 1px solid #4a7aa6; border-radius: 6px; background: #5b8fc0; color: #fff; cursor: pointer; }
+      #streetview .svcar button:disabled { opacity: .6; cursor: default; }
+      #streetview .svcar .svcarclose { position: absolute; right: 8px; top: 6px; margin: 0; padding: 2px 8px; background: none; border: 0; color: #444; font-size: 16px; }
       body:has(#streetview) #stats { display: none; }
-      @media (max-width: 1000px) { #streetview .svlabel { bottom: 44px; } }
+      /* a wholly solid panel lets some browsers skip the canvas behind it, and they leave out its mirror image instead */
+      body:has(#streetview) #panel, body:has(#streetview) #casepanel { background: rgba(255,253,247,.99); }
+      /* the notebook stays open beside the street: the buttons and the car card keep clear of it */
+      body:has(#casepanel:not([hidden])) #streetview .svmap { left: 334px; }
+      body:has(#casepanel:not([hidden])) #streetview .svroad { left: 402px; }
+      @media (max-width: 1000px) {
+        #streetview .svlabel { bottom: 44px; }
+        #streetview .svcar { bottom: 84px; }
+        body:has(#casepanel:not([hidden])) #streetview .svroad { left: 334px; top: 96px; }
+        body:has(#casepanel:not([hidden])) #streetview .svcar, body:has(#casepanel:not([hidden])) #streetview .svlabel { left: 334px; transform: none; }
+        body:has(#streetview .svcar:not([hidden])) #panel { display: none; }
+      }
       /* phones: the toolbar in three rows, the case under it, details along the bottom */
       @media (max-width: 760px) {
         #bar { right: 12px; flex-wrap: wrap; pointer-events: none; }
@@ -133,6 +152,9 @@
         #journey:not([hidden]) ~ #casepanel { top: 174px; max-height: calc(50% - 200px); }
         #panel { left: 12px; width: auto; top: auto; bottom: 52px; max-height: calc(50% - 76px); }
         #streetview .svmap, #streetview .svroad { top: 130px; }
+        body:has(#casepanel:not([hidden])) #streetview .svmap { left: 12px; top: calc(50% + 4px); }
+        body:has(#casepanel:not([hidden])) #streetview .svroad { left: 80px; top: calc(50% + 4px); }
+        body:has(#casepanel:not([hidden])) #streetview .svcar, body:has(#casepanel:not([hidden])) #streetview .svlabel { left: 50%; transform: translateX(-50%); }
         #notice { bottom: 92px; }
       }
     </style>

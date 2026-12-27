@@ -287,6 +287,10 @@ async function enterStreet(find: (walk: typeof import('./street/walk')) => Viewp
     cam.cx = at.x; cam.cy = at.y;
     if (cam.mpp > 1) cam.mpp = 0.5;
     dirty = true;
+  }, {
+    open: () => (caseNow ? caseNow.state()?.over === null : hasSavedCase()),
+    check: async (id) => (await loadCase())?.checkPlate(id) ?? { how: 'refused', reason: 'There is no case open.' },
+    go: (id) => goToPlot(id, true, true),
   });
 }
 window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && armed) disarm(); });
@@ -394,15 +398,17 @@ const ui = createUI(document.getElementById('app')!, {
     casePlot = [plot, box];
     caseNow?.renderPlot(plot, box);
   },
-  streetViewPlot: (id) => {
-    const p = city && plotById(city, id);
-    if (p) enterStreet((w) => w.viewpointFacing(city!, p));
-  },
+  streetViewPlot: streetAt,
   pickRoute: (id) => {
     pickedRoute = (id && city?.transit?.routes.find((r) => r.id === id)) || null;
     dirty = true;
   },
 });
+
+function streetAt(plotId: string) {
+  const p = city && plotById(city, plotId);
+  if (p) void enterStreet((w) => w.viewpointFacing(city!, p));
+}
 
 function loadCase(): Promise<CasePanel> | null {
   const c = city;
@@ -416,6 +422,7 @@ function loadCase(): Promise<CasePanel> | null {
       workplace: (id) => client.people<PersonCard | null>('person', id).then((card) => card?.work?.businessId ?? null),
       openPlot: (id) => goToPlot(id, true, true),
       showPerson: (id) => { goToPlot(plotIdOfPerson(id), true, false); ui.showPerson(id, () => goToPlot(plotIdOfPerson(id), false, true)); },
+      streetView: streetAt,
       showSearch: (s) => ui.showSearch(s),
       drawRoute: (j) => { if (j !== caseRoute) { caseRoute = j; dirty = true; } },
     });

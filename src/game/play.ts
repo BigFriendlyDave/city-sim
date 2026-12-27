@@ -187,8 +187,8 @@ function premises(city: City, pop: Population, ring: Ring, businessId: string, k
 function plate(city: City, pop: Population, ring: Ring, carId: string, plotId: string, held: string[], acts: Act[]): Moodless<PlateAnswer> {
   const reach = carInReach(city, pop, carId, plotId);
   if (!reach) return { refused: 'There is no such car.' };
-  const { car, near } = reach;
-  if (!near) return { refused: 'You are too far away to check that plate. Travel to that street first.' };
+  const { car, near, by } = reach;
+  if (!near) return { refused: 'You are too far away to check that plate. Travel to that street first.', ...(by ? { go: by } : {}) };
   const i = keeperOf(city, pop, ring, car);
   const pinned = i === null ? [] : identified(city, pop, ring, held, (n) => (n.kind === 'car' && n.spot.car.id === carId ? [i] : []));
   return {

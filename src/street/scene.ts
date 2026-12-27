@@ -562,7 +562,7 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     }
     for (const { at, facing } of placed.benches) if (dist(at, c) <= radius) benches.push({ at, z: surface(at), facing });
     for (const { at, facing, off } of placed.bins) if (dist(at, c) <= radius) bins.push({ at, z: heightOn(e, profile, at, off), facing });
-    for (const { at, along, way, off, shape, colour } of placed.cars) {
+    for (const { id, at, along, way, off, shape, colour } of placed.cars) {
       if (dist(at, c) > radius) continue;
       /** The road under a wheel: `f` metres ahead of the middle and `r` to the car's right. */
       const under = (f: number, r: number): number => {
@@ -570,7 +570,7 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
         return heightOn(e, profile, p, off + way * r);
       };
       const fr = under(AXLE, TRACK), fl = under(AXLE, -TRACK), br = under(-AXLE, TRACK), bl = under(-AXLE, -TRACK);
-      cars.push({ at, z: (fr + fl + br + bl) / 4, along, rise: (fr + fl - br - bl) / (4 * AXLE), lean: (fr + br - fl - bl) / (4 * TRACK), shape, colour });
+      cars.push({ id, at, z: (fr + fl + br + bl) / 4, along, rise: (fr + fl - br - bl) / (4 * AXLE), lean: (fr + br - fl - bl) / (4 * TRACK), shape, colour });
     }
     if (name === null) continue;
     for (const nid of e.a === e.b ? [e.a] : [e.a, e.b]) {

@@ -4,9 +4,10 @@
 import type * as ThreeNs from 'three';
 import type { City } from '../model/types';
 import type { Vec2 } from '../core/geom';
-import type { Step, Viewpoint } from '../street/types';
+import type { SceneCar, Step, Viewpoint } from '../street/types';
 import { angleBetween, keyStep, placeLabel, stepsFrom, whereabouts } from '../street/walk';
 import { arrowHeight, buildScene } from '../street/scene';
+import { carWords, plateOf } from '../street/cars';
 import { disposeObject, sceneToObject } from './street3d';
 import { makeKit, makeSky } from './textures';
 import { SUN, makeLight } from './light';
@@ -24,7 +25,17 @@ const ARROW_AHEAD = 6;
 /** A click this close (CSS px) to an arrow's centre takes that step. */
 const ARROW_PICK_PX = 60;
 
+/** A finger is less steady than a mouse: this much movement (CSS px) is still a click. */
+const STILL = { touch: 12, other: 4 };
+/** A plate can be read from this near (m). */
+const PLATE_FROM = 35;
+
 export interface StreetViewHandle { close(): void }
+
+/** What the case makes of a car: `go` is a plot by it, where the detective has first to travel. */
+export type PlateRead = { how: 'refused'; reason: string; go?: string } | { how: 'read'; keeper: string; means: string; clock: string };
+/** The case being played, for looking into cars; `open` says whether there is one. */
+export interface CarDesk { open(): boolean; check(carId: string): Promise<PlateRead>; go(plotId: string): void }
 
 interface DebugView {
   vp: Viewpoint;
@@ -34,6 +45,8 @@ interface DebugView {
   frames: number;
   arrows(): { x: number; y: number; heading: number; visible: boolean }[];
   setLook(h: number, pitch: number): void;
+  /** The cars drawn: where each is on screen, and what it is. */
+  cars(): { id: string; at: Vec2; x: number; y: number; visible: boolean; words: string; plate: string }[];
   /** What the GPU holds, and how many textures the kit says there should be. */
   info(): { textures: number; geometries: number; kit: { shared: number; held: number }; drawn: number };
 }
@@ -53,9 +66,9 @@ const nextPaint = (): Promise<void> => new Promise((r) => requestAnimationFrame(
 
 /**
  * Drop to eye level at `vp`: drag or the left and right keys turn the view, a click on a road arrow (or the up key)
- * steps about 10 m, and the Map button (or Escape) closes it, calling `onClose` with the last viewpoint's position.
+ * steps about 10 m, a click on a car tells about it, and the Map button (or Escape) closes it, calling `onClose` with the last viewpoint's position.
  */
-export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) => void): StreetViewHandle {
+export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) => void, desk?: CarDesk): StreetViewHandle {
   if (!webglAvailable()) {
     showNotice('Street view needs WebGL');
     return { close() {} };
@@ -88,7 +101,11 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
   labelEl.className = 'svlabel';
   const whereEl = document.createElement('div');
   whereEl.className = 'svwhere';
-  root.append(loading, mapBtn, roadBtn, labelEl, whereEl);
+  const carEl = document.createElement('div');
+  carEl.className = 'svcar';
+  carEl.setAttribute('role', 'status');
+  carEl.hidden = true;
+  root.append(loading, mapBtn, roadBtn, labelEl, whereEl, carEl);
   document.body.append(root);
 
   let teardown: () => void = () => {};
@@ -176,9 +193,86 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
         return { x: (p.x * 0.5 + 0.5) * w, y: (-p.y * 0.5 + 0.5) * h, heading: steps[i].heading, visible: p.z < 1 && Math.abs(p.x) <= 1 && Math.abs(p.y) <= 1 };
       });
     };
+    let cars: SceneCar[] = [];
+    let picked: string | null = null;
+    /** The card holds the answer to a check, which stays as the viewer walks on. */
+    let answered = false;
+    /** Over the car that the card is about. */
+    const pinGeo = new THREE.ConeGeometry(0.28, 0.6, 4).rotateX(Math.PI);
+    const pin = new THREE.Mesh(pinGeo, arrowMat);
+    pin.renderOrder = 2;
+    pin.visible = false;
+    scene3.add(pin);
+    const carInfo = (): ReturnType<DebugView['cars']> => {
+      camera.updateMatrixWorld();
+      return cars.map((c) => {
+        const p = new THREE.Vector3(c.at.x, c.z + 0.8, c.at.y).project(camera);
+        return { id: c.id, at: c.at, x: (p.x * 0.5 + 0.5) * root.clientWidth, y: (-p.y * 0.5 + 0.5) * root.clientHeight, visible: p.z < 1 && Math.abs(p.x) <= 1 && Math.abs(p.y) <= 1, words: carWords(c), plate: plateOf(city, c.id) };
+      });
+    };
+    /** The card about a car, or none. */
+    const showCar = (id: string | null): void => {
+      const c = cars.find((x) => x.id === id);
+      picked = c ? c.id : null;
+      answered = false;
+      pin.visible = !!c;
+      carEl.hidden = !c;
+      carEl.textContent = '';
+      schedule();
+      if (!c) return;
+      pin.position.set(c.at.x, c.z + (c.shape === 'van' ? 2.6 : 2.1), c.at.y);
+      const add = <K extends keyof HTMLElementTagNameMap>(tag: K, text: string, cls = ''): HTMLElementTagNameMap[K] => {
+        const e = document.createElement(tag);
+        e.textContent = text;
+        if (cls) e.className = cls;
+        carEl.append(e);
+        return e;
+      };
+      const button = (text: string, cls: string, on: (b: HTMLButtonElement) => void): void => {
+        const b = add('button', text, cls);
+        b.type = 'button';
+        b.addEventListener('click', () => { b.blur(); on(b); });
+      };
+      const words = carWords(c);
+      add('h3', words[0].toUpperCase() + words.slice(1));
+      button('×', 'svcarclose', () => showCar(null));
+      carEl.lastElementChild!.setAttribute('aria-label', 'Close');
+      if (Math.hypot(c.at.x - cur.pos.x, c.at.y - cur.pos.y) > PLATE_FROM) { add('p', 'Too far away to read the plate. Step closer.'); return; }
+      add('span', plateOf(city, c.id), 'plate');
+      if (!desk?.open()) return;
+      carEl.append(document.createElement('br'));
+      button('Check the plate (20 min)', 'svcheck', (b) => {
+        b.disabled = true;
+        const answer = desk.check(c.id).catch((): PlateRead => ({ how: 'refused', reason: 'That did not work. Try again.' }));
+        void answer.then((a) => {
+          if (closed || picked !== c.id || !b.isConnected) return;
+          carEl.querySelectorAll('p, .svgo').forEach((e) => e.remove());
+          if (a.how === 'refused') {
+            b.disabled = false;
+            add('p', a.reason);
+            const { go } = a;
+            if (go !== undefined) button('Plan the journey', 'svgo', () => { close(); desk.go(go); });
+            return;
+          }
+          b.remove();
+          answered = true;
+          for (const line of [a.keeper, a.means, a.clock]) add('p', line);
+        });
+      });
+    };
+    /** The car under a point of the canvas, unless something solid or a step arrow is in front of it. */
+    const carUnder = (px: number, py: number): string | null => {
+      if (!group) return null;
+      const ray = new THREE.Raycaster();
+      ray.setFromCamera(new THREE.Vector2((px / root.clientWidth) * 2 - 1, 1 - (py / root.clientHeight) * 2), camera);
+      if (ray.intersectObjects(arrowMeshes).length) return null;
+      const solid = group.children.filter((o) => (o as ThreeNs.Mesh).isMesh && o.userData.kind !== 'lamp');
+      const hit = ray.intersectObjects(solid, false)[0];
+      return hit?.object.userData.kind === 'car' && hit.instanceId !== undefined ? (hit.object.userData.ids as string[])[hit.instanceId] : null;
+    };
     const publish = (): void => {
       const d = debugRoot();
-      if (d) d.streetView = { vp: cur, plotIds, h: heading, pitch, frames, arrows: arrowInfo, setLook, info };
+      if (d) d.streetView = { vp: cur, plotIds, h: heading, pitch, frames, arrows: arrowInfo, setLook, info, cars: carInfo };
     };
     const info = (): ReturnType<DebugView['info']> => {
       const geos = new Set<ThreeNs.BufferGeometry>();
@@ -207,6 +301,8 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
       camera.position.set(cur.pos.x + Math.cos(heading) * EYE_AHEAD, cur.z, cur.pos.y + Math.sin(heading) * EYE_AHEAD);
       sky.position.copy(camera.position);
       camera.lookAt(camera.position.x + Math.cos(heading) * cp, cur.z + Math.sin(pitch), camera.position.z + Math.sin(heading) * cp);
+      // the same size to the eye from anywhere, up to its full size
+      pin.scale.setScalar(Math.min(1, camera.position.distanceTo(pin.position) / 14));
       renderer.render(scene3, camera);
       const where = whereabouts(city.size, cur.pos, heading);
       if (whereEl.textContent !== where) whereEl.textContent = where;
@@ -226,6 +322,7 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
       scene3.add(group);
       light.at(cur.pos.x, cur.z, cur.pos.y);
       plotIds = sc.buildings.map((b) => b.plotId);
+      cars = sc.cars;
       for (const m of arrowMeshes) scene3.remove(m);
       steps = stepsFrom(city, cur);
       roadBtn.hidden = !cur.open;
@@ -238,6 +335,7 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
         return m;
       });
       writeLabel();
+      if (!answered || !cars.some((c) => c.id === picked)) showCar(picked); // from here its plate may be near enough to read, or it may be out of sight
       publish();
       schedule();
     };
@@ -280,18 +378,21 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
     });
     const endDrag = (e: PointerEvent): void => {
       if (!drag || e.pointerId !== drag.id) return;
-      const wasClick = e.type === 'pointerup' && drag.moved < 4;
+      const wasClick = e.type === 'pointerup' && drag.moved < (e.pointerType === 'touch' ? STILL.touch : STILL.other);
       drag = null;
       canvas.classList.remove('drag');
       if (!wasClick) return;
       const r = canvas.getBoundingClientRect();
       const px = e.clientX - r.left, py = e.clientY - r.top;
+      const car = carUnder(px, py);
+      if (car !== null) { showCar(car); return; }
       let best = -1, bd = ARROW_PICK_PX;
       arrowInfo().forEach((a, i) => {
         const d = Math.hypot(a.x - px, a.y - py);
         if (a.visible && d < bd) { bd = d; best = i; }
       });
       if (best >= 0) stepTo(steps[best]);
+      else showCar(null);
     };
     canvas.addEventListener('pointerup', endDrag);
     canvas.addEventListener('pointercancel', endDrag);
@@ -308,6 +409,7 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
       sky.geometry.dispose();
       sky.material.dispose();
       arrowGeo.dispose();
+      pinGeo.dispose();
       arrowMat.dispose();
       renderer.dispose();
       renderer.forceContextLoss();

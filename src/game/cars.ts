@@ -118,8 +118,10 @@ export function keeperOf(city: City, pop: Population, ring: Ring, car: ParkedCar
   return people.length ? people[deriveSeed(city.seed, `keeper:${car.id}`) % people.length] : null;
 }
 
-/** The car of this id, if someone at the front of this plot could walk up to it. */
-export function carInReach(city: City, pop: Population, carId: string, plotId: string): { car: ParkedCar; near: boolean } | null {
+/** The car of this id, whether someone at the front of this plot could walk up to it, and a plot by it. */
+export function carInReach(city: City, pop: Population, carId: string, plotId: string): { car: ParkedCar; near: boolean; by: string | null } | null {
   const car = carById(city, carId), k = plotIndex(city, pop, plotId);
-  return car && k >= 0 ? { car, near: dist(front(city.plots[k]), car.at) <= REACH } : null;
+  if (!car || k < 0) return null;
+  const by = nearestTo(indexOf(city).plots.get(car.streetId) ?? [], front, car.at);
+  return { car, near: dist(front(city.plots[k]), car.at) <= REACH, by: by && dist(front(by), car.at) <= REACH ? by.id : null };
 }

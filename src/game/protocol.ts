@@ -74,7 +74,8 @@ export interface StaffAnswer { total: number; people: { id: string; name: string
 
 /** A car and its keeper. `learned`: the keeper belongs in the notebook, for a held clue or a witness meant this car. */
 export type PlateAnswer =
-  | { refused: string; mood: string }
+  /** `go`: a plot by the car, if the detective is too far from it. */
+  | { refused: string; go?: string; mood: string }
   | { words: string; plate: string; keeper: (Named & { label: string }) | null; learned: boolean; identified: Identified[]; mood: string };
 
 export interface Verdict { won: boolean; reason: string }

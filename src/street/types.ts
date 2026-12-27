@@ -86,7 +86,7 @@ export interface SceneThing { at: Vec2; z: number; facing: Vec2 }
  * A parked car: its middle, on the drawn road at `z`, facing `along` (a unit vector). The road climbs `rise` per metre
  * that way, and `lean` per metre to the car's right.
  */
-export interface SceneCar { at: Vec2; z: number; along: Vec2; rise: number; lean: number; shape: 'hatch' | 'saloon' | 'estate' | 'van'; colour: string }
+export interface SceneCar { id: string; at: Vec2; z: number; along: Vec2; rise: number; lean: number; shape: 'hatch' | 'saloon' | 'estate' | 'van'; colour: string }
 export interface Scene {
   centre: Vec2;
   radius: number;
