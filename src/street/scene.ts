@@ -156,6 +156,9 @@ function ctxOf(city: City): Ctx {
   return c;
 }
 
+/** What placing things along the roads needs to know of the city. */
+export const worldOf = (city: City): World => ctxOf(city).world;
+
 const ground = (city: City, p: Vec2): number => heightAt(city.terrain, p.x, p.y);
 const overlaps = (a: BBox, b: BBox): boolean => a.minX <= b.maxX && a.maxX >= b.minX && a.minY <= b.maxY && a.maxY >= b.minY;
 const centroid = (f: Vec2[]): Vec2 => {

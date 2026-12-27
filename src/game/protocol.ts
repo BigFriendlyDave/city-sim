@@ -15,9 +15,9 @@ export interface CaseFile { caseSeed: number; start: Named & { label: string }; 
 
 /**
  * One thing the player has done, kept in the save and sent with every action: `t` is when it began, `target` a person
- * id (talk), `${plotId}|${dwelling}` (search) or a business id (staff, premises).
+ * id (talk), `${plotId}|${dwelling}` (search), a business id (staff, premises) or a car's id (plate).
  */
-export type Act = { t: number; kind: 'talk' | 'search' | 'staff' | 'premises'; target: string };
+export type Act = { t: number; kind: 'talk' | 'search' | 'staff' | 'premises' | 'plate'; target: string };
 
 /** `t` is the time the action begins; `acts` is everything done before it, oldest first. */
 export type GameAction =
@@ -27,6 +27,7 @@ export type GameAction =
   | { kind: 'search'; plotId: string; dwelling: number; identified: string[]; t: number; acts: Act[] }    // -> SearchAnswer
   | { kind: 'staff'; businessId: string; held: string[]; t: number; acts: Act[] }                         // -> StaffAnswer
   | { kind: 'premises'; businessId: string; identified: string[]; t: number; acts: Act[] }                // -> SearchAnswer
+  | { kind: 'plate'; carId: string; plotId: string; held: string[]; t: number; acts: Act[] }              // -> PlateAnswer (plotId: where the detective is)
   | { kind: 'accuse'; personId: string; chain: string[]; confirmedClues: string[]; acts: Act[] }          // -> Verdict
   | { kind: 'debugRing' };                                                                                // -> DebugRing (tests only: ?e2e or DEV)
 
@@ -57,10 +58,12 @@ export interface ClueNote {
   what: string;
   /** The member of the household it belongs to. */
   owner: Named;
-  /** The person it names in full, or null if it gives only a first name with `firm` or `address`. */
+  /** The person it names in full, or null if it gives only a first name with `firm` or `address`, or a `car`. */
   about: Named | null;
   firm: string | null;
   address: { plotId: string; dwelling: number; label: string } | null;
+  /** What the car looks like, how its plate ends, its street and the cross street by it, and a plot there to go to. */
+  car: { words: string; ends: string; street: string; near: string; plotId: string } | null;
 }
 
 export type SearchAnswer =
@@ -68,6 +71,11 @@ export type SearchAnswer =
   | (Omit<HomeView, 'things'> & { things: (Thing & { clue?: string; taken?: true })[]; clues: ClueNote[]; mood: string });
 
 export interface StaffAnswer { total: number; people: { id: string; name: string; jobTitle: string }[]; identified: Identified[]; mood: string }
+
+/** A car and its keeper. `learned`: the keeper belongs in the notebook, for a held clue or a witness meant this car. */
+export type PlateAnswer =
+  | { refused: string; mood: string }
+  | { words: string; plate: string; keeper: (Named & { label: string }) | null; learned: boolean; identified: Identified[]; mood: string };
 
 export interface Verdict { won: boolean; reason: string }
 
@@ -77,5 +85,6 @@ export type AnswerOf<A extends GameAction> =
       : A extends { kind: 'talk' } ? TalkAnswer
         : A extends { kind: 'search' | 'premises' } ? SearchAnswer
           : A extends { kind: 'staff' } ? StaffAnswer
-            : A extends { kind: 'debugRing' } ? DebugRing
-              : Verdict;
+            : A extends { kind: 'plate' } ? PlateAnswer
+              : A extends { kind: 'debugRing' } ? DebugRing
+                : Verdict;

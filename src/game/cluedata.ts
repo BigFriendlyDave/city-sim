@@ -11,6 +11,11 @@ export const ADDRESS_CLUES: readonly string[] = [
   "A note: 'Drop it to {f}, {a}'", "A diary page: '{f} at {a}, usual time'", "An envelope of cash marked '{f}, {a}'",
   "A scribbled list: 'owed to {f} ({a})'", "A parcel slip for {f} at {a}",
 ];
+/** Or by their car alone: `{c}` is what it looks like, `{e}` the end of its plate, `{s}` its street, `{n}` the cross street. */
+export const CAR_CLUES: readonly string[] = [
+  "A note: 'Leave it in the {c}, plate ends {e}. {s}, near {n}'", "A diary page: 'money to the {c} on {s}, by {n}. Plate ends {e}'",
+  "A scrap of card: '{s} near {n}, {c}, ends {e}, usual time'", "A car key in an envelope marked '{c}, ends {e}, {s} by {n}'",
+];
 /** Found in the upper member's home; `{p}` is the lower member, named in full. */
 export const LOWER_CLUES: readonly string[] = [
   "A list of drop-offs with {p} at the top", "A note: '{p} still owes for last week'", 'A spare set of keys tagged {p}',
@@ -76,6 +81,11 @@ export const BUILDING_LINES: readonly string[] = [
 ];
 export const NEAR_LINES: readonly string[] = [
   '{p} lives near me. Comes and goes at all hours.', '{p} lives near here and has had some strange callers.',
+];
+/** Or on a car of theirs, naming nobody. */
+export const CAR_LINES: readonly string[] = [
+  'There is a {c} on {s}, near {n}, with people at its window at all hours. Plate ends {e}.',
+  'Watch the {c} on {s}, by {n}. Ends {e}, the plate. Never without a visitor.',
 ];
 
 // How the street feels about the detective, from unnoticed to marked: all the player is ever told of the ring's alarm.

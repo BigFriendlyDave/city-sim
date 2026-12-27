@@ -427,11 +427,11 @@ async function caseCheck(page, base, scratch, errors) {
     const s = JSON.parse(localStorage.getItem(k));
     const { id, name, plotId: home } = s.file.start;
     s.clues.made = { id: 'made', what: 'A note', owner: { id, name, plotId: home }, about: null, firm: null,
-      address: { plotId, dwelling: 0, label: 'the flat' }, target: null, confirmed: false };
+      address: { plotId, dwelling: 0, label: 'the flat' }, car: null, target: null, confirmed: false };
     s.people['x.0.0'] = { name: 'Made Person', plotId: home, how: 'clue' };
-    s.clues.firm = { id: 'firm', what: 'A slip', owner: { id, name, plotId: home }, about: null, firm: 'Nowhere Ltd', address: null, target: null, confirmed: false };
+    s.clues.firm = { id: 'firm', what: 'A slip', owner: { id, name, plotId: home }, about: null, firm: 'Nowhere Ltd', address: null, car: null, target: null, confirmed: false };
     s.clues.back = { id: 'back', what: 'A card', owner: { id, name, plotId: home }, about: { id: 'x.0.0', name: 'Made Person', plotId: home },
-      firm: null, address: null, target: null, confirmed: true, at: 'Somewhere Works' };
+      firm: null, address: null, car: null, target: null, confirmed: true, at: 'Somewhere Works' };
     localStorage.setItem(k, JSON.stringify(s));
   }, dest);
   await page.reload();

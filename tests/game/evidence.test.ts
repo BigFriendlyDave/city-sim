@@ -1,3 +1,5 @@
+import { keeperOf, ringCars } from '../../src/game/cars';
+import { carsOn } from '../../src/street/cars';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { generateCity } from '../../src/gen/city';
 import { isReal } from '../../src/gen/names';
@@ -13,7 +15,7 @@ import { cluesAt, hasCause, identify, lieTarget, talk } from '../../src/game/evi
 import type { Clue } from '../../src/game/evidence';
 import type { Act } from '../../src/game/protocol';
 import {
-  BRUSHOFF_LINES, BUILDING_LINES, CONFIRM_LINES, DENIAL_LINES, HOUSEMATE_LINES, LIE_LINES, NEAR_LINES, NEUTRAL_LINES,
+  BRUSHOFF_LINES, BUILDING_LINES, CAR_LINES, CONFIRM_LINES, DENIAL_LINES, HOUSEMATE_LINES, LIE_LINES, NEAR_LINES, NEUTRAL_LINES,
   RELATIVE_LINES, WORKMATE_LINES,
 } from '../../src/game/cluedata';
 import type { Ring } from '../../src/game/types';
@@ -28,7 +30,7 @@ const at = (day: number, h: number, m = 0) => day * DAY + h * 60 + m;
 const hasRealWord = (s: string) => isReal(s.replace(/[^A-Za-z0-9\s-]/g, ' '));
 
 /** The templates of ordinary talk: what anyone may say with nothing held. */
-const PLAIN = [...BRUSHOFF_LINES, ...NEUTRAL_LINES, ...RELATIVE_LINES, ...WORKMATE_LINES, ...HOUSEMATE_LINES, ...BUILDING_LINES, ...NEAR_LINES];
+const PLAIN = [...BRUSHOFF_LINES, ...NEUTRAL_LINES, ...RELATIVE_LINES, ...WORKMATE_LINES, ...HOUSEMATE_LINES, ...BUILDING_LINES, ...NEAR_LINES, ...CAR_LINES];
 /** Does `text` come from this template? */
 const fits = (template: string, text: string): boolean =>
   new RegExp(`^${template.replace(/[.*+?^$()|[\]\\]/g, '\\$&').replace(/\{[a-z]\}/g, '.+')}$`).test(text);
@@ -250,7 +252,7 @@ for (const [seed, size] of [[2, 3000], [4, 4000]] as const) {
     });
 
     it('gives every tie an indirect clue below and a full name above', () => {
-      const forms = { firm: 0, address: 0 };
+      const forms = { firm: 0, address: 0, car: 0 };
       for (const ring of rings) {
         const all = allClues(ring);
         expect(new Set(all.map(({ c }) => c.id)).size).toBe(all.length);
@@ -264,9 +266,14 @@ for (const [seed, size] of [[2, 3000], [4, 4000]] as const) {
           expect(down.c.what).toContain(personName(pop, t.lower));
           expect(sameHome(up.home, t.lower)).toBe(true);
           const n = up.c.names;
-          expect(up.c.what).toContain(firstOf(t.upper));
           expect(up.c.what).not.toContain(personName(pop, t.upper));
-          if (n.kind === 'firm') {
+          if (n.kind !== 'car') expect(up.c.what).toContain(firstOf(t.upper));
+          if (n.kind === 'car') {
+            expect(n.spot).toEqual(ringCars(city, pop, ring).get(t.upper));
+            for (const word of [n.spot.car.words, n.spot.ends, n.spot.street, n.spot.near]) expect(up.c.what).toContain(word);
+            expect(up.c.what).not.toContain(n.spot.car.plate);
+            forms.car++;
+          } else if (n.kind === 'firm') {
             expect(byFirm(t.upper)).toBe(true);
             expect(n).toEqual({ kind: 'firm', first: firstOf(t.upper), business: pop.work[t.upper] });
             expect(up.c.what).toContain(city.businesses[n.business].name);
@@ -282,6 +289,10 @@ for (const [seed, size] of [[2, 3000], [4, 4000]] as const) {
       }
       expect(forms.firm).toBeGreaterThan(0);
       expect(forms.address).toBeGreaterThan(0);
+      // about one in three, but for those with no car to speak of
+      const share = forms.car / (forms.car + forms.firm + forms.address);
+      expect(share).toBeGreaterThan(0.2);
+      expect(share).toBeLessThan(0.42);
     });
 
     it('is the same every time, and empty for a home with no ring member', () => {
@@ -457,7 +468,7 @@ for (const [seed, size] of [[2, 3000], [4, 4000]] as const) {
         const s = talk(city, pop, ring, i, []);
         all++;
         if (BRUSHOFF_LINES.includes(s.text)) { brush++; expect(s.names).toBeUndefined(); continue; }
-        if (s.names === undefined) { neutral++; expect(NEUTRAL_LINES).toContain(s.text); continue; }
+        if (s.names === undefined) { neutral++; expect(templateOf([...NEUTRAL_LINES, ...CAR_LINES], s.text), s.text).toBeDefined(); expect(s.car !== undefined).toBe(!NEUTRAL_LINES.includes(s.text)); continue; }
         gossips++;
         // true gossip, by a real link
         expect(s.names).not.toBe(i);
@@ -507,10 +518,12 @@ for (const [seed, size] of [[2, 3000], [4, 4000]] as const) {
         expect(c.owner).toBe(ring.boss);
         forms.add(n.kind);
         // the same words as a real partial clue
-        expect(n.kind).toBe(byFirm(d) ? 'firm' : 'address');
-        expect(c.what).toContain(firstOf(d));
         expect(c.what).not.toContain(personName(pop, d));
-        expect(c.what).toContain(n.kind === 'firm' ? city.businesses[n.business].name : dwellingLabel(city.plots[pop.plot[d]], pop.dwelling[d]));
+        if (n.kind !== 'car') {
+          expect(n.kind).toBe(byFirm(d) ? 'firm' : 'address');
+          expect(c.what).toContain(firstOf(d));
+        }
+        expect(c.what).toContain(n.kind === 'car' ? n.spot.car.words : n.kind === 'firm' ? city.businesses[n.business].name : dwellingLabel(city.plots[pop.plot[d]], pop.dwelling[d]));
         expect(hasRealWord(c.what), c.what).toBe(false);
         // it settles like any other
         expect(identify(pop, ring, c.id, [])).toBeNull();
@@ -572,6 +585,15 @@ for (const [seed, size] of [[2, 3000], [4, 4000]] as const) {
     function resolve(ring: Ring, c: Clue): { found: number; plot: number; revisits: number } {
       const n = c.names;
       if (n.kind === 'person') return { found: identify(pop, ring, c.id, [])!, plot: -1, revisits: 0 };
+      if (n.kind === 'car') {
+        // the one car on that street that looks like the clue: its keeper is on record
+        const { car, ends, street } = n.spot;
+        const alike = city.streets.filter((s) => s.id === car.streetId && s.name === street).flatMap((s) => carsOn(city, s)).filter((k) => k.words === car.words && k.plate.endsWith(ends));
+        expect(alike.map((k) => k.id)).toEqual([car.id]);
+        const keeper = keeperOf(city, pop, ring, alike[0])!;
+        expect(identify(pop, ring, c.id, [keeper])).toBe(keeper);
+        return { found: keeper, plot: city.plots.findIndex((p) => p.id === n.spot.plotId), revisits: 0 };
+      }
       let seen: number[] = [], revisits = 0;
       if (n.kind === 'firm') seen = firmsShown(c.what).flatMap(staffIndices);
       else {
@@ -631,7 +653,7 @@ for (const [seed, size] of [[2, 3000], [4, 4000]] as const) {
           for (const c of s.held) {
             let r = resolved.get(c.id);
             if (!r) resolved.set(c.id, (r = resolve(ring, c)));
-            if (!s.identified.includes(r.found)) add(r.plot, (c.names.kind === 'firm' ? 1 : 0) + r.revisits, { identified: [...s.identified, r.found] });
+            if (!s.identified.includes(r.found)) add(r.plot, (c.names.kind === 'address' ? 0 : 1) + r.revisits, { identified: [...s.identified, r.found] });
           }
         }
       }

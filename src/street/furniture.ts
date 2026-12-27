@@ -12,7 +12,7 @@ import type { SceneBuilding, SceneCar } from './types';
 
 /** `off` is how far to the road's left it stands (m). A car faces `along`, which goes the way of the road's line or (`way` -1) against it. */
 export interface PlacedLamp { at: Vec2; toRoad: Vec2; off: number; tall: boolean }
-export interface PlacedCar { at: Vec2; along: Vec2; way: 1 | -1; off: number; shape: SceneCar['shape']; colour: string }
+export interface PlacedCar { id: string; at: Vec2; along: Vec2; way: 1 | -1; off: number; shape: SceneCar['shape']; colour: string }
 /** A bench or a bin; it faces `facing` (a unit vector): a path, or the road. */
 export interface PlacedThing { at: Vec2; facing: Vec2; off: number }
 export interface Placed { lamps: PlacedLamp[]; cars: PlacedCar[]; benches: PlacedThing[]; bins: PlacedThing[] }
@@ -285,7 +285,7 @@ function aloneOf(w: World, c: Cache, e: GEdge): Placed {
     const { p, dir } = at(s, off);
     // y points south, so +off is the driver's right going along the line: traffic on that side comes the other way
     const f = (side > 0) !== wrong ? -1 : 1;
-    if (carFits(w, c, e, p, dir, size)) out.cars.push({ at: p, along: { x: dir.x * f, y: dir.y * f }, way: f, off, shape, colour });
+    if (carFits(w, c, e, p, dir, size)) out.cars.push({ id: `${e.id}:${side > 0 ? 1 : 0}:${k}`, at: p, along: { x: dir.x * f, y: dir.y * f }, way: f, off, shape, colour });
   }
   return out;
 }

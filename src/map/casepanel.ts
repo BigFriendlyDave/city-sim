@@ -45,7 +45,7 @@ const timeOfDay = (t: number): string => `${two(Math.floor((t % DAY) / 60))}:${t
 const dayOf = (t: number): number => Math.floor(t / DAY) + 1;
 
 const HOW: Record<How, string> = {
-  case: 'named in the case file', testimony: 'spoken of', clue: 'named by a clue', records: 'on a staff list', visit: 'seen at the address',
+  case: 'named in the case file', testimony: 'spoken of', clue: 'named by a clue', records: 'on a staff list', visit: 'seen at the address', plate: 'from a number plate',
 };
 
 type Child = Node | string;
@@ -536,7 +536,8 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
       li.append(`Who? Go to ${c.firm} and read its staff list`);
       city.businesses.filter((b) => b.name === c.firm).forEach((b, i) => li.append(i ? ', ' : ': ', plotLink(b.plotId)));
       li.append('. ');
-    } else if (c.address) li.append('Who? Visit ', plotLink(c.address.plotId, c.address.label), ' when they are in, and check Who’s in. ');
+    } else if (c.car) li.append(`Whose? Find the car on ${c.car.street} near ${c.car.near}, and check its plate: `, plotLink(c.car.plotId), '. ');
+    else if (c.address) li.append('Who? Visit ', plotLink(c.address.plotId, c.address.label), ' when they are in, and check Who’s in. ');
     li.append(el('span', { cls: 'note', text: c.confirmed ? 'Confirmed.' : 'Not confirmed: talk to either of them.' }));
     if (c.confirmed && means) li.className = 'settled';
     return li;
