@@ -235,6 +235,7 @@ const MARKER: Record<string, { size: [number, number, number]; colour: string }>
 };
 /** From one name plate on a post to the next (m). */
 const PLATE = 1.05;
+const FLAT = new Set(['ground', 'road', 'water', 'line']);
 /** Leaves in three greens, by a tree's tone, and its trunk. */
 const CROWNS = ['#5f8a40', '#769a45', '#4a7544'] as const;
 const TRUNK = '#6b5543';
@@ -434,7 +435,7 @@ export function sceneToObject(THREE: Three, scene: Scene, kit?: Kit, on: string 
       const a = j * n + i;
       b.quad(0, a, a + 1, a + n + 1, a + n);
     }
-    const m = new THREE.Mesh(b.build(THREE), mats.plain('#6f8f4e', { surface: 'grass' }));
+    const m = new THREE.Mesh(b.build(THREE), mats.plain('#62804a', { surface: 'grass' }));
     m.userData = { kind: 'ground' };
     root.add(m);
   }
@@ -580,6 +581,13 @@ export function sceneToObject(THREE: Three, scene: Scene, kit?: Kit, on: string 
     }
     root.add(m);
   }
+  // the sun's shadows: the ground and what lies flat on it take them, everything that stands casts them too
+  root.traverse((o) => {
+    const m = o as ThreeNs.Mesh;
+    if (!m.isMesh || (m.material as ThreeNs.Material).type === 'MeshBasicMaterial') return;
+    m.receiveShadow = true;
+    m.castShadow = !FLAT.has(m.userData.kind as string);
+  });
   return root;
 }
 

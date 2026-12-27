@@ -9,9 +9,10 @@ import { angleBetween, keyStep, placeLabel, stepsFrom, whereabouts } from '../st
 import { arrowHeight, buildScene } from '../street/scene';
 import { disposeObject, sceneToObject } from './street3d';
 import { makeKit, makeSky } from './textures';
+import { SUN, makeLight } from './light';
 import { showNotice } from './notice';
 
-const SKY = '#a9c4d8';
+const SKY = '#bdd3e4';
 /** How far along the view the eye stands (m), so that a road's corner right under the viewer is behind the camera and
  * not in its plane, where a software renderer draws the triangles wrongly. */
 const EYE_AHEAD = 0.05;
@@ -141,12 +142,8 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
     loading.remove();
 
     const scene3 = new THREE.Scene();
-    scene3.background = new THREE.Color(SKY);
     scene3.fog = new THREE.Fog(SKY, 110, 255);
-    scene3.add(new THREE.AmbientLight('#ffffff', 1.5));
-    const sun = new THREE.DirectionalLight('#fff4e0', 1.9);
-    sun.position.set(80, 140, 50);
-    scene3.add(sun);
+    const light = makeLight(THREE, renderer, scene3);
     const camera = new THREE.PerspectiveCamera(70, 1, 0.3, 420);
     const arrowGeo = (() => {
       // an arrow lying flat, pointing along local +X: tip, two wings and a notch
@@ -155,10 +152,10 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
       return g;
     })();
     // drawn over everything: the road follows the ground across it, and would swallow a wing of a flat arrow
-    const arrowMat = new THREE.MeshBasicMaterial({ color: '#ffd23a', side: THREE.DoubleSide, depthTest: false, depthWrite: false, fog: false });
+    const arrowMat = new THREE.MeshBasicMaterial({ color: '#ffd23a', side: THREE.DoubleSide, depthTest: false, depthWrite: false, fog: false, toneMapped: false });
 
     const kit = makeKit(THREE);
-    const sky = makeSky(THREE, SKY);
+    const sky = makeSky(THREE, SKY, SUN);
     scene3.add(sky);
     let group: ThreeNs.Group | null = null;
     let arrowMeshes: ThreeNs.Mesh[] = [];
@@ -227,6 +224,7 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
       if (group) { scene3.remove(group); disposeObject(group); }
       group = next;
       scene3.add(group);
+      light.at(cur.pos.x, cur.z, cur.pos.y);
       plotIds = sc.buildings.map((b) => b.plotId);
       for (const m of arrowMeshes) scene3.remove(m);
       steps = stepsFrom(city, cur);
@@ -306,6 +304,7 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
       window.removeEventListener('resize', resize);
       if (group) { scene3.remove(group); disposeObject(group); group = null; }
       kit.dispose();
+      light.dispose();
       sky.geometry.dispose();
       sky.material.dispose();
       arrowGeo.dispose();

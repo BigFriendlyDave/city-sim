@@ -414,14 +414,14 @@ describe('the pixels', () => {
 });
 
 describe('sky', () => {
-  it('goes from #7fa9cf overhead to the fog colour at the horizon, unfogged', () => {
+  it('goes from #5b92cb overhead to the fog colour at the horizon, unfogged', () => {
     const sky = makeSky(THREE, '#a9c4d8');
     const mat = sky.material as THREE.MeshBasicMaterial;
     expect(mat.fog).toBe(false);
     expect(mat.vertexColors).toBe(true);
     expect(mat.depthWrite).toBe(false);
     const pos = sky.geometry.getAttribute('position'), col = sky.geometry.getAttribute('color');
-    const top = new THREE.Color('#7fa9cf'), low = new THREE.Color('#a9c4d8');
+    const top = new THREE.Color('#5b92cb'), low = new THREE.Color('#a9c4d8');
     for (let i = 0; i < pos.count; i++) {
       const c = new THREE.Color(col.getX(i), col.getY(i), col.getZ(i));
       const r = Math.hypot(pos.getX(i), pos.getY(i), pos.getZ(i));

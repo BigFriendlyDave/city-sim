@@ -451,6 +451,23 @@ describe('trees and fences', () => {
     expect(sceneToObject(THREE, s, undefined, null).children.filter((o) => o.userData.marker === 'street_sign')).toHaveLength(2);
   });
 
+  it('has everything that stands cast a shadow, and everything the sun lights take one', () => {
+    const g = sceneToObject(THREE, scene);
+    const seen = new Map<string, Set<boolean>>();
+    g.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh) return;
+      // signs are lit from inside
+      const lit = [m.material].flat()[0].type !== 'MeshBasicMaterial';
+      expect(m.receiveShadow).toBe(lit);
+      if (!lit) { expect(m.castShadow).toBe(false); return; }
+      const kind = m.userData.kind as string;
+      seen.set(kind, (seen.get(kind) ?? new Set()).add(m.castShadow));
+    });
+    for (const k of ['ground', 'road']) expect([...seen.get(k)!], k).toEqual([false]);
+    for (const k of ['building', 'marker']) expect([...seen.get(k)!], k).toEqual([true]);
+  });
+
   const bare = (): Scene => ({ ...scene, centre: { x: 0, y: 0 }, buildings: [], markers: [], roads: [], lines: [], water: [], trees: [], fences: [] });
   const trees: Scene['trees'] = [
     { at: { x: 0, y: 0 }, z: 2, height: 5, tone: 0 }, { at: { x: 10, y: 0 }, z: 3, height: 11, tone: 1 },
