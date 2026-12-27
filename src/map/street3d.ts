@@ -7,6 +7,7 @@ import { DOOR_W, frontNormal, loadingWidth } from '../street/looks';
 import { PAVEMENT_LIFT, ROAD_LIFT } from '../street/scene';
 import type { Scene, SceneBuilding, SceneFence, SceneTree } from '../street/types';
 import { offsetLine } from '../street/offset';
+import { furnitureMeshes } from './furniture3d';
 import { Builder, carriageways, centreLine, crossingGaps, lerp, mid, ribbon, unjoined } from './roads3d';
 import type { Square } from './roads3d';
 import { makeKit, PLAIN_V, SIGN_ASPECT, WINDOW } from './textures';
@@ -521,7 +522,7 @@ export function sceneToObject(THREE: Three, scene: Scene, kit?: Kit, on: string 
   // buildings
   for (const bd of scene.buildings) for (const m of buildingMesh(THREE, mats, hold, bd)) root.add(m);
 
-  const greenery = [...fenceMeshes(THREE, mats, scene.fences, origin), ...treeMeshes(THREE, mats, scene.trees)];
+  const greenery = [...fenceMeshes(THREE, mats, scene.fences, origin), ...treeMeshes(THREE, mats, scene.trees), ...furnitureMeshes(THREE, mats, scene.lamps, scene.cars)];
   if (greenery.length) root.add(...greenery);
 
   // markers: a post (or a canopy for a station) at the stated x, y, with the text kept in userData and drawn as a sprite in the browser
@@ -586,7 +587,8 @@ export function sceneToObject(THREE: Three, scene: Scene, kit?: Kit, on: string 
     const m = o as ThreeNs.Mesh;
     if (!m.isMesh || (m.material as ThreeNs.Material).type === 'MeshBasicMaterial') return;
     m.receiveShadow = true;
-    m.castShadow = !FLAT.has(m.userData.kind as string);
+    // a car's shadow is its body's: the wheels and glass add nothing to it
+    m.castShadow = !FLAT.has(m.userData.kind as string) && !(m.userData.kind === 'car' && m.userData.part === 'trim');
   });
   return root;
 }
