@@ -1,16 +1,17 @@
-import { bbox, dist, pointInPolygon } from '../core/geom';
+import { bbox, dist, pointInPolygon, projectToPolyline } from '../core/geom';
 import type { BBox, Vec2 } from '../core/geom';
 import { SpatialGrid } from '../core/spatial';
 import { heightAt } from '../gen/terrain';
 import type { City, GEdge, Plot, RailEdge, RailNode, RoadClass, TransitMode, WaterBody } from '../model/types';
 import { CUT_BELOW_BANK, deckHeight, waterInfo } from './deck';
+import { furnitureOf } from './furniture';
 import { fences, trees } from './greenery';
 import type { World } from './greenery';
 import { DOOR_W, frontNormal, loadingWidth, lookOf } from './looks';
 import type { Look } from './looks';
 import { cornerPiece, insideOf, offsetRoad } from './offset';
 import type { Corner, Ends } from './offset';
-import type { Scene, SceneBuilding, SceneLine, SceneMarker, SceneRoad, SceneSteps, SceneWater, Viewpoint } from './types';
+import type { Scene, SceneBuilding, SceneCar, SceneLamp, SceneLine, SceneMarker, SceneRoad, SceneSteps, SceneWater, Viewpoint } from './types';
 import { EYE_HEIGHT, STEP_LENGTH } from './walk';
 import { dcos, dsin } from '../core/dmath';
 
@@ -407,6 +408,21 @@ function profileOf(city: City, e: GEdge, grid: BBox, surface: (p: Vec2) => numbe
   return { pts, z, edgeZ, kerbZ };
 }
 
+/** The height a road or its pavement is drawn at, at a point `off` metres to the side of its line (+ is left). */
+function heightOn(e: GEdge, r: Profile, p: Vec2, off: number): number {
+  let { s } = projectToPolyline(r.pts, p), i = 0;
+  while (i + 2 < r.pts.length && s > dist(r.pts[i], r.pts[i + 1])) { s -= dist(r.pts[i], r.pts[i + 1]); i++; }
+  const t = Math.min(1, s / (dist(r.pts[i], r.pts[i + 1]) || 1));
+  const at = (z: number[]): number => z[i] + (z[i + 1] - z[i]) * t;
+  const side = off > 0 ? 'left' : 'right', half = e.width / 2, far = Math.abs(off);
+  const edge = at(r.edgeZ ? r.edgeZ[side] : r.z);
+  if (far <= half) return at(r.z) + ((edge - at(r.z)) * far) / half + ROAD_LIFT;
+  return edge + ((at(r.kerbZ ? r.kerbZ[side] : r.z) - edge) * Math.min(1, (far - half) / PAVEMENT[e.cls])) + PAVEMENT_LIFT;
+}
+
+/** How far along and across a car its heights are taken, about where its wheels are (m). */
+const AXLE = 1.3, TRACK = 0.7;
+
 const EVERYWHERE: BBox = { minX: -Infinity, minY: -Infinity, maxX: Infinity, maxY: Infinity };
 
 /** The heights at a corner: the higher of what the two roads need there, each worked out over its whole length. */
@@ -523,6 +539,8 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
 
   // roads and street signs
   const roads: SceneRoad[] = [];
+  const lamps: SceneLamp[] = [];
+  const cars: SceneCar[] = [];
   const markers: SceneMarker[] = [];
   const signed = new Set<string>();
   for (const e of [...ctx.roads.query(box)].sort((a, b) => a.id - b.id)) {
@@ -533,6 +551,20 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     const profile = profileOf(city, e, grid, surface, ends);
     if (ends) join(city, ctx, e, profile, surface);
     roads.push({ ...profile, width: e.width, pavement: PAVEMENT[e.cls], cls: e.cls, bridge: e.bridge, name, ...(ends ? { ends } : {}) });
+    const placed = furnitureOf(ctx.world, e);
+    for (const l of placed.lamps) {
+      if (dist(l.at, c) <= radius) lamps.push({ at: l.at, z: heightOn(e, profile, l.at, l.off), toRoad: l.toRoad, tall: l.tall });
+    }
+    for (const { at, along, way, off, shape, colour } of placed.cars) {
+      if (dist(at, c) > radius) continue;
+      /** The road under a wheel: `f` metres ahead of the middle and `r` to the car's right. */
+      const under = (f: number, r: number): number => {
+        const p = { x: at.x + along.x * f - along.y * r, y: at.y + along.y * f + along.x * r };
+        return heightOn(e, profile, p, off + way * r);
+      };
+      const fr = under(AXLE, TRACK), fl = under(AXLE, -TRACK), br = under(-AXLE, TRACK), bl = under(-AXLE, -TRACK);
+      cars.push({ at, z: (fr + fl + br + bl) / 4, along, rise: (fr + fl - br - bl) / (4 * AXLE), lean: (fr + br - fl - bl) / (4 * TRACK), shape, colour });
+    }
     if (name === null) continue;
     for (const nid of e.a === e.b ? [e.a] : [e.a, e.b]) {
       const p = ctx.roadNodes.get(nid);
@@ -590,5 +622,5 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     }
   }
 
-  return { centre: { x: c.x, y: c.y }, radius, ground: { x0, y0, step: GROUND_STEP, n, z }, buildings, roads, lines, water, markers, trees: trees(ctx.world, c, radius), fences: runs };
+  return { centre: { x: c.x, y: c.y }, radius, ground: { x0, y0, step: GROUND_STEP, n, z }, buildings, roads, lines, water, markers, trees: trees(ctx.world, c, radius), fences: runs, lamps, cars };
 }

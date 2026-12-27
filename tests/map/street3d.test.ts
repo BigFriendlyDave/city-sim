@@ -431,7 +431,7 @@ describe('trees and fences', () => {
   // (every name at a junction used to be drawn in one spot, one over the other)
   it('names at a junction the streets you would come to, one plate over another, never the one you are on', () => {
     const at = { x: 3, y: 4 }, sign = (text: string, p = at) => ({ kind: 'street_sign' as const, at: p, z: 5, text });
-    const s: Scene = { ...scene, buildings: [], roads: [], lines: [], water: [], trees: [], fences: [], markers: [sign('Ash Road'), sign('Birch Lane'), sign('Cedar Way'), sign('Birch Lane', { x: 30, y: 4 })] };
+    const s: Scene = { ...scene, buildings: [], roads: [], lines: [], water: [], trees: [], fences: [], lamps: [], cars: [], markers: [sign('Ash Road'), sign('Birch Lane'), sign('Cedar Way'), sign('Birch Lane', { x: 30, y: 4 })] };
     const plates = (on: string | null): { x: number; y: number; text: string }[] => {
       const out: { x: number; y: number; text: string }[] = [];
       const g = sceneToObject(THREE, s, undefined, on);
@@ -468,7 +468,7 @@ describe('trees and fences', () => {
     for (const k of ['building', 'marker']) expect([...seen.get(k)!], k).toEqual([true]);
   });
 
-  const bare = (): Scene => ({ ...scene, centre: { x: 0, y: 0 }, buildings: [], markers: [], roads: [], lines: [], water: [], trees: [], fences: [] });
+  const bare = (): Scene => ({ ...scene, centre: { x: 0, y: 0 }, buildings: [], markers: [], roads: [], lines: [], water: [], trees: [], fences: [], lamps: [], cars: [] });
   const trees: Scene['trees'] = [
     { at: { x: 0, y: 0 }, z: 2, height: 5, tone: 0 }, { at: { x: 10, y: 0 }, z: 3, height: 11, tone: 1 },
     { at: { x: 20, y: 5 }, z: 0, height: 8, tone: 2 }, { at: { x: 30, y: 5 }, z: 1, height: 7, tone: 2 },
@@ -486,6 +486,36 @@ describe('trees and fences', () => {
     m.getMatrixAt(i, mat);
     const pos = m.geometry.getAttribute('position');
     return Array.from({ length: pos.count }, (_, k) => new THREE.Vector3().fromBufferAttribute(pos, k).applyMatrix4(mat));
+  });
+
+  it('draws each lamp and car where it stands: cars facing along, wheels on the road, in their own colour', () => {
+    const car = (over: Partial<Scene['cars'][number]>): Scene['cars'][number] => ({ at: { x: 0, y: 0 }, z: 5, along: { x: 1, y: 0 }, rise: 0, lean: 0, shape: 'hatch', colour: '#6d2a2a', ...over });
+    const cars = [car({}), car({ at: { x: 20, y: 0 }, along: { x: 0, y: 1 }, rise: 0.1 }), car({ at: { x: 40, y: 0 }, lean: 0.1, colour: '#2f4a6b' })];
+    const g = sceneToObject(THREE, { ...bare(), cars, lamps: [{ at: { x: 60, y: 0 }, z: 5, toRoad: { x: 0, y: 1 }, tall: false }] });
+    g.updateMatrixWorld(true);
+    const meshes: THREE.InstancedMesh[] = [];
+    g.traverse((o) => { if (['car', 'lamp'].includes(o.userData.kind as string)) meshes.push(o as THREE.InstancedMesh); });
+    const of = (kind: string, part?: string) => meshes.find((m) => m.userData.kind === kind && m.userData.part === part)!;
+    const put = (m: THREE.InstancedMesh, i: number, p: THREE.Vector3): THREE.Vector3 => { const at = new THREE.Matrix4(); m.getMatrixAt(i, at); return p.applyMatrix4(at); };
+    expect(meshes.length).toBe(3);
+    const paint = of('car', 'paint'), trim = of('car', 'trim');
+    expect([paint.count, trim.count]).toEqual([3, 3]);
+    expect([paint.castShadow, trim.castShadow, of('lamp').castShadow]).toEqual([true, false, true]);
+    trim.geometry.computeBoundingBox();
+    expect(trim.geometry.boundingBox!.min.y).toBeCloseTo(0, 2);
+    // the second faces south and uphill, the third leans: higher on its right, which is south of a car facing east
+    const nose = put(paint, 1, new THREE.Vector3(1, 0, 0));
+    expect([nose.x, nose.z]).toEqual([expect.closeTo(20, 5), expect.closeTo(0.995, 2)]);
+    expect(nose.y).toBeCloseTo(5.0995, 2);
+    const right = put(paint, 2, new THREE.Vector3(0, 0, 1));
+    expect(right.z).toBeGreaterThan(0.9);
+    expect(right.y).toBeCloseTo(5.0995, 2);
+    const c = new THREE.Color();
+    paint.getColorAt(2, c);
+    expect(c.getHexString()).toBe('2f4a6b');
+    // the lamp's arm reaches over the road
+    const arm = put(of('lamp'), 0, new THREE.Vector3(1, 5, 0));
+    expect([arm.x, arm.z]).toEqual([expect.closeTo(60, 5), expect.closeTo(1, 5)]);
   });
 
   it('draws trees as at most two instanced meshes a tone, a trunk and a crown of the tree\'s height', () => {

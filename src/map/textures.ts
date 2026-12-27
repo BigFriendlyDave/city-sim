@@ -314,6 +314,8 @@ export interface Hold {
 export interface Kit {
   /** A lit material that every scene shares. */
   plain(colour: string, opts?: { offset?: number; surface?: Surface }): ThreeNs.Material;
+  /** A lit material that takes its colours from the shape's corners. */
+  painted(): ThreeNs.Material;
   door(colour: string): ThreeNs.Material;
   shutter(colour: string): ThreeNs.Material;
   hold(): Hold;
@@ -401,6 +403,11 @@ export function makeKit(THREE: Three): Kit {
 
   return {
     plain: (colour, opts = {}) => shared(`p|${colour}|${opts.offset ?? 0}|${opts.surface ?? ''}`, () => lambert(colour, opts.surface ? surface(opts.surface) : null, opts.offset)),
+    painted: () => shared('painted', () => {
+      const m = new THREE.MeshLambertMaterial({ side: THREE.DoubleSide, vertexColors: true });
+      m.userData = { kit: true };
+      return m;
+    }),
     door: (colour) => shared(`d|${colour}`, () => lambert(colour, texture('door', () => doorTexture(THREE)))),
     shutter: (colour) => shared(`l|${colour}`, () => lambert(colour, texture('shutter', () => shutterTexture(THREE)))),
     hold,

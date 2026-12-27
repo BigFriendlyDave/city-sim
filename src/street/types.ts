@@ -78,6 +78,13 @@ export interface SceneWater { id: string /* the WaterBody id */; polygon: Vec2[]
 export interface SceneTree { at: Vec2; z: number; height: number; tone: 0 | 1 | 2 }
 /** A run of garden hedge or wall in front of a house, beside a gate or cut off by what it may not stand on. `z` is per point. */
 export interface SceneFence { plotId: string; kind: 'hedge' | 'wall'; pts: Vec2[]; z: number[] }
+/** A street lamp at `at`, its arm reaching towards `toRoad` (a unit vector). `z` is the drawn pavement. */
+export interface SceneLamp { at: Vec2; z: number; toRoad: Vec2; tall: boolean }
+/**
+ * A parked car: its middle, on the drawn road at `z`, facing `along` (a unit vector). The road climbs `rise` per metre
+ * that way, and `lean` per metre to the car's right.
+ */
+export interface SceneCar { at: Vec2; z: number; along: Vec2; rise: number; lean: number; shape: 'hatch' | 'saloon' | 'estate' | 'van'; colour: string }
 export interface Scene {
   centre: Vec2;
   radius: number;
@@ -90,4 +97,6 @@ export interface Scene {
   markers: SceneMarker[];
   trees: SceneTree[];
   fences: SceneFence[];
+  lamps: SceneLamp[];
+  cars: SceneCar[];
 }
