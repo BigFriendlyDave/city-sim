@@ -5,7 +5,7 @@ import type * as ThreeNs from 'three';
 import type { City } from '../model/types';
 import type { Vec2 } from '../core/geom';
 import type { Step, Viewpoint } from '../street/types';
-import { angleBetween, keyStep, placeLabel, stepsFrom } from '../street/walk';
+import { angleBetween, keyStep, placeLabel, stepsFrom, whereabouts } from '../street/walk';
 import { arrowHeight, buildScene } from '../street/scene';
 import { disposeObject, sceneToObject } from './street3d';
 import { makeKit, makeSky } from './textures';
@@ -85,7 +85,9 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
   roadBtn.hidden = true;
   const labelEl = document.createElement('div');
   labelEl.className = 'svlabel';
-  root.append(loading, mapBtn, roadBtn, labelEl);
+  const whereEl = document.createElement('div');
+  whereEl.className = 'svwhere';
+  root.append(loading, mapBtn, roadBtn, labelEl, whereEl);
   document.body.append(root);
 
   let teardown: () => void = () => {};
@@ -209,6 +211,8 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
       sky.position.copy(camera.position);
       camera.lookAt(camera.position.x + Math.cos(heading) * cp, cur.z + Math.sin(pitch), camera.position.z + Math.sin(heading) * cp);
       renderer.render(scene3, camera);
+      const where = whereabouts(city.size, cur.pos, heading);
+      if (whereEl.textContent !== where) whereEl.textContent = where;
       frames++;
       publish();
     };
@@ -219,7 +223,7 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
     /** Build the scene around `cur` in place of the old one (freed first), with an arrow on the road for each step. */
     const rebuild = (prebuilt?: ReturnType<typeof buildScene>): void => {
       const sc = prebuilt ?? buildScene(city, cur);
-      const next = sceneToObject(THREE, sc, kit);
+      const next = sceneToObject(THREE, sc, kit, placeLabel(city, cur).street);
       if (group) { scene3.remove(group); disposeObject(group); }
       group = next;
       scene3.add(group);

@@ -275,6 +275,13 @@ export function labelPlots(city: City, vp: Viewpoint): { street: string | null; 
   return { street, left, right };
 }
 
+const COMPASS = ['east', 'south-east', 'south', 'south-west', 'west', 'north-west', 'north', 'north-east'];
+/** Where p is: metres east and north of the map's bottom left corner, and the way a heading faces (y runs down the map). */
+export function whereabouts(size: number, p: Vec2, heading: number): string {
+  const eighth = ((Math.round(heading / (Math.PI / 4)) % 8) + 8) % 8;
+  return `E ${Math.round(p.x)} · N ${Math.round(size - p.y)} · facing ${COMPASS[eighth]}`;
+}
+
 /** The street name and the house numbers on each side (plots of that street within 30 m). */
 export function placeLabel(city: City, vp: Viewpoint): PlaceLabel {
   const { street, left, right } = labelPlots(city, vp);

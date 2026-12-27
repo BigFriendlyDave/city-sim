@@ -1156,6 +1156,11 @@ try {
     return c.streets.find((s) => s.id === e.streetId)?.name ?? '';
   }, vp0.edgeId);
   assert(streetName0 !== '' && label0.includes(streetName0), `the label names the street: "${label0}" vs "${streetName0}"`);
+  // the status line says where you are, clear of the street's name, in place of the city's counts
+  const where0 = await page.textContent('#streetview .svwhere');
+  const size0 = await page.evaluate(() => window.__city.size);
+  assert(where0.startsWith(`E ${Math.round(vp0.pos.x)} · N ${Math.round(size0 - vp0.pos.y)} · facing `), `where you are: "${where0}"`);
+  assert(await page.locator('#stats').isHidden(), 'the counts make way in street view');
   // looking: dragging right turns right (adds to the heading); tilt is clamped
   const look0 = await page.evaluate(() => ({ h: window.__debug.streetView.h, pitch: window.__debug.streetView.pitch }));
   await page.mouse.move(600, 400);

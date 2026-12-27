@@ -428,6 +428,29 @@ describe('walls, loading doors, steps and footpaths', () => {
 });
 
 describe('trees and fences', () => {
+  // (every name at a junction used to be drawn in one spot, one over the other)
+  it('names at a junction the streets you would come to, one plate over another, never the one you are on', () => {
+    const at = { x: 3, y: 4 }, sign = (text: string, p = at) => ({ kind: 'street_sign' as const, at: p, z: 5, text });
+    const s: Scene = { ...scene, buildings: [], roads: [], lines: [], water: [], trees: [], fences: [], markers: [sign('Ash Road'), sign('Birch Lane'), sign('Cedar Way'), sign('Birch Lane', { x: 30, y: 4 })] };
+    const plates = (on: string | null): { x: number; y: number; text: string }[] => {
+      const out: { x: number; y: number; text: string }[] = [];
+      const g = sceneToObject(THREE, s, undefined, on);
+      g.updateMatrixWorld(true);
+      for (const post of g.children.filter((o) => o.userData.marker === 'street_sign')) {
+        for (const [k, text] of (post.userData.names as string[]).entries()) out.push({ x: post.position.x, y: k, text });
+      }
+      return out;
+    };
+    const names = (on: string | null, x: number): string[] => plates(on).filter((p) => p.x === x).map((p) => p.text);
+    expect(names('Birch Lane', 3)).toEqual(['Ash Road', 'Cedar Way']);
+    expect(names('Ash Road', 3)).toEqual(['Birch Lane', 'Cedar Way']);
+    expect(names(null, 3)).toEqual(['Ash Road', 'Birch Lane', 'Cedar Way']);
+    // only its own name there is to show: a dead end, or a bend
+    expect(names('Birch Lane', 30)).toEqual(['Birch Lane']);
+    // one post to a junction
+    expect(sceneToObject(THREE, s, undefined, null).children.filter((o) => o.userData.marker === 'street_sign')).toHaveLength(2);
+  });
+
   const bare = (): Scene => ({ ...scene, centre: { x: 0, y: 0 }, buildings: [], markers: [], roads: [], lines: [], water: [], trees: [], fences: [] });
   const trees: Scene['trees'] = [
     { at: { x: 0, y: 0 }, z: 2, height: 5, tone: 0 }, { at: { x: 10, y: 0 }, z: 3, height: 11, tone: 1 },
