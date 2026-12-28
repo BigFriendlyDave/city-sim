@@ -2,11 +2,12 @@ import { deriveSeed, makeRng } from '../core/rng';
 import type { Rng } from '../core/rng';
 import { dist } from '../core/geom';
 import type { Vec2 } from '../core/geom';
-import type { BuildingType, City, Plot } from '../model/types';
+import type { BuildingType, Business, City, Plot } from '../model/types';
+import { shopFrontOf } from './shops';
 import type { Roof, SceneBuilding } from './types';
 
 /** A building's look: everything but where it stands on the ground. */
-export type Look = Omit<SceneBuilding, 'footprint' | 'base' | 'plinth' | 'plotId' | 'doors' | 'steps'> & { doors: { at: Vec2; label: string }[] };
+export type Look = Omit<SceneBuilding, 'footprint' | 'base' | 'plinth' | 'plotId' | 'doors' | 'steps' | 'shop'> & { doors: { at: Vec2; label: string }[]; shop: ReturnType<typeof shopFrontOf> | null };
 
 export const DOOR_W = 1;
 /** A loading door is 4 m wide, or 60% of a narrow front. */
@@ -122,26 +123,30 @@ export function lookOf(city: City, plot: Plot): Look | null {
   // a warehouse has one large loading door in the middle of its front
   const loading = plot.type === 'warehouse';
   const doors = loading ? [{ at: lerp(plot.footprint[0], plot.footprint[1], 0.5), label: doorsOf(plot)[0].label }] : doorsOf(plot);
-  let sign: string | null = null;
+  let sign: string | null = null, shop: Look['shop'] = null;
   const e = plot.entrance;
   if (e) sign = plot.address.name ?? null;
   else if (plot.type === 'shop' || plot.type === 'shop_with_flats') {
-    const names = businessNames(city).get(plot.id);
-    if (names && names.length > 0) sign = rng.pick(names);
+    const here = businessesAt(city).get(plot.id);
+    if (here) {
+      const b = rng.pick(here);
+      sign = b.name;
+      shop = shopFrontOf(city, plot, b.trade);
+    }
   }
-  return { height: storeys * spec.sh, storeys, roof, wall, roofColour, surface, roofSurface, doorColour, windows: { perStorey, spacing }, doors, loading, sign, entrance: e ? { at: e.door, label: e.line === 'subway' ? 'SUBWAY' : 'RAILWAY' } : null };
+  return { height: storeys * spec.sh, storeys, roof, wall, roofColour, surface, roofSurface, doorColour, windows: { perStorey, spacing }, doors, loading, sign, shop, entrance: e ? { at: e.door, label: e.line === 'subway' ? 'SUBWAY' : 'RAILWAY' } : null };
 }
 
-const namesCache = new WeakMap<City, Map<string, string[]>>();
-function businessNames(city: City): Map<string, string[]> {
-  let m = namesCache.get(city);
+const businessCache = new WeakMap<City, Map<string, Business[]>>();
+function businessesAt(city: City): Map<string, Business[]> {
+  let m = businessCache.get(city);
   if (!m) {
     m = new Map();
     for (const b of city.businesses) {
       const l = m.get(b.plotId);
-      if (l) l.push(b.name); else m.set(b.plotId, [b.name]);
+      if (l) l.push(b); else m.set(b.plotId, [b]);
     }
-    namesCache.set(city, m);
+    businessCache.set(city, m);
   }
   return m;
 }

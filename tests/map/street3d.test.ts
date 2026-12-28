@@ -34,6 +34,12 @@ beforeAll(() => {
   busy = best;
 }, 300_000);
 
+/** A plain shop front across a building's front wall. */
+function front(bd: SceneBuilding): NonNullable<SceneBuilding['shop']> {
+  const [a, b] = bd.footprint, len = Math.hypot(b.x - a.x, b.y - a.y);
+  return { trade: 'baker', paint: '#234a38', ink: '#f5ecd2', serif: false, from: 0.08, to: len - 0.08, door: len / 2, flat: null };
+}
+
 describe('sceneToObject', () => {
   it('draws one mesh per building, matching the footprints and heights', () => {
     const g = sceneToObject(THREE, scene);
@@ -90,7 +96,7 @@ describe('sceneToObject', () => {
     }
     expect(checked).toBeGreaterThan(0);
     // a building put 50 m east of the viewpoint, and one 50 m north
-    const mk = (dx: number, dy: number): SceneBuilding => ({ ...scene.buildings[0], plotId: 'x', base: 0, plinth: 0, roof: 'flat', doors: [], steps: [], loading: false, sign: null, footprint: [{ x: c.x + dx, y: c.y + dy }, { x: c.x + dx + 5, y: c.y + dy }, { x: c.x + dx + 5, y: c.y + dy + 5 }, { x: c.x + dx, y: c.y + dy + 5 }] });
+    const mk = (dx: number, dy: number): SceneBuilding => ({ ...scene.buildings[0], plotId: 'x', base: 0, plinth: 0, roof: 'flat', doors: [], steps: [], loading: false, sign: null, shop: null, footprint: [{ x: c.x + dx, y: c.y + dy }, { x: c.x + dx + 5, y: c.y + dy }, { x: c.x + dx + 5, y: c.y + dy + 5 }, { x: c.x + dx, y: c.y + dy + 5 }] });
     const east = box(buildingsOf(sceneToObject(THREE, { ...scene, buildings: [mk(50, 0)] }))[0]);
     const north = box(buildingsOf(sceneToObject(THREE, { ...scene, buildings: [mk(0, -50)] }))[0]);
     expect(east.min.x).toBeGreaterThan(c.x);
@@ -133,7 +139,7 @@ describe('sceneToObject', () => {
         { kind: 'station', at: { x: scene.centre.x + 10, y: scene.centre.y }, z: 5, text: 'Test Cross' },
         { kind: 'bus_stop', at: { x: scene.centre.x, y: scene.centre.y + 10 }, z: 6, text: 'Mill Road' },
       ],
-      buildings: [{ ...scene.buildings[0], sign: 'Corner Bakery' }],
+      buildings: [{ ...scene.buildings[0], sign: 'Corner Bakery', shop: front(scene.buildings[0]) }],
     };
     const g = sceneToObject(THREE, sc);
     const texts = new Set<string>();
@@ -182,12 +188,44 @@ describe('sceneToObject', () => {
   });
   it('caps the roof rise at 4 m, so a big shed never gets a roof taller than its walls', () => {
     const c = busy.centre;
-    const shed: SceneBuilding = { ...busy.buildings[0], plotId: 'shed', base: 0, plinth: 0, height: 7, roof: 'pitched', doors: [], steps: [], loading: false, sign: null,
+    const shed: SceneBuilding = { ...busy.buildings[0], plotId: 'shed', base: 0, plinth: 0, height: 7, roof: 'pitched', doors: [], steps: [], loading: false, sign: null, shop: null,
       footprint: [{ x: c.x, y: c.y }, { x: c.x + 80, y: c.y }, { x: c.x + 80, y: c.y + 60 }, { x: c.x, y: c.y + 60 }] };
     const g = sceneToObject(THREE, { ...busy, buildings: [shed] });
     const top = box(buildingsOf(g)[0]).max.y;
     expect(top).toBeGreaterThan(7 + 0.5);
     expect(top).toBeLessThanOrEqual(7 + 4 + 1e-6);
+  });
+
+  it('draws the fronts of all the shops in one mesh of paint and one of glass, on their walls and above the ground', () => {
+    const F = [{ x: 0, y: 0 }, { x: 8, y: 0 }, { x: 8, y: -10 }, { x: 0, y: -10 }];
+    const base: SceneBuilding = { ...busy.buildings[0], plotId: 's0', footprint: F, base: 4, plinth: 0.6, height: 10.2, storeys: 3, roof: 'flat', steps: [], loading: false, entrance: null,
+      doors: [{ at: { x: 4, y: 0 }, label: '7', z: 4.6 }], sign: 'The Old Bakers', windows: { perStorey: 2, spacing: 4 }, shop: null };
+    const shop = { ...front(base), to: 6.5, flat: { at: { x: 7.2, y: 0 }, z: 4.2 } };
+    const shift = (dx: number): SceneBuilding => ({ ...base, plotId: `s${dx}`, footprint: F.map((p) => ({ x: p.x + dx, y: p.y })), shop: { ...shop, flat: { at: { x: 7.2 + dx, y: 0 }, z: 4.2 } } });
+    const g = sceneToObject(THREE, { ...busy, buildings: [shift(0), shift(20)] });
+    const fronts = g.children.filter((o) => o.userData.kind === 'shopfront') as THREE.Mesh[];
+    expect(fronts.map((m) => m.userData.part).sort()).toEqual(['glass', 'paint']);
+    for (const m of fronts) {
+      expect(m.castShadow).toBe(false);
+      const b = box(m);
+      expect(b.min.x).toBeGreaterThanOrEqual(0);
+      expect(b.max.x).toBeLessThan(26.6);
+      // on the outside of the wall, and shallow; from the ground to under the next floor's windows
+      expect(b.min.z).toBeGreaterThanOrEqual(-1e-6);
+      expect(b.max.z).toBeLessThan(0.3);
+      expect(b.min.y).toBeGreaterThanOrEqual(4 - 1e-6);
+      expect(b.max.y).toBeLessThan(4.6 + 3.4 * 1.31 - 0.1);
+    }
+    // the name is on the board, over the glass, and as wide as the front allows
+    const name = box(g.children.find((o) => o.userData.text === 'The Old Bakers')!), glass = box(fronts.find((m) => m.userData.part === 'glass')!);
+    expect(name.min.y).toBeGreaterThan(glass.max.y);
+    expect(name.min.x).toBeGreaterThan(shop.from);
+    expect(name.max.x).toBeLessThan(shop.to);
+    // no more to draw for a second shop than its building and its name
+    const one = sceneToObject(THREE, { ...busy, buildings: [shift(0)] });
+    expect(g.children.length - one.children.length).toBe(2);
+    disposeObject(g);
+    disposeObject(one);
   });
 
   it('shop signs read left to right from outside, whichever way the front edge runs round the footprint (seed 4 at 4000)', () => {
@@ -241,7 +279,7 @@ describe('station entrances', () => {
   const host = (over: Partial<SceneBuilding>): SceneBuilding => ({
     plotId: 'h', footprint: [{ x: 0, y: 0 }, { x: 12, y: 0 }, { x: 12, y: 10 }, { x: 0, y: 10 }], base: 0, plinth: 0, height: 4, storeys: 1,
     roof: 'flat', wall: '#8b4b3a', roofColour: '#6b6e72', surface: 'render', roofSurface: 'flat', doorColour: '#2f4a6d', windows: { perStorey: 3, spacing: 4 }, doors: [{ at: { x: 6, y: 0 }, label: '', z: 0 }], loading: false, steps: [],
-    sign: 'Finfield subway station', entrance: { at: { x: 6, y: 0 }, label: 'SUBWAY' }, ...over,
+    sign: 'Finfield subway station', shop: null, entrance: { at: { x: 6, y: 0 }, label: 'SUBWAY' }, ...over,
   });
   const built = (bd: SceneBuilding) => sceneToObject(THREE, { ...scene, centre: { x: 0, y: 0 }, buildings: [bd], markers: [], roads: [], lines: [], water: [] });
   const signOf = (g: THREE.Group) => g.children.find((o) => o.userData.kind === 'marker' && o.userData.plotId === 'h') as THREE.Mesh;
@@ -351,7 +389,7 @@ describe('walls, loading doors, steps and footpaths', () => {
   const block = (over: Partial<SceneBuilding>): SceneBuilding => ({
     plotId: 'b', footprint: [{ x: 0, y: 0 }, { x: 12, y: 0 }, { x: 12, y: 24 }, { x: 0, y: 24 }], base: 0, plinth: 0, height: 7, storeys: 1,
     roof: 'flat', wall: '#8f9a8f', roofColour: '#6b6e72', surface: 'metal', roofSurface: 'flat', doorColour: '#2f4a6d', windows: { perStorey: 4, spacing: 3 }, doors: [{ at: { x: 6, y: 0 }, label: '', z: 0 }],
-    loading: false, steps: [], sign: null, entrance: null, ...over,
+    loading: false, steps: [], sign: null, shop: null, entrance: null, ...over,
   });
   const built = (bd: SceneBuilding) => buildingsOf(sceneToObject(THREE, { ...scene, centre: { x: 0, y: 0 }, buildings: [bd], markers: [], roads: [], lines: [], water: [] }))[0];
   /** The wall quads: the group drawn with each material index, as lists of corner points and u. */

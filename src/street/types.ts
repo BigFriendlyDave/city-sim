@@ -51,9 +51,17 @@ export interface SceneBuilding {
   steps: SceneSteps[];
   /** Business name on a shop front; at a station entrance, the station's name. */
   sign: string | null;
+  /** The front of a shop, with `sign` on its name board. */
+  shop: ShopFront | null;
   /** A station's way in: where its doorway is, the word over it, and (in a scene) the ground at the door. */
   entrance: { at: Vec2; label: 'SUBWAY' | 'RAILWAY'; z?: number } | null;
 }
+/**
+ * A shop's front on the ground floor: display windows between `from` and `to` (metres along footprint edge 0→1), its
+ * door in the middle of the edge at `door`, in one `paint` with lettering in `ink`. `flat` is the door to the flats above,
+ * beside it, and the drawn ground there.
+ */
+export interface ShopFront { trade: string; paint: string; ink: string; serif: boolean; from: number; to: number; door: number; flat: { at: Vec2; z: number } | null }
 /**
  * Steps from the floor out of a door: `count` treads, the first level with the floor and each next one `rise` lower and
  * `tread` further out. `at` is the door, `z` the drawn ground there.

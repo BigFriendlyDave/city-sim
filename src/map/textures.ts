@@ -242,6 +242,15 @@ function shutterTexture(THREE: Three): ThreeNs.DataTexture {
   });
 }
 
+/** A shop's window: a dim room behind glass that takes a little of the sky. */
+function displayTexture(THREE: Three): ThreeNs.DataTexture {
+  return dataTexture(THREE, 'display', 128, 128, () => (u, v) => {
+    const sky = 0.16 * v + (Math.abs(u - 0.2 - 0.5 * v) < 0.09 ? 0.1 : 0);
+    const room = v < 0.12 ? 0.62 : 0.3 + 0.25 * v;
+    return [Math.round(150 * room + 150 * sky), Math.round(138 * room + 175 * sky), Math.round(112 * room + 200 * sky), 0];
+  });
+}
+
 /** The word over a station's way in, its name under it. Colours: the subway loop's orange, the map's station blue. */
 export const ENTRANCE_COLOUR = { SUBWAY: '#e8731a', RAILWAY: '#2f5d8c' } as const;
 export const SIGN_ASPECT = 8 / 3;
@@ -271,6 +280,21 @@ function textTexture(THREE: Three, text: string): ThreeNs.Texture | null {
     g.textBaseline = 'middle';
     g.fillText(text, 128, 34, 240);
   });
+}
+
+/** A shop's name in `ink` on a board painted `paint`. */
+function boardTexture(THREE: Three, text: string, paint: string, ink: string, serif: boolean): ThreeNs.Texture | null {
+  const t = canvasTexture(THREE, 512, 64, (g) => {
+    g.fillStyle = paint;
+    g.fillRect(0, 0, 512, 64);
+    g.fillStyle = ink;
+    g.font = `bold 46px ${serif ? 'Georgia, serif' : 'sans-serif'}`;
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillText(text, 256, 34, 500);
+  });
+  if (t) t.anisotropy = 4;
+  return t;
 }
 
 function entranceTexture(THREE: Three, label: keyof typeof ENTRANCE_COLOUR, name: string): ThreeNs.Texture | null {
@@ -303,7 +327,8 @@ export interface Hold {
   /** A wall with windows, `cw` by `ch` metres a cell; its UVs count cells. */
   windows(surface: Surface, colour: string, cw: number, ch: number): ThreeNs.Material;
   roof(surface: Surface, colour: string): ThreeNs.Material;
-  sign(text: string): ThreeNs.Material;
+  /** A shop's name on its board. */
+  board(text: string, paint: string, ink: string, serif: boolean): ThreeNs.Material;
   entrance(label: keyof typeof ENTRANCE_COLOUR, name: string): ThreeNs.Material;
   /** A name floating over a marker; null without a document. */
   sprite(text: string): ThreeNs.SpriteMaterial | null;
@@ -318,6 +343,8 @@ export interface Kit {
   painted(): ThreeNs.Material;
   door(colour: string): ThreeNs.Material;
   shutter(colour: string): ThreeNs.Material;
+  /** A shop's window: its UVs are a pane's. */
+  display(): ThreeNs.Material;
   hold(): Hold;
   /** Textures alive: those every view shares, and the signs held for scenes. */
   counts(): { shared: number; held: number };
@@ -376,7 +403,13 @@ export function makeKit(THREE: Three): Kit {
         return lit(`g|${s}|${w}|${h}|${colour}`, colour, () => texture(`g|${s}|${w}|${h}`, () => windowTexture(THREE, s, w, h)));
       },
       roof: (s, colour) => lit(`r|${s}|${colour}`, colour, () => surface(s)),
-      sign: (text) => get(`s|${text}`, () => { const t = textTexture(THREE, text); return { material: flat(t, '#f3efe2'), texture: t }; }).material,
+      // in daylight like the board it is on, so that the two match
+      board: (text, paint, ink, serif) => get(`s|${text}|${paint}|${ink}|${serif}`, () => {
+        const t = boardTexture(THREE, text, paint, ink, serif);
+        const m = new THREE.MeshLambertMaterial({ color: t ? '#ffffff' : paint, side: THREE.DoubleSide, ...(t ? { map: t } : {}) });
+        m.userData = { kit: true };
+        return { material: m, texture: t };
+      }).material,
       // lit from inside: unaffected by the sun
       entrance: (label, name) => get(`e|${label}|${name}`, () => { const t = entranceTexture(THREE, label, name); return { material: flat(t, ENTRANCE_COLOUR[label]), texture: t }; }).material,
       sprite: (text) => {
@@ -410,6 +443,7 @@ export function makeKit(THREE: Three): Kit {
     }),
     door: (colour) => shared(`d|${colour}`, () => lambert(colour, texture('door', () => doorTexture(THREE)))),
     shutter: (colour) => shared(`l|${colour}`, () => lambert(colour, texture('shutter', () => shutterTexture(THREE)))),
+    display: () => shared('display', () => lambert('#ffffff', texture('display', () => displayTexture(THREE)))),
     hold,
     counts: () => ({ shared: textures.size, held: [...held.values()].filter((h) => h.texture).length }),
     dispose: () => {

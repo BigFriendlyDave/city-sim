@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { disposeObject, sceneToObject } from '../../src/map/street3d';
-import { keptPixels, makeKit, makeSky, WINDOW } from '../../src/map/textures';
+import { keptPixels, makeKit, makeSky, PLAIN_V, WINDOW } from '../../src/map/textures';
 import { PAVEMENT_LIFT, ROAD_LIFT } from '../../src/street/scene';
 import type { Scene, SceneBuilding, SceneRoad } from '../../src/street/types';
 
@@ -12,7 +12,7 @@ const scene = (over: Partial<Scene>): Scene => ({
 const block = (over: Partial<SceneBuilding>): SceneBuilding => ({
   plotId: 'b', footprint: [{ x: 0, y: 0 }, { x: 12, y: 0 }, { x: 12, y: 10 }, { x: 0, y: 10 }], base: 0, plinth: 0, height: 6, storeys: 2,
   roof: 'pitched', wall: '#a35c45', roofColour: '#8a4b3a', surface: 'brick', roofSurface: 'tile', doorColour: '#6e2b2b',
-  windows: { perStorey: 4, spacing: 3 }, doors: [{ at: { x: 4.5, y: 0 }, label: '', z: 0 }], loading: false, steps: [], sign: null, entrance: null, ...over,
+  windows: { perStorey: 4, spacing: 3 }, doors: [{ at: { x: 4.5, y: 0 }, label: '', z: 0 }], loading: false, steps: [], sign: null, shop: null, entrance: null, ...over,
 });
 const road = (pts: [number, number][], over: Partial<SceneRoad> = {}): SceneRoad => {
   const z = pts.map(() => 0);
@@ -138,7 +138,7 @@ describe('the kit', () => {
   it('keeps a sign while the scene in view has it, and frees it after', () => {
     canvas();
     const kit = makeKit(THREE);
-    const signed = (sign: string): Scene => scene({ buildings: [block({ sign })], markers: [{ kind: 'bus_stop', at: { x: 5, y: -5 }, z: 0, text: sign }] });
+    const signed = (sign: string): Scene => scene({ buildings: [block({ sign, shop: { trade: 'baker', paint: '#234a38', ink: '#f5ecd2', serif: false, from: 0.1, to: 8.9, door: 4.5, flat: null } })], markers: [{ kind: 'bus_stop', at: { x: 5, y: -5 }, z: 0, text: sign }] });
     const signTex = (g: THREE.Object3D): THREE.Texture => (meshes(g).find((m) => m.userData.plotId === 'b' && m.userData.kind === 'marker')!.material as THREE.MeshBasicMaterial).map!;
     const a = sceneToObject(THREE, signed('Baker'), kit);
     const shared = kit.counts().shared;
@@ -346,18 +346,22 @@ describe('windows and doors', () => {
 });
 
 describe('shop signs', () => {
-  it('fit between the ground-floor windows and the next sills or the eaves, keeping their shape', () => {
+  it('sit on the board, over the door and glass and under the next sills or the eaves, keeping their shape', () => {
     canvas();
-    for (const [storeys, sh] of [[1, 3], [1, 3.6], [2, 3], [3, 3.2]]) {
-      const g = sceneToObject(THREE, scene({ buildings: [block({ storeys, height: storeys * sh, plinth: 0.5, sign: 'Baker' })] }));
+    const shop = { trade: 'baker', paint: '#234a38', ink: '#f5ecd2', serif: false, from: 0.1, to: 8.9, door: 4.5, flat: null };
+    // the storeys shops have, and a lower one
+    for (const [storeys, sh] of [[1, 3], [1, 3.8], [2, 3.8], [3, 3.4], [4, 3.4]]) for (const to of [8.9, 6]) {
+      const g = sceneToObject(THREE, scene({ buildings: [block({ storeys, height: storeys * sh, plinth: 0.5, sign: 'Baker', shop: { ...shop, to } })] }));
       const [q] = quads(meshes(g).find((m) => m.userData.kind === 'marker' && m.userData.plotId === 'b')!);
       const [lo, hi] = span(q.p.map((p) => p.y)), [x0, x1] = span(q.p.map((p) => p.x));
-      const top = 0.5 + WINDOW.v1 * sh, door = 0.5 + 2.1;
       const next = storeys > 1 ? 0.5 + (1 + WINDOW.v0) * sh - 0.1 : 0.5 + sh;
-      expect(lo, `${storeys}×${sh}`).toBeGreaterThanOrEqual(Math.max(top, door));
+      expect(lo, `${storeys}×${sh}`).toBeGreaterThanOrEqual(0.5 + 2.1);
       expect(hi, `${storeys}×${sh}`).toBeLessThanOrEqual(next);
       expect(hi - lo).toBeGreaterThan(0.45);
-      expect((x1 - x0) / (hi - lo)).toBeCloseTo(4, 3);
+      expect((x1 - x0) / (hi - lo)).toBeCloseTo(8, 3);
+      // the wall behind has no windows of its own on the ground floor
+      const wall = quads(meshes(g).find((m) => m.userData.kind === 'building')!).filter((x) => x.p.every((p) => Math.abs(p.z) < 1e-6 && p.y < 0.5 + sh + 1e-6));
+      for (const x of wall) expect(span(x.uv.map((v) => v.y))[1]).toBeLessThanOrEqual(PLAIN_V + 1e-6);
     }
   });
 });

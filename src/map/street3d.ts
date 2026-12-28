@@ -12,6 +12,7 @@ import { Builder, carriageways, centreLine, crossingGaps, lerp, mid, ribbon, unj
 import type { Square } from './roads3d';
 import { makeKit, PLAIN_V, SIGN_ASPECT, WINDOW } from './textures';
 import type { Hold, Kit } from './textures';
+import { shopMeshes } from './shops3d';
 
 export type Three = typeof ThreeNs;
 
@@ -39,8 +40,6 @@ const UV_ORIGIN = 64;
 /** Material groups of a building's mesh. */
 const WALL = 0, ROOF = 1, DOORWAY = 2, SURROUND = 3, PLAIN = 4, STEP = 5, LOADING = 6, DOOR = 7;
 /** A station's way in: the widest it is on its own building and on a host's front. */
-/** A shop sign's clearance, a window sill's depth below its glass, and the smallest a sign is made (m). */
-const SIGN_GAP = 0.05, SILL = 0.12, SIGN_LEAST = 0.3;
 const ENTRANCE_W = 4.4, HOST_ENTRANCE_W = 3.2;
 
 function buildingMesh(THREE: Three, kit: Kit, hold: Hold, bd: SceneBuilding): ThreeNs.Mesh[] {
@@ -108,9 +107,9 @@ function buildingMesh(THREE: Three, kit: Kit, hold: Hold, bd: SceneBuilding): Th
       }
     };
     blank(0, 1, foot, top0);
-    // the ground floor in runs: windows, or plain wall where one would peep out from behind a door
-    const hidden = (k: number): boolean => i === 0 && hiding.some((h) =>
-      h.from < ((k + WINDOW.u1) * len) / count && h.to > ((k + WINDOW.u0) * len) / count && h.top > top0 + WINDOW.v0 * storeyH);
+    // the ground floor in runs: windows, or plain wall behind a shop front or where one would peep out from behind a door
+    const hidden = (k: number): boolean => i === 0 && (bd.shop !== null || hiding.some((h) =>
+      h.from < ((k + WINDOW.u1) * len) / count && h.to > ((k + WINDOW.u0) * len) / count && h.top > top0 + WINDOW.v0 * storeyH));
     let k0 = 0;
     for (let k = 1; k <= count; k++) {
       if (k < count && hidden(k) === hidden(k0)) continue;
@@ -169,7 +168,14 @@ function buildingMesh(THREE: Three, kit: Kit, hold: Hold, bd: SceneBuilding): Th
     panel(b, SURROUND, way.at, way.half, bd.base, sill + DOOR_H + 0.2, 0.04);
     panel(b, DOORWAY, way.at, way.half * 0.7, bd.base, sill + DOOR_H, 0.05);
   }
-  for (const d of doors) {
+  if (bd.shop) {
+    // its own door is in its front; the one to the flats is at street level
+    const f = bd.shop.flat;
+    if (f) {
+      const z = Math.max(bd.base, f.z);
+      panel(b, DOOR, f.at, doorW / 2, z, z + doorH, 0.03);
+    }
+  } else for (const d of doors) {
     panel(b, bd.loading ? LOADING : DOOR, d.at, doorW / 2, top0, top0 + doorH, 0.03);
   }
 
@@ -203,26 +209,6 @@ function buildingMesh(THREE: Three, kit: Kit, hold: Hold, bd: SceneBuilding): Th
     panel(s, 0, way.at, way.half, y0, y0 + (2 * way.half) / SIGN_ASPECT, 0.07);
     const sm: ThreeNs.Mesh = new THREE.Mesh(s.build(THREE), hold.entrance(bd.entrance.label, bd.sign));
     sm.userData = { kind: 'marker', plotId: bd.plotId, text: bd.sign, label: bd.entrance.label };
-    meshes.push(sm);
-  } else if (bd.sign) {
-    const m = mid(F[0], F[1]);
-    // in the blank band over the doors and ground-floor windows, under the next floor's sills or the eaves
-    const glazed = bd.windows.spacing > 0 && flen >= BLANK_UNDER;
-    const y0 = Math.max(top0 + doorH, glazed ? top0 + WINDOW.v1 * storeyH : top0) + SIGN_GAP;
-    const ceiling = glazed && bd.storeys > 1 ? top0 + (1 + WINDOW.v0) * storeyH - SILL : eaves - SIGN_GAP;
-    // a shallow band makes a smaller sign, of the same shape
-    const tall = Math.min(Math.min(flen * 0.8, 6) / 4, Math.max(SIGN_LEAST, ceiling - y0));
-    const w = 4 * tall;
-    // text runs left to right as seen from outside, facing the wall: along the viewer's right, (front.y, -front.x) in map
-    // coordinates (the front edge may run either way round the footprint)
-    const ux = front.y * (w / 2);
-    const uy = -front.x * (w / 2);
-    const ox = front.x * 0.06;
-    const oy = front.y * 0.06;
-    const s = new Builder();
-    s.quad(0, s.vert(m.x - ux + ox, m.y - uy + oy, y0, 0, 0), s.vert(m.x + ux + ox, m.y + uy + oy, y0, 1, 0), s.vert(m.x + ux + ox, m.y + uy + oy, y0 + tall, 1, 1), s.vert(m.x - ux + ox, m.y - uy + oy, y0 + tall, 0, 1));
-    const sm: ThreeNs.Mesh = new THREE.Mesh(s.build(THREE), hold.sign(bd.sign));
-    sm.userData = { kind: 'marker', plotId: bd.plotId, text: bd.sign };
     meshes.push(sm);
   }
   return meshes;
@@ -522,7 +508,7 @@ export function sceneToObject(THREE: Three, scene: Scene, kit?: Kit, on: string 
   // buildings
   for (const bd of scene.buildings) for (const m of buildingMesh(THREE, mats, hold, bd)) root.add(m);
 
-  const greenery = [...fenceMeshes(THREE, mats, scene.fences, origin), ...treeMeshes(THREE, mats, scene.trees), ...furnitureMeshes(THREE, mats, scene)];
+  const greenery = [...fenceMeshes(THREE, mats, scene.fences, origin), ...treeMeshes(THREE, mats, scene.trees), ...furnitureMeshes(THREE, mats, scene), ...shopMeshes(THREE, scene.buildings, mats, hold)];
   if (greenery.length) root.add(...greenery);
 
   // markers: a post (or a canopy for a station) at the stated x, y, with the text kept in userData and drawn as a sprite in the browser
@@ -587,8 +573,9 @@ export function sceneToObject(THREE: Three, scene: Scene, kit?: Kit, on: string 
     const m = o as ThreeNs.Mesh;
     if (!m.isMesh || (m.material as ThreeNs.Material).type === 'MeshBasicMaterial') return;
     m.receiveShadow = true;
-    // a car's shadow is its body's: the wheels and glass add nothing to it
-    m.castShadow = !FLAT.has(m.userData.kind as string) && !(m.userData.kind === 'car' && m.userData.part === 'trim');
+    // a car's shadow is its body's: the wheels and glass add nothing to it; nor does a shop's front to its building's
+    const { kind, part, board } = m.userData as { kind: string; part?: string; board?: boolean };
+    m.castShadow = !FLAT.has(kind) && kind !== 'shopfront' && !board && !(kind === 'car' && part === 'trim');
   });
   return root;
 }
