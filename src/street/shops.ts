@@ -1,6 +1,7 @@
 // What a shop's front looks like: its paint, its lettering and where its door and windows go. Its own seed, so that no
 // other draw for the building changes.
 import { deriveSeed, makeRng } from '../core/rng';
+import type { Rng } from '../core/rng';
 import { dist } from '../core/geom';
 import type { Vec2 } from '../core/geom';
 import type { City, Plot } from '../model/types';
@@ -32,6 +33,13 @@ function brightness(colour: string): number {
 }
 const PALE = 135, DEEP = 75;
 
+/** A shop's paint and its lettering. */
+export function paintFor(trade: string, rng: Rng): Pick<ShopFront, 'paint' | 'ink' | 'serif'> {
+  const paint = rng.pick(SHOP_PAINTS[trade] ?? ANY);
+  const gilt = rng.next() < 0.3, serif = rng.next() < 0.45, bright = brightness(paint);
+  return { paint, ink: bright >= PALE ? DARK_INK : gilt && bright < DEEP ? GOLD_INK : PALE_INK, serif };
+}
+
 /** The end of the front given over to the door of the flats, and that door's middle from the end (m). */
 const FLAT_BAY = 1.5, FLAT_AT = 0.78, EDGE = 0.08;
 
@@ -43,16 +51,15 @@ const STRIPE = '#efe9da', STRIPE_ON_PALE = ['#a5423a', '#3f6f5a', '#35597d'];
 export function shopFrontOf(city: City, plot: Plot, trade: string): Omit<ShopFront, 'flat'> & { flat: { at: Vec2 } | null } {
   const rng = makeRng(deriveSeed(plot.seed ^ deriveSeed(city.seed, 'street'), 'shopfront'));
   const [a, b] = plot.footprint, len = dist(a, b);
-  const paint = rng.pick(SHOP_PAINTS[trade] ?? ANY);
-  const gilt = rng.next() < 0.3, serif = rng.next() < 0.45, last = rng.next() < 0.5;
+  const colours = paintFor(trade, rng), last = rng.next() < 0.5;
   const turn = rng.int(0, 3), awned = rng.next() * (AWNINGS[trade] ?? Infinity) < 1, second = rng.pick(STRIPE_ON_PALE), hung = rng.next();
-  const bright = brightness(paint), at = last ? len - FLAT_AT : FLAT_AT;
+  const at = last ? len - FLAT_AT : FLAT_AT;
   return {
-    trade, paint, ink: bright >= PALE ? DARK_INK : gilt && bright < DEEP ? GOLD_INK : PALE_INK, serif, door: len / 2,
+    trade, ...colours, door: len / 2,
     from: plot.dwellings > 0 && !last ? FLAT_BAY : EDGE,
     to: plot.dwellings > 0 && last ? len - FLAT_BAY : len - EDGE,
     flat: plot.dwellings > 0 ? { at: { x: a.x + ((b.x - a.x) * at) / len, y: a.y + ((b.y - a.y) * at) / len } } : null,
-    turn, awning: !awned ? null : bright >= PALE ? second : STRIPE,
+    turn, awning: !awned ? null : brightness(colours.paint) >= PALE ? second : STRIPE,
     hangs: trade === 'hairdresser' && hung < 0.45 ? 'pole' : trade === 'chemist' && hung < 0.8 ? 'cross' : null,
   };
 }

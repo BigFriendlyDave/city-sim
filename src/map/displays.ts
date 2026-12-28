@@ -4,7 +4,9 @@ import { makeRng } from '../core/rng';
 import type { Rng } from '../core/rng';
 
 export type Display = 'plain' | 'bread' | 'fruit' | 'tins' | 'papers' | 'flowers' | 'meat' | 'fish' | 'bottles' | 'chemist' | 'books' | 'shoes'
-  | 'clothes' | 'rail' | 'cafe' | 'takeaway' | 'salon' | 'frosted' | 'posters' | 'glasses' | 'electrical' | 'tools' | 'furniture' | 'jewels' | 'toys';
+  | 'clothes' | 'rail' | 'cafe' | 'takeaway' | 'salon' | 'frosted' | 'posters' | 'glasses' | 'electrical' | 'tools' | 'furniture' | 'jewels' | 'toys'
+  /** Not a shop's: what is seen through a shopping centre's entrance. */
+  | 'hall';
 
 /** What each trade shows. */
 export const DISPLAYS: Record<string, Display> = {
@@ -303,6 +305,27 @@ const DRAW: Record<Display, (p: Painter, r: Rng) => void> = {
         else { p.box(x - 0.13, y + 0.06, 0.26, 0.1, c); p.box(x - 0.13, y + 0.16, 0.1, 0.11, times(c, 0.75)); p.box(x + 0.06, y + 0.16, 0.04, 0.09, DARK); for (const a of [-0.08, 0.08]) p.oval(x + a, y + 0.05, 0.045, 0.048, DARK); }
       }
     }
+  },
+  hall: (p, r) => {
+    // two galleries of lit shops, one behind the other up the hall, a moving staircase between them, and the floor's shine
+    p.box(0, 0, 2 * W, H, rgb('#cfc8b6'));
+    p.box(0, 0, 2 * W, 0.34, rgb('#b8ad98'));
+    for (let k = 0; k < 9; k++) p.box(0, 0.03 + k * k * 0.004, 2 * W, 0.006, rgb('#a2967f'));
+    p.box(0, 1.62, 2 * W, 0.28, rgb('#e9eef0'));
+    for (let x = 0.1; x < 2 * W; x += 0.3) p.box(x, 1.62, 0.02, 0.28, rgb('#9aa3a8'));
+    for (const y of [0.34, 1.0]) {
+      for (let k = 0; k < 7; k++) {
+        const x = 0.04 + k * 0.395, c = r.pick(BRIGHT);
+        p.box(x, y, 0.36, 0.5, rgb('#fff1cf')); p.box(x, y + 0.4, 0.36, 0.1, c); p.box(x + 0.08, y + 0.435, 0.2, 0.025, PALE);
+        for (let j = 0; j < 4; j++) p.box(x + 0.03 + j * 0.08, y, 0.055, r.range(0.12, 0.3), times(r.pick([...BRIGHT, ...SOFT]), 0.85));
+      }
+    }
+    p.box(0, 0.86, 2 * W, 0.12, rgb('#e6e1d4')); p.box(0, 0.98, 2 * W, 0.12, rgb('#a8c3c9')); p.box(0, 1.1, 2 * W, 0.02, STEEL);
+    for (let k = 0; k < 60; k++) { const x = 0.95 + k * 0.0125, y = 0.12 + k * 0.0125; p.box(x, y - 0.05, 0.2, 0.05, times(DARK, 1.6)); p.box(x + 0.16, y, 0.02, 0.13, rgb('#a8c3c9')); p.box(x + 0.16, y + 0.13, 0.03, 0.02, DARK); }
+    for (const [x, h, c] of [[0.42, 0.42, SOFT[1]], [0.55, 0.39, BRIGHT[0]], [2.2, 0.44, SOFT[6]], [2.36, 0.28, BRIGHT[2]], [1.98, 0.4, SOFT[4]]] as [number, number, Rgb][]) {
+      p.taper(x, 0.08, h * 0.22, h * 0.3, h * 0.42, times(DARK, 1.4)); p.taper(x, 0.08 + h * 0.4, h * 0.34, h * 0.26, h * 0.4, c); p.oval(x, 0.08 + h * 0.9, h * 0.085, h * 0.1, rgb('#c99c7c'));
+    }
+    for (const x of [0.16, 2.6]) { p.taper(x, 0.05, 0.14, 0.2, 0.16, rgb('#8a5a40')); for (let k = 0; k < 14; k++) p.oval(x + r.range(-0.12, 0.12), r.range(0.25, 0.6), 0.06, 0.04, times(rgb('#3f7a3c'), r.range(0.7, 1.2))); }
   },
 };
 

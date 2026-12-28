@@ -12,7 +12,7 @@ const scene = (over: Partial<Scene>): Scene => ({
 const block = (over: Partial<SceneBuilding>): SceneBuilding => ({
   plotId: 'b', footprint: [{ x: 0, y: 0 }, { x: 12, y: 0 }, { x: 12, y: 10 }, { x: 0, y: 10 }], base: 0, plinth: 0, height: 6, storeys: 2,
   roof: 'pitched', wall: '#a35c45', roofColour: '#8a4b3a', surface: 'brick', roofSurface: 'tile', doorColour: '#6e2b2b',
-  windows: { perStorey: 4, spacing: 3 }, doors: [{ at: { x: 4.5, y: 0 }, label: '', z: 0 }], loading: false, steps: [], sign: null, shop: null, entrance: null, ...over,
+  windows: { perStorey: 4, spacing: 3 }, doors: [{ at: { x: 4.5, y: 0 }, label: '', z: 0 }], loading: false, steps: [], sign: null, shop: null, centre: null, entrance: null, ...over,
 });
 const road = (pts: [number, number][], over: Partial<SceneRoad> = {}): SceneRoad => {
   const z = pts.map(() => 0);

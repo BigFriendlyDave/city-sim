@@ -53,6 +53,8 @@ export interface SceneBuilding {
   sign: string | null;
   /** The front of a shop, with `sign` on its name board. */
   shop: ShopFront | null;
+  /** The outside of a shopping centre, whose name is `sign`. */
+  centre: Centre | null;
   /** A station's way in: where its doorway is, the word over it, and (in a scene) the ground at the door. */
   entrance: { at: Vec2; label: 'SUBWAY' | 'RAILWAY'; z?: number } | null;
 }
@@ -63,6 +65,18 @@ export interface SceneBuilding {
  * `hangs` is what is fixed at the end of the front away from the flats' door.
  */
 export interface ShopFront { trade: string; paint: string; ink: string; serif: boolean; from: number; to: number; door: number; flat: { at: Vec2; z: number } | null; turn: number; awning: string | null; hangs: 'pole' | 'cross' | null }
+/** A stretch of a wall from `a` to `b`, facing `n`, with the lowest (`foot`) and highest (`floor`) drawn ground along it. */
+export interface Stretch { a: Vec2; b: Vec2; n: Vec2; foot: number; floor: number }
+/**
+ * A shopping centre: its entrances, its shops' windows, and the paving round it, one strip a side: rows of `along` points
+ * from the wall outwards, with the drawn ground at each.
+ */
+export interface Centre {
+  accent: string;
+  ways: Stretch[];
+  units: (Stretch & Pick<ShopFront, 'trade' | 'paint' | 'ink' | 'serif' | 'turn'> & { name: string })[];
+  paving: { along: number; pts: Vec2[]; z: number[] }[];
+}
 /**
  * Steps from the floor out of a door: `count` treads, the first level with the floor and each next one `rise` lower and
  * `tread` further out. `at` is the door, `z` the drawn ground there.

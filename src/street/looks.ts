@@ -7,7 +7,7 @@ import { shopFrontOf } from './shops';
 import type { Roof, SceneBuilding } from './types';
 
 /** A building's look: everything but where it stands on the ground. */
-export type Look = Omit<SceneBuilding, 'footprint' | 'base' | 'plinth' | 'plotId' | 'doors' | 'steps' | 'shop'> & { doors: { at: Vec2; label: string }[]; shop: ReturnType<typeof shopFrontOf> | null };
+export type Look = Omit<SceneBuilding, 'footprint' | 'base' | 'plinth' | 'plotId' | 'doors' | 'steps' | 'shop' | 'centre'> & { doors: { at: Vec2; label: string }[]; shop: ReturnType<typeof shopFrontOf> | null };
 
 export const DOOR_W = 1;
 /** A loading door is 4 m wide, or 60% of a narrow front. */
@@ -138,7 +138,7 @@ export function lookOf(city: City, plot: Plot): Look | null {
 }
 
 const businessCache = new WeakMap<City, Map<string, Business[]>>();
-function businessesAt(city: City): Map<string, Business[]> {
+export function businessesAt(city: City): Map<string, Business[]> {
   let m = businessCache.get(city);
   if (!m) {
     m = new Map();

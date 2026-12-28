@@ -7,7 +7,8 @@ import { CUT_BELOW_BANK, deckHeight, waterInfo } from './deck';
 import { furnitureOf } from './furniture';
 import { fences, trees } from './greenery';
 import type { World } from './greenery';
-import { DOOR_W, frontNormal, loadingWidth, lookOf } from './looks';
+import { centreOf } from './centre';
+import { businessesAt, DOOR_W, frontNormal, loadingWidth, lookOf } from './looks';
 import type { Look } from './looks';
 import { cornerPiece, insideOf, offsetRoad } from './offset';
 import type { Corner, Ends } from './offset';
@@ -537,7 +538,9 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     const look = lookOf(city, pl);
     if (!look) continue;
     const { base, floor, doors, entrance, steps } = standOf(city, pl, look);
-    buildings.push({ plotId: pl.id, footprint: pl.footprint, base, plinth: floor - base, ...look, doors, entrance, steps, shop: look.shop && { ...look.shop, flat: look.shop.flat && { at: look.shop.flat.at, z: surfaceAt(city, look.shop.flat.at) }, awning: floor - base > AWNING_STEEP ? null : look.shop.awning } });
+    // a shopping centre has panelled walls, and entrances of its own at the level of the ground
+    const centre = pl.type === 'shopping_centre' ? { centre: centreOf(city, pl, businessesAt(city).get(pl.id) ?? [], surface), sign: pl.address.name ?? null, steps: [], surface: 'metal' as const, windows: { perStorey: 0, spacing: 0 } } : { centre: null };
+    buildings.push({ plotId: pl.id, footprint: pl.footprint, base, plinth: floor - base, ...look, doors, entrance, steps, shop: look.shop && { ...look.shop, flat: look.shop.flat && { at: look.shop.flat.at, z: surfaceAt(city, look.shop.flat.at) }, awning: floor - base > AWNING_STEEP ? null : look.shop.awning }, ...centre });
   }
   buildings.sort((a, b) => (a.plotId < b.plotId ? -1 : a.plotId > b.plotId ? 1 : 0));
   const inView = new Map(ctx.plots.query(box).map((p) => [p.id, p]));

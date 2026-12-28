@@ -175,7 +175,7 @@ function buildingMesh(THREE: Three, kit: Kit, hold: Hold, bd: SceneBuilding): Th
       const z = Math.max(bd.base, f.z);
       panel(b, DOOR, f.at, doorW / 2, z, z + doorH, 0.03);
     }
-  } else for (const d of doors) {
+  } else if (!bd.centre) for (const d of doors) {
     panel(b, bd.loading ? LOADING : DOOR, d.at, doorW / 2, top0, top0 + doorH, 0.03);
   }
 
@@ -222,7 +222,7 @@ const MARKER: Record<string, { size: [number, number, number]; colour: string }>
 };
 /** From one name plate on a post to the next (m). */
 const PLATE = 1.05;
-const FLAT = new Set(['ground', 'road', 'water', 'line']);
+const FLAT = new Set(['ground', 'paving', 'road', 'water', 'line']);
 /** Leaves in three greens, by a tree's tone, and its trunk. */
 const CROWNS = ['#5f8a40', '#769a45', '#4a7544'] as const;
 const TRUNK = '#6b5543';
