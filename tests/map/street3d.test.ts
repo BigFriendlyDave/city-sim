@@ -37,7 +37,7 @@ beforeAll(() => {
 /** A plain shop front across a building's front wall. */
 function front(bd: SceneBuilding): NonNullable<SceneBuilding['shop']> {
   const [a, b] = bd.footprint, len = Math.hypot(b.x - a.x, b.y - a.y);
-  return { trade: 'baker', paint: '#234a38', ink: '#f5ecd2', serif: false, from: 0.08, to: len - 0.08, door: len / 2, flat: null };
+  return { trade: 'baker', paint: '#234a38', ink: '#f5ecd2', serif: false, from: 0.08, to: len - 0.08, door: len / 2, flat: null, turn: 0, awning: null, hangs: null };
 }
 
 describe('sceneToObject', () => {
@@ -196,7 +196,7 @@ describe('sceneToObject', () => {
     expect(top).toBeLessThanOrEqual(7 + 4 + 1e-6);
   });
 
-  it('draws the fronts of all the shops in one mesh of paint and one of glass, on their walls and above the ground', () => {
+  it('draws the fronts of all the shops in one mesh of paint and one for each kind of glass, on their walls and above the ground', () => {
     const F = [{ x: 0, y: 0 }, { x: 8, y: 0 }, { x: 8, y: -10 }, { x: 0, y: -10 }];
     const base: SceneBuilding = { ...busy.buildings[0], plotId: 's0', footprint: F, base: 4, plinth: 0.6, height: 10.2, storeys: 3, roof: 'flat', steps: [], loading: false, entrance: null,
       doors: [{ at: { x: 4, y: 0 }, label: '7', z: 4.6 }], sign: 'The Old Bakers', windows: { perStorey: 2, spacing: 4 }, shop: null };
@@ -204,7 +204,7 @@ describe('sceneToObject', () => {
     const shift = (dx: number): SceneBuilding => ({ ...base, plotId: `s${dx}`, footprint: F.map((p) => ({ x: p.x + dx, y: p.y })), shop: { ...shop, flat: { at: { x: 7.2 + dx, y: 0 }, z: 4.2 } } });
     const g = sceneToObject(THREE, { ...busy, buildings: [shift(0), shift(20)] });
     const fronts = g.children.filter((o) => o.userData.kind === 'shopfront') as THREE.Mesh[];
-    expect(fronts.map((m) => m.userData.part).sort()).toEqual(['glass', 'paint']);
+    expect(fronts.map((m) => m.userData.part).sort()).toEqual(['glass', 'glass', 'paint']);
     for (const m of fronts) {
       expect(m.castShadow).toBe(false);
       const b = box(m);
@@ -217,7 +217,7 @@ describe('sceneToObject', () => {
       expect(b.max.y).toBeLessThan(4.6 + 3.4 * 1.31 - 0.1);
     }
     // the name is on the board, over the glass, and as wide as the front allows
-    const name = box(g.children.find((o) => o.userData.text === 'The Old Bakers')!), glass = box(fronts.find((m) => m.userData.part === 'glass')!);
+    const name = box(g.children.find((o) => o.userData.text === 'The Old Bakers')!), glass = box(fronts.find((m) => m.userData.display === 'bread')!);
     expect(name.min.y).toBeGreaterThan(glass.max.y);
     expect(name.min.x).toBeGreaterThan(shop.from);
     expect(name.max.x).toBeLessThan(shop.to);
@@ -226,6 +226,33 @@ describe('sceneToObject', () => {
     expect(g.children.length - one.children.length).toBe(2);
     disposeObject(g);
     disposeObject(one);
+  });
+
+  it('adds one mesh for all the awnings, which cast shadows, and one of glass for each sort of display', () => {
+    const F = [{ x: 0, y: 0 }, { x: 8, y: 0 }, { x: 8, y: -10 }, { x: 0, y: -10 }];
+    const shopAt = (dx: number, more: Partial<NonNullable<SceneBuilding['shop']>>): SceneBuilding => {
+      const bd: SceneBuilding = { ...busy.buildings[0], plotId: `s${dx}`, footprint: F.map((p) => ({ x: p.x + dx, y: p.y })), base: 0, plinth: 0.1, height: 3.9, storeys: 1, roof: 'flat', steps: [], loading: false,
+        entrance: null, doors: [{ at: { x: 4 + dx, y: 0 }, label: '7', z: 0.1 }], sign: 'A Shop', windows: { perStorey: 2, spacing: 4 }, shop: null };
+      return { ...bd, shop: { ...front(bd), ...more } };
+    };
+    const g = sceneToObject(THREE, { ...busy, buildings: [shopAt(0, { awning: '#efe9da' }), shopAt(10, { trade: 'greengrocer', awning: '#efe9da', turn: 2 }), shopAt(20, { trade: 'chemist', hangs: 'cross' }), shopAt(30, { trade: 'hairdresser', hangs: 'pole' })] });
+    const parts = (part: string): THREE.Mesh[] => g.children.filter((o) => o.userData.kind === 'shopfront' && o.userData.part === part) as THREE.Mesh[];
+    expect(parts('glass').map((m) => m.userData.display as string).sort()).toEqual(['bread', 'chemist', 'fruit', 'plain', 'salon']);
+    expect(parts('awning').length).toBe(1);
+    const awning = parts('awning')[0], b = box(awning);
+    expect(awning.castShadow).toBe(true);
+    // out over the pavement no further than a metre, and above people's heads
+    expect(b.max.z).toBeLessThan(1);
+    expect(b.max.z).toBeGreaterThan(0.8);
+    expect(b.min.y).toBeGreaterThan(0.1 + 1.95);
+    // the cross reaches out to be seen along the street, the pole stays by the wall
+    expect(parts('paint').length).toBe(1);
+    const reach = (x0: number, x1: number): number => { const p = parts('paint')[0].geometry.getAttribute('position'); let r = 0; for (let i = 0; i < p.count; i++) if (p.getX(i) >= x0 && p.getX(i) <= x1) r = Math.max(r, p.getZ(i)); return r; };
+    expect(reach(20, 28)).toBeCloseTo(0.92, 6);
+    expect(reach(30, 38)).toBeLessThan(0.35);
+    // each picture is used within its edges
+    for (const m of parts('glass')) { const uv = m.geometry.getAttribute('uv'); for (let i = 0; i < uv.count; i++) for (const v of [uv.getX(i), uv.getY(i)]) { expect(v).toBeGreaterThanOrEqual(0); expect(v).toBeLessThanOrEqual(1); } }
+    disposeObject(g);
   });
 
   it('shop signs read left to right from outside, whichever way the front edge runs round the footprint (seed 4 at 4000)', () => {

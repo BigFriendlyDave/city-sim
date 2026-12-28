@@ -573,9 +573,10 @@ export function sceneToObject(THREE: Three, scene: Scene, kit?: Kit, on: string 
     const m = o as ThreeNs.Mesh;
     if (!m.isMesh || (m.material as ThreeNs.Material).type === 'MeshBasicMaterial') return;
     m.receiveShadow = true;
-    // a car's shadow is its body's: the wheels and glass add nothing to it; nor does a shop's front to its building's
+    // a car's shadow is its body's: the wheels and glass add nothing to it; nor does a shop's front to its building's,
+    // but for its awning
     const { kind, part, board } = m.userData as { kind: string; part?: string; board?: boolean };
-    m.castShadow = !FLAT.has(kind) && kind !== 'shopfront' && !board && !(kind === 'car' && part === 'trim');
+    m.castShadow = !FLAT.has(kind) && (kind !== 'shopfront' || part === 'awning') && !board && !(kind === 'car' && part === 'trim');
   });
   return root;
 }

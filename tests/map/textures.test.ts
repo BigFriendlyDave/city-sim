@@ -138,7 +138,7 @@ describe('the kit', () => {
   it('keeps a sign while the scene in view has it, and frees it after', () => {
     canvas();
     const kit = makeKit(THREE);
-    const signed = (sign: string): Scene => scene({ buildings: [block({ sign, shop: { trade: 'baker', paint: '#234a38', ink: '#f5ecd2', serif: false, from: 0.1, to: 8.9, door: 4.5, flat: null } })], markers: [{ kind: 'bus_stop', at: { x: 5, y: -5 }, z: 0, text: sign }] });
+    const signed = (sign: string): Scene => scene({ buildings: [block({ sign, shop: { trade: 'baker', paint: '#234a38', ink: '#f5ecd2', serif: false, from: 0.1, to: 8.9, door: 4.5, flat: null, turn: 0, awning: null, hangs: null } })], markers: [{ kind: 'bus_stop', at: { x: 5, y: -5 }, z: 0, text: sign }] });
     const signTex = (g: THREE.Object3D): THREE.Texture => (meshes(g).find((m) => m.userData.plotId === 'b' && m.userData.kind === 'marker')!.material as THREE.MeshBasicMaterial).map!;
     const a = sceneToObject(THREE, signed('Baker'), kit);
     const shared = kit.counts().shared;
@@ -348,7 +348,7 @@ describe('windows and doors', () => {
 describe('shop signs', () => {
   it('sit on the board, over the door and glass and under the next sills or the eaves, keeping their shape', () => {
     canvas();
-    const shop = { trade: 'baker', paint: '#234a38', ink: '#f5ecd2', serif: false, from: 0.1, to: 8.9, door: 4.5, flat: null };
+    const shop = { trade: 'baker', paint: '#234a38', ink: '#f5ecd2', serif: false, from: 0.1, to: 8.9, door: 4.5, flat: null, turn: 0, awning: null, hangs: null };
     // the storeys shops have, and a lower one
     for (const [storeys, sh] of [[1, 3], [1, 3.8], [2, 3.8], [3, 3.4], [4, 3.4]]) for (const to of [8.9, 6]) {
       const g = sceneToObject(THREE, scene({ buildings: [block({ storeys, height: storeys * sh, plinth: 0.5, sign: 'Baker', shop: { ...shop, to } })] }));

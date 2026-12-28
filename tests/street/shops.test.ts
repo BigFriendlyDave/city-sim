@@ -63,6 +63,19 @@ describe('shop fronts', () => {
     expect(both).toBeGreaterThan(100);
   });
 
+  it('hangs a pole only at a hairdresser and a cross only at a chemist, and awnings where goods want shade', () => {
+    const n = { pole: 0, cross: 0, awning: 0 };
+    for (const p of shops) {
+      const s = lookOf(city, p)!.shop;
+      if (!s) continue;
+      if (s.hangs) { n[s.hangs]++; expect(s.trade).toBe(s.hangs === 'pole' ? 'hairdresser' : 'chemist'); }
+      if (s.awning) { n.awning++; expect(s.awning).not.toBe(s.paint); expect(['pub', 'bookmaker', 'chemist', 'hairdresser']).not.toContain(s.trade); }
+      expect([0, 1, 2, 3]).toContain(s.turn);
+    }
+    for (const v of Object.values(n)) expect(v).toBeGreaterThan(5);
+    expect(n.awning).toBeLessThan(shops.length / 3);
+  });
+
   it('paints a street in many colours', () => {
     const paints = new Set(shops.slice(0, 60).map((p) => lookOf(city, p)!.shop?.paint));
     expect(paints.size).toBeGreaterThan(15);

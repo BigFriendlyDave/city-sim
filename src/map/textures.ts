@@ -2,6 +2,8 @@
 // open. No image files and, but for signs, no document: a surface is a data texture, so it exists in Node too.
 import type * as ThreeNs from 'three';
 import { makeRng } from '../core/rng';
+import { DISPLAY_PX, displayPicture } from './displays';
+import type { Display } from './displays';
 
 type Three = typeof ThreeNs;
 
@@ -242,12 +244,11 @@ function shutterTexture(THREE: Three): ThreeNs.DataTexture {
   });
 }
 
-/** A shop's window: a dim room behind glass that takes a little of the sky. */
-function displayTexture(THREE: Three): ThreeNs.DataTexture {
-  return dataTexture(THREE, 'display', 128, 128, () => (u, v) => {
-    const sky = 0.16 * v + (Math.abs(u - 0.2 - 0.5 * v) < 0.09 ? 0.1 : 0);
-    const room = v < 0.12 ? 0.62 : 0.3 + 0.25 * v;
-    return [Math.round(150 * room + 150 * sky), Math.round(138 * room + 175 * sky), Math.round(112 * room + 200 * sky), 0];
+/** A shop's window with its display. */
+function displayTexture(THREE: Three, kind: Display): ThreeNs.DataTexture {
+  return dataTexture(THREE, `display|${kind}`, DISPLAY_PX.width, DISPLAY_PX.height, () => {
+    const at = displayPicture(kind);
+    return (u, v) => { const [r, g, b] = at(u, v); return [Math.min(255, r), Math.min(255, g), Math.min(255, b), 0]; };
   });
 }
 
@@ -343,8 +344,8 @@ export interface Kit {
   painted(): ThreeNs.Material;
   door(colour: string): ThreeNs.Material;
   shutter(colour: string): ThreeNs.Material;
-  /** A shop's window: its UVs are a pane's. */
-  display(): ThreeNs.Material;
+  /** A shop's window: its UVs are the picture's, two panes wide. */
+  display(kind: Display): ThreeNs.Material;
   hold(): Hold;
   /** Textures alive: those every view shares, and the signs held for scenes. */
   counts(): { shared: number; held: number };
@@ -443,7 +444,14 @@ export function makeKit(THREE: Three): Kit {
     }),
     door: (colour) => shared(`d|${colour}`, () => lambert(colour, texture('door', () => doorTexture(THREE)))),
     shutter: (colour) => shared(`l|${colour}`, () => lambert(colour, texture('shutter', () => shutterTexture(THREE)))),
-    display: () => shared('display', () => lambert('#ffffff', texture('display', () => displayTexture(THREE)))),
+    display: (kind) => shared(`v|${kind}`, () => {
+      const map = texture(`display|${kind}`, () => displayTexture(THREE, kind)), m = lambert('#ffffff', map) as ThreeNs.MeshLambertMaterial;
+      // the shop's own lights are on
+      m.emissive.set('#ffffff');
+      m.emissiveMap = map;
+      m.emissiveIntensity = 0.3;
+      return m;
+    }),
     hold,
     counts: () => ({ shared: textures.size, held: [...held.values()].filter((h) => h.texture).length }),
     dispose: () => {

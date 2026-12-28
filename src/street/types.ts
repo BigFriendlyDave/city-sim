@@ -59,9 +59,10 @@ export interface SceneBuilding {
 /**
  * A shop's front on the ground floor: display windows between `from` and `to` (metres along footprint edge 0→1), its
  * door in the middle of the edge at `door`, in one `paint` with lettering in `ink`. `flat` is the door to the flats above,
- * beside it, and the drawn ground there.
+ * beside it, and the drawn ground there. `turn` (0-3) picks how its display is laid out, `awning` is its stripes' second colour, and
+ * `hangs` is what is fixed at the end of the front away from the flats' door.
  */
-export interface ShopFront { trade: string; paint: string; ink: string; serif: boolean; from: number; to: number; door: number; flat: { at: Vec2; z: number } | null }
+export interface ShopFront { trade: string; paint: string; ink: string; serif: boolean; from: number; to: number; door: number; flat: { at: Vec2; z: number } | null; turn: number; awning: string | null; hangs: 'pole' | 'cross' | null }
 /**
  * Steps from the floor out of a door: `count` treads, the first level with the floor and each next one `rise` lower and
  * `tread` further out. `at` is the door, `z` the drawn ground there.

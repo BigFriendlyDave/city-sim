@@ -159,6 +159,9 @@ function ctxOf(city: City): Ctx {
 /** What placing things along the roads needs to know of the city. */
 export const worldOf = (city: City): World => ctxOf(city).world;
 
+/** On a slope that needs a taller footing than this (m), an awning would hang too low at one end or too high at the other. */
+const AWNING_STEEP = 0.5;
+
 const ground = (city: City, p: Vec2): number => heightAt(city.terrain, p.x, p.y);
 const overlaps = (a: BBox, b: BBox): boolean => a.minX <= b.maxX && a.maxX >= b.minX && a.minY <= b.maxY && a.maxY >= b.minY;
 const centroid = (f: Vec2[]): Vec2 => {
@@ -534,7 +537,7 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     const look = lookOf(city, pl);
     if (!look) continue;
     const { base, floor, doors, entrance, steps } = standOf(city, pl, look);
-    buildings.push({ plotId: pl.id, footprint: pl.footprint, base, plinth: floor - base, ...look, doors, entrance, steps, shop: look.shop && { ...look.shop, flat: look.shop.flat && { at: look.shop.flat.at, z: surfaceAt(city, look.shop.flat.at) } } });
+    buildings.push({ plotId: pl.id, footprint: pl.footprint, base, plinth: floor - base, ...look, doors, entrance, steps, shop: look.shop && { ...look.shop, flat: look.shop.flat && { at: look.shop.flat.at, z: surfaceAt(city, look.shop.flat.at) }, awning: floor - base > AWNING_STEEP ? null : look.shop.awning } });
   }
   buildings.sort((a, b) => (a.plotId < b.plotId ? -1 : a.plotId > b.plotId ? 1 : 0));
   const inView = new Map(ctx.plots.query(box).map((p) => [p.id, p]));

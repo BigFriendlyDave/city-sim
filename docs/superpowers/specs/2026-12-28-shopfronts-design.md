@@ -9,7 +9,7 @@
   colour chosen from a list that suits the trade; the lettering is light on dark or dark on light;
 - a plain door at one end of the front where there are flats above;
 - a painted window display for the trade; pubs have smaller frosted windows and bookmakers posters;
-- on some shops a striped awning, a pole (hairdressers) or a green cross (chemists).
+- on some shops a striped awning (not where the ground falls steeply), a pole (hairdressers) or a green cross (chemists).
 
 **Rules.**
 - Only the look changes: no city, name, address, case or parked car. The shop door stays in the middle of the front, where

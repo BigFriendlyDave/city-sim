@@ -35,17 +35,24 @@ const PALE = 135, DEEP = 75;
 /** The end of the front given over to the door of the flats, and that door's middle from the end (m). */
 const FLAT_BAY = 1.5, FLAT_AT = 0.78, EDGE = 0.08;
 
-/** A shop's front, or null for a building that has none. The door is in the middle, where the building's one door is. */
+/** One in how many shops of a trade have an awning. */
+const AWNINGS: Record<string, number> = { greengrocer: 1.5, baker: 2, florist: 2, cafe: 2, butcher: 2, fishmonger: 2, grocer: 3, boutique: 4, 'toy shop': 4, newsagent: 5 };
+const STRIPE = '#efe9da', STRIPE_ON_PALE = ['#a5423a', '#3f6f5a', '#35597d'];
+
+/** A shop's front. The door is in the middle, where the building's one door is. */
 export function shopFrontOf(city: City, plot: Plot, trade: string): Omit<ShopFront, 'flat'> & { flat: { at: Vec2 } | null } {
   const rng = makeRng(deriveSeed(plot.seed ^ deriveSeed(city.seed, 'street'), 'shopfront'));
   const [a, b] = plot.footprint, len = dist(a, b);
   const paint = rng.pick(SHOP_PAINTS[trade] ?? ANY);
   const gilt = rng.next() < 0.3, serif = rng.next() < 0.45, last = rng.next() < 0.5;
+  const turn = rng.int(0, 3), awned = rng.next() * (AWNINGS[trade] ?? Infinity) < 1, second = rng.pick(STRIPE_ON_PALE), hung = rng.next();
   const bright = brightness(paint), at = last ? len - FLAT_AT : FLAT_AT;
   return {
     trade, paint, ink: bright >= PALE ? DARK_INK : gilt && bright < DEEP ? GOLD_INK : PALE_INK, serif, door: len / 2,
     from: plot.dwellings > 0 && !last ? FLAT_BAY : EDGE,
     to: plot.dwellings > 0 && last ? len - FLAT_BAY : len - EDGE,
     flat: plot.dwellings > 0 ? { at: { x: a.x + ((b.x - a.x) * at) / len, y: a.y + ((b.y - a.y) * at) / len } } : null,
+    turn, awning: !awned ? null : bright >= PALE ? second : STRIPE,
+    hangs: trade === 'hairdresser' && hung < 0.45 ? 'pole' : trade === 'chemist' && hung < 0.8 ? 'cross' : null,
   };
 }
