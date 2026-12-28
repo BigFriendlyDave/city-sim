@@ -22,6 +22,8 @@ export const SHOP_PAINTS: Record<string, readonly string[]> = {
   'dry cleaner': [...BLUES, PALES[1]], 'electrical shop': [...DARKS, ...BLUES, WARM[1]], 'shoe shop': [...DARKS, ...REDS, PALES[0]],
   bookshop: [...GREENS, ...BLUES, REDS[2], DARKS[1]], jeweller: [DARKS[0], BLUES[0], GREENS[0], PLUMS[0]], 'toy shop': [...WARM, BLUES[2], REDS[1]],
   'furniture shop': [...DARKS, ...GREENS, PALES[0]], 'department store': [DARKS[0], GREENS[0], BLUES[0]],
+  // offices that serve the public
+  bank: [...BLUES, ...GREENS, REDS[2]], 'estate agents': [...BLUES, ...PLUMS, GREENS[1], PALES[0]], 'travel agents': [BLUES[1], BLUES[2], WARM[0], REDS[1], WARM[2]],
 };
 const ANY = [...DARKS, ...BLUES, ...GREENS];
 const PALE_INK = '#f5ecd2', GOLD_INK = '#e2bd62', DARK_INK = '#23262b';

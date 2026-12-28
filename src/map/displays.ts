@@ -5,8 +5,9 @@ import type { Rng } from '../core/rng';
 
 export type Display = 'plain' | 'bread' | 'fruit' | 'tins' | 'papers' | 'flowers' | 'meat' | 'fish' | 'bottles' | 'chemist' | 'books' | 'shoes'
   | 'clothes' | 'rail' | 'cafe' | 'takeaway' | 'salon' | 'frosted' | 'posters' | 'glasses' | 'electrical' | 'tools' | 'furniture' | 'jewels' | 'toys'
-  /** Not a shop's: what is seen through a shopping centre's entrance. */
-  | 'hall';
+  | 'bank' | 'homes' | 'travel'
+  /** Not a shop's: what is seen through the entrance of a shopping centre and of an office. */
+  | 'hall' | 'lobby';
 
 /** What each trade shows. */
 export const DISPLAYS: Record<string, Display> = {
@@ -14,6 +15,7 @@ export const DISPLAYS: Record<string, Display> = {
   'off-licence': 'bottles', pub: 'frosted', bookmaker: 'posters', florist: 'flowers', opticians: 'glasses', greengrocer: 'fruit', 'clothes shop': 'clothes',
   'hardware shop': 'tools', boutique: 'clothes', fishmonger: 'fish', 'dry cleaner': 'rail', 'electrical shop': 'electrical', 'shoe shop': 'shoes',
   bookshop: 'books', jeweller: 'jewels', 'toy shop': 'toys', 'furniture shop': 'furniture', 'department store': 'clothes',
+  bank: 'bank', 'estate agents': 'homes', 'travel agents': 'travel',
 };
 export const displayOf = (trade: string): Display => DISPLAYS[trade] ?? 'plain';
 
@@ -305,6 +307,54 @@ const DRAW: Record<Display, (p: Painter, r: Rng) => void> = {
         else { p.box(x - 0.13, y + 0.06, 0.26, 0.1, c); p.box(x - 0.13, y + 0.16, 0.1, 0.11, times(c, 0.75)); p.box(x + 0.06, y + 0.16, 0.04, 0.09, DARK); for (const a of [-0.08, 0.08]) p.oval(x + a, y + 0.05, 0.045, 0.048, DARK); }
       }
     }
+  },
+  bank: (p) => {
+    p.box(0, 0, 2 * W, H, rgb('#cfd4d6'));
+    for (const [k, c] of [BRIGHT[1], BRIGHT[3]].entries()) {
+      const x = 0.12 + k * W;
+      // a poster with a rising line of coins, and a cash desk under it
+      p.box(x, 0.72, 0.62, 0.98, c); p.box(x + 0.06, 1.5, 0.5, 0.1, PALE); p.box(x + 0.06, 1.38, 0.34, 0.05, PALE);
+      for (let j = 0; j < 4; j++) for (let i = 0; i <= j; i++) p.oval(x + 0.12 + j * 0.13, 0.82 + i * 0.075, 0.055, 0.032, times(rgb('#e8c04a'), 1 - 0.07 * (i % 2)));
+      p.box(x + 0.72, 0.05, 0.46, 0.78, rgb('#8a6a48')); p.box(x + 0.68, 0.83, 0.54, 0.05, PALE); p.box(x + 0.72, 0.88, 0.46, 0.5, rgb('#b9d0d8')); p.box(x + 0.93, 0.88, 0.02, 0.5, STEEL);
+      p.box(x, 0.05, 0.62, 0.52, times(DARK, 1.3)); p.box(x + 0.08, 0.32, 0.46, 0.18, rgb('#3f7fae')); p.box(x + 0.14, 0.14, 0.34, 0.1, STEEL);
+    }
+  },
+  homes: (p, r) => {
+    p.box(0, 0, 2 * W, H, rgb('#eceae2'));
+    for (const y of [1.3, 0.76, 0.22]) for (let k = 0; k < 6; k++) {
+      const x = 0.05 + k * 0.465, wall = r.pick(['#a35c45', '#d8cfb4', '#c9a46a', '#b0694d'].map(rgb));
+      p.box(x, y, 0.38, 0.46, rgb('#ffffff')); p.box(x + 0.02, y + 0.17, 0.34, 0.27, rgb('#a9cbe2')); p.box(x + 0.02, y + 0.17, 0.34, 0.06, rgb('#6f9a55'));
+      p.box(x + 0.09, y + 0.2, 0.2, 0.12, wall); p.taper(x + 0.19, y + 0.32, 0.25, 0.08, 0.07, rgb('#5a4a48')); p.box(x + 0.17, y + 0.2, 0.04, 0.07, DARK);
+      for (const a of [0.11, 0.24]) p.box(x + a, y + 0.25, 0.035, 0.04, rgb('#33475e'));
+      p.box(x + 0.03, y + 0.1, r.range(0.18, 0.3), 0.035, BRIGHT[1]); p.box(x + 0.03, y + 0.04, 0.26, 0.02, rgb('#9a9a94'));
+    }
+  },
+  travel: (p, r) => {
+    p.box(0, 0, 2 * W, H, rgb('#e8eef0'));
+    for (let k = 0; k < 4; k++) {
+      const x = 0.05 + k * 0.7;
+      p.box(x, 0.62, 0.6, 1.15, rgb('#6db6dc'));
+      if (k % 2 === 0) { // a beach with a palm
+        p.box(x, 0.62, 0.6, 0.24, rgb('#ecd59a')); p.box(x, 0.86, 0.6, 0.16, rgb('#2d8fb0')); p.oval(x + 0.45, 1.5, 0.08, 0.085, rgb('#f7d64a'));
+        p.box(x + 0.17, 0.74, 0.035, 0.5, rgb('#7a5a38')); for (const [a, b] of [[-0.12, 0], [0.12, 0], [-0.07, 0.07], [0.08, 0.07]]) p.oval(x + 0.19 + a, 1.24 + b, 0.11, 0.03, rgb('#3f8a4d'));
+      } else { // mountains
+        p.taper(x + 0.2, 0.62, 0.4, 0.02, 0.62, rgb('#5d6f86')); p.taper(x + 0.2, 1.06, 0.12, 0.02, 0.18, PALE); p.taper(x + 0.42, 0.62, 0.36, 0.02, 0.45, rgb('#46586e')); p.box(x, 0.62, 0.6, 0.12, rgb('#4f7d4a'));
+      }
+      p.box(x + 0.06, 1.58, 0.48, 0.1, PALE);
+      for (let j = 0; j < 4; j++) { p.box(x + j * 0.155, 0.1, 0.13, 0.36, r.pick(BRIGHT)); p.box(x + 0.02 + j * 0.155, 0.36, 0.09, 0.04, PALE); }
+    }
+    p.box(0, 0.06, 2 * W, 0.04, WOOD);
+  },
+  lobby: (p) => {
+    p.box(0, 0, 2 * W, H, rgb('#d9cfba')); p.box(0, 0, 2 * W, 0.3, rgb('#a89c88')); p.box(0, 0.02, 2 * W, 0.05, rgb('#8f8472'));
+    p.box(0, 1.68, 2 * W, 0.22, rgb('#efeadd'));
+    for (const x of [0.4, 1.1, 1.8, 2.5]) p.oval(x, 1.74, 0.12, 0.025, rgb('#fff6d8'));
+    // two lifts, a desk with someone at it, a picture and plants
+    for (const x of [1.95, 2.35]) { p.box(x, 0.3, 0.32, 0.95, rgb('#7d868b')); p.box(x + 0.02, 0.3, 0.13, 0.92, STEEL); p.box(x + 0.17, 0.3, 0.13, 0.92, STEEL); p.box(x + 0.1, 1.29, 0.12, 0.05, BRIGHT[2]); }
+    p.box(0.72, 1.0, 0.62, 0.44, rgb('#5f7f8f')); p.oval(0.95, 1.2, 0.14, 0.12, rgb('#d9a05a')); p.box(1.05, 1.06, 0.2, 0.26, rgb('#ece4d0'));
+    p.oval(1.02, 0.9, 0.05, 0.065, rgb('#c99c7c')); p.taper(1.02, 0.58, 0.22, 0.16, 0.26, rgb('#33475e'));
+    p.box(0.6, 0.2, 0.86, 0.46, rgb('#7a5a40')); p.box(0.56, 0.64, 0.94, 0.05, PALE); p.box(1.2, 0.69, 0.14, 0.12, DARK);
+    for (const x of [0.28, 1.72]) { p.taper(x, 0.16, 0.14, 0.2, 0.2, rgb('#ece4d0')); for (let k = 0; k < 12; k++) p.oval(x + ((k * 7) % 5 - 2) * 0.045, 0.42 + k * 0.035, 0.05, 0.05, times(rgb('#3f7a3c'), 0.75 + 0.1 * (k % 4))); }
   },
   hall: (p, r) => {
     // two galleries of lit shops, one behind the other up the hall, a moving staircase between them, and the floor's shine

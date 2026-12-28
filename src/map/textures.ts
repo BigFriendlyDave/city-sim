@@ -200,6 +200,31 @@ const nearest = (list: number[], v: number): number => list.reduce((a, b) => (Ma
 const FRAME: Px = [214, 210, 198, 0], SILL: Px = [190, 186, 174, 0];
 const glass = (f: number): Px => [Math.round(40 + 92 * f), Math.round(52 + 104 * f), Math.round(66 + 112 * f), 0];
 
+/** How a wall is glazed: a window a cell, or (offices) a band of glass from end to end, or glass from floor to floor. */
+export type Glazing = 'single' | 'bands' | 'grid';
+
+/** One cell of a wall of glass, w by h metres: panes between thin bars over a strip of wall. */
+function glazedTexture(THREE: Three, kind: Surface, glazing: 'bands' | 'grid', w: number, h: number): ThreeNs.DataTexture {
+  const v0 = glazing === 'grid' ? 0.27 : WINDOW.v0, v1 = glazing === 'grid' ? 0.985 : WINDOW.v1 + 0.03, panes = Math.max(1, Math.round(w / 1.4)), bar = 0.03 / w, rail = 0.05 / h;
+  const t = dataTexture(THREE, `${kind}|${glazing}|${w}|${h}`, 256, 256, () => {
+    const wall = pattern(kind, w, h);
+    const bars: Px = glazing === 'grid' ? [104, 112, 118, 0] : FRAME;
+    return (u, v) => {
+      if (glazing === 'bands' && v >= v0 - 0.1 / h && v < v0) return SILL;
+      if (v < v0 || v >= v1) {
+        const px = wall(u * w, v * h);
+        return v >= v1 && v < v1 + 0.08 / h ? [px[0], px[1], px[2], px[3] * 0.84] : px;
+      }
+      const x = (u * panes) % 1, edge = Math.min(x, 1 - x) / panes;
+      if (edge < bar || v < v0 + rail || v >= v1 - rail) return bars;
+      const g = glass((v - v0) / (v1 - v0)), k = 0.88 + 0.12 * ((Math.floor(u * panes) * 7) % 3) / 2;
+      return [Math.round(g[0] * k), Math.round(g[1] * k), Math.round(g[2] * k), 0];
+    };
+  });
+  t.userData.windows = true;
+  return t;
+}
+
 /** One window cell, w by h metres: the surface, and in it a window with its frame, sill and glass. */
 function windowTexture(THREE: Three, kind: Surface, w: number, h: number): ThreeNs.DataTexture {
   const { u0, u1, v0, v1 } = WINDOW;
@@ -298,6 +323,26 @@ function boardTexture(THREE: Three, text: string, paint: string, ink: string, se
   return t;
 }
 
+function plateTexture(THREE: Three, firms: readonly { name: string; trade: string }[], paint: string, ink: string): ThreeNs.Texture | null {
+  const line = 99, t = canvasTexture(THREE, 512, 16 + firms.length * line, (g) => {
+    g.fillStyle = paint;
+    g.fillRect(0, 0, 512, 16 + firms.length * line);
+    g.textAlign = 'left';
+    g.textBaseline = 'middle';
+    firms.forEach((f, k) => {
+      g.fillStyle = ink;
+      g.font = 'bold 50px sans-serif';
+      g.fillText(f.name, 18, 38 + k * line, 476);
+      g.globalAlpha = 0.8;
+      g.font = '32px sans-serif';
+      g.fillText(f.trade[0].toUpperCase() + f.trade.slice(1), 18, 81 + k * line, 476);
+      g.globalAlpha = 1;
+    });
+  });
+  if (t) t.anisotropy = 4;
+  return t;
+}
+
 function entranceTexture(THREE: Three, label: keyof typeof ENTRANCE_COLOUR, name: string): ThreeNs.Texture | null {
   const t = canvasTexture(THREE, 512, 512 / SIGN_ASPECT, (g) => {
     g.fillStyle = ENTRANCE_COLOUR[label];
@@ -326,10 +371,12 @@ function tinted(m: ThreeNs.Material): void {
 export interface Hold {
   wall(surface: Surface, colour: string): ThreeNs.Material;
   /** A wall with windows, `cw` by `ch` metres a cell; its UVs count cells. */
-  windows(surface: Surface, colour: string, cw: number, ch: number): ThreeNs.Material;
+  windows(surface: Surface, colour: string, cw: number, ch: number, glazing?: Glazing): ThreeNs.Material;
   roof(surface: Surface, colour: string): ThreeNs.Material;
   /** A shop's name on its board. */
   board(text: string, paint: string, ink: string, serif: boolean): ThreeNs.Material;
+  /** The firms in an office, a line each with its trade under it. */
+  plate(firms: readonly { name: string; trade: string }[], paint: string, ink: string): ThreeNs.Material;
   entrance(label: keyof typeof ENTRANCE_COLOUR, name: string): ThreeNs.Material;
   /** A name floating over a marker; null without a document. */
   sprite(text: string): ThreeNs.SpriteMaterial | null;
@@ -365,6 +412,12 @@ export function makeKit(THREE: Three): Kit {
     return t;
   };
   const surface = (s: Surface): ThreeNs.Texture => texture(s, () => surfaceTexture(THREE, s));
+  /** Words on a painted board, or the bare paint without a document to draw them. */
+  const daylit = (t: ThreeNs.Texture | null, paint: string): { material: ThreeNs.Material; texture: ThreeNs.Texture | null } => {
+    const m = new THREE.MeshLambertMaterial({ color: t ? '#ffffff' : paint, side: THREE.DoubleSide, ...(t ? { map: t } : {}) });
+    m.userData = { kit: true };
+    return { material: m, texture: t };
+  };
   const lambert = (colour: string, map: ThreeNs.Texture | null, offset = 0): ThreeNs.Material => {
     const m = new THREE.MeshLambertMaterial({
       color: colour, side: THREE.DoubleSide, ...(map ? { map } : {}),
@@ -399,18 +452,15 @@ export function makeKit(THREE: Three): Kit {
     const lit = (key: string, colour: string, map: () => ThreeNs.Texture): ThreeNs.Material => get(key, () => ({ material: lambert(colour, map()), texture: null })).material;
     return {
       wall: (s, colour) => lit(`w|${s}|${colour}`, colour, () => surface(s)),
-      windows: (s, colour, cw, ch) => {
+      windows: (s, colour, cw, ch, glazing = 'single') => {
         const w = nearest(CELL_W, cw), h = nearest(CELL_H, ch);
+        if (glazing !== 'single') return lit(`g|${s}|${glazing}|${w}|${h}|${colour}`, colour, () => texture(`g|${s}|${glazing}|${w}|${h}`, () => glazedTexture(THREE, s, glazing, w, h)));
         return lit(`g|${s}|${w}|${h}|${colour}`, colour, () => texture(`g|${s}|${w}|${h}`, () => windowTexture(THREE, s, w, h)));
       },
       roof: (s, colour) => lit(`r|${s}|${colour}`, colour, () => surface(s)),
       // in daylight like the board it is on, so that the two match
-      board: (text, paint, ink, serif) => get(`s|${text}|${paint}|${ink}|${serif}`, () => {
-        const t = boardTexture(THREE, text, paint, ink, serif);
-        const m = new THREE.MeshLambertMaterial({ color: t ? '#ffffff' : paint, side: THREE.DoubleSide, ...(t ? { map: t } : {}) });
-        m.userData = { kit: true };
-        return { material: m, texture: t };
-      }).material,
+      board: (text, paint, ink, serif) => get(`s|${text}|${paint}|${ink}|${serif}`, () => daylit(boardTexture(THREE, text, paint, ink, serif), paint)).material,
+      plate: (firms, paint, ink) => get(`f|${paint}|${ink}|${firms.map((f) => `${f.name}|${f.trade}`).join('|')}`, () => daylit(plateTexture(THREE, firms, paint, ink), paint)).material,
       // lit from inside: unaffected by the sun
       entrance: (label, name) => get(`e|${label}|${name}`, () => { const t = entranceTexture(THREE, label, name); return { material: flat(t, ENTRANCE_COLOUR[label]), texture: t }; }).material,
       sprite: (text) => {

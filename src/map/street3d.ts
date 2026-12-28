@@ -80,6 +80,7 @@ function buildingMesh(THREE: Three, kit: Kit, hold: Hold, bd: SceneBuilding): Th
   /** What stands in front of the ground floor: how far along the front, and how high. */
   const hiding = doors.map((d) => ({ from: along(d.at) - doorW / 2, to: along(d.at) + doorW / 2, top: top0 + doorH }));
   if (way) hiding.push({ from: way.t - way.half, to: way.t + way.half, top: sill + DOOR_H + 0.2 });
+  if (bd.office) for (const o of [bd.office.way, bd.office.plate, ...bd.office.fronts]) hiding.push({ from: o.from, to: o.to, top: top0 + storeyH });
 
   for (let i = 0; i < n; i++) {
     const p = F[i];
@@ -175,7 +176,7 @@ function buildingMesh(THREE: Three, kit: Kit, hold: Hold, bd: SceneBuilding): Th
       const z = Math.max(bd.base, f.z);
       panel(b, DOOR, f.at, doorW / 2, z, z + doorH, 0.03);
     }
-  } else if (!bd.centre) for (const d of doors) {
+  } else if (!bd.centre && !bd.office) for (const d of doors) {
     panel(b, bd.loading ? LOADING : DOOR, d.at, doorW / 2, top0, top0 + doorH, 0.03);
   }
 
@@ -192,7 +193,7 @@ function buildingMesh(THREE: Three, kit: Kit, hold: Hold, bd: SceneBuilding): Th
     }
   }
 
-  const windows = cell > 0 ? hold.windows(bd.surface, bd.wall, cell, storeyH) : null;
+  const windows = cell > 0 ? hold.windows(bd.surface, bd.wall, cell, storeyH, bd.office?.glazing) : null;
   // a group that nothing is drawn with takes the other's material, so that no material is made for nothing
   const plain = windowless || !windows ? hold.wall(bd.surface, bd.wall) : windows;
   const materials = [
@@ -508,7 +509,7 @@ export function sceneToObject(THREE: Three, scene: Scene, kit?: Kit, on: string 
   // buildings
   for (const bd of scene.buildings) for (const m of buildingMesh(THREE, mats, hold, bd)) root.add(m);
 
-  const greenery = [...fenceMeshes(THREE, mats, scene.fences, origin), ...treeMeshes(THREE, mats, scene.trees), ...furnitureMeshes(THREE, mats, scene), ...shopMeshes(THREE, scene.buildings, mats, hold)];
+  const greenery = [...fenceMeshes(THREE, mats, scene.fences, origin), ...treeMeshes(THREE, mats, scene.trees), ...furnitureMeshes(THREE, mats, scene), ...shopMeshes(THREE, scene.buildings, mats, hold, scene.centre)];
   if (greenery.length) root.add(...greenery);
 
   // markers: a post (or a canopy for a station) at the stated x, y, with the text kept in userData and drawn as a sprite in the browser

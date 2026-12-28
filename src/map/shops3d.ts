@@ -1,4 +1,4 @@
-// Shop fronts and shopping centres: every painted part of all those in view is one mesh, the awnings and canopies another, and
+// Shop fronts, shopping centres and offices: every painted part of all those in view is one mesh, the awnings and canopies another, and
 // the glass one for each sort of window display, so that a shopping street costs little more to draw than any other. Only
 // the lettering is a mesh for each name.
 import type * as ThreeNs from 'three';
@@ -7,6 +7,7 @@ import type { SceneBuilding, ShopFront } from '../street/types';
 import { frontNormal } from '../street/looks';
 import type { Three } from './street3d';
 import { addCentre, pavingMesh } from './centre3d';
+import { addOffice } from './office3d';
 import { displayOf } from './displays';
 import { Fronts, Pen, shade } from './fronts';
 import type { Hold, Kit } from './textures';
@@ -20,7 +21,7 @@ const OUT = { glass: 0.05, bar: 0.09, riser: 0.11, pilaster: 0.15, board: 0.2, c
 /** An awning: how far out it reaches, how far it falls on the way, its hem and its stripes (m). */
 const AWNING = { out: 0.95, drop: 0.32, hem: 0.12, stripe: 0.32 };
 
-/** A front to draw: a shop's own, or one window of a shopping centre, which has no door and a `frame` of the centre's colour. */
+/** A front to draw: a shop's own, that of a firm in an office, or one window of a shopping centre, which has no door and a `frame` of the centre's colour. */
 export interface Front extends Pick<ShopFront, 'trade' | 'paint' | 'ink' | 'serif' | 'from' | 'to' | 'turn' | 'awning' | 'hangs'> {
   plotId: string;
   a: Vec2; b: Vec2; n: Vec2;
@@ -117,11 +118,12 @@ export function addFront(THREE: Three, to: Fronts, hold: Hold, fr: Front): void 
   if (fr.name) pen.name(hold, fr.plotId, fr.name, fr.paint, fr.ink, fr.serif, from, end, board0, board1, OUT.board);
 }
 
-/** The fronts of the shops and shopping centres among `buildings`. */
-export function shopMeshes(THREE: Three, buildings: readonly SceneBuilding[], kit: Kit, hold: Hold): ThreeNs.Mesh[] {
+/** The fronts of the shops, shopping centres and offices among `buildings`, for someone at `viewer`. */
+export function shopMeshes(THREE: Three, buildings: readonly SceneBuilding[], kit: Kit, hold: Hold, viewer: Vec2): ThreeNs.Mesh[] {
   const all = new Fronts();
   for (const bd of buildings) {
     if (bd.centre) addCentre(THREE, all, hold, bd);
+    if (bd.office) addOffice(THREE, all, hold, bd, viewer);
     if (!bd.shop) continue;
     const [a, b] = bd.footprint;
     addFront(THREE, all, hold, { ...bd.shop, plotId: bd.plotId, a, b, n: frontNormal(bd.footprint), edge: Math.hypot(b.x - a.x, b.y - a.y), foot: bd.base, floor: bd.base + bd.plinth, storey: bd.height / bd.storeys, name: bd.sign });

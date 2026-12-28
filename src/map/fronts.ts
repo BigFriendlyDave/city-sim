@@ -57,17 +57,22 @@ export class Pen {
   }
   /** A name in the middle of the board from s0 to s1 and y0 to y1, as large as it fits, just proud of `out`. */
   name(hold: Hold, plotId: string, text: string, paint: string, ink: string, serif: boolean, s0: number, s1: number, y0: number, y1: number, out: number): void {
-    const { THREE } = this, m = (s0 + s1) / 2;
+    const m = (s0 + s1) / 2;
     const half = Math.min((s1 - s0) / 2 - 0.1, ((y1 - y0 - 0.06) * LETTERING) / 2), tall = (2 * half) / LETTERING, foot = (y0 + y1 - tall) / 2;
+    this.picture(hold.board(text, paint, ink, serif), { kind: 'marker', plotId, text, board: true }, m - half, m + half, foot, foot + tall, out);
+  }
+  /** A picture over the board from s0 to s1 and y0 to y1, just proud of `out`: a mesh of its own. */
+  picture(material: ThreeNs.Material, userData: object, s0: number, s1: number, y0: number, y1: number, out: number): void {
+    const { THREE } = this, o = out + 0.01;
     // left to right as seen from outside
-    const way = this.rightward ? half : -half, o = out + 0.01;
+    const [l, r] = this.rightward ? [s0, s1] : [s1, s0];
     const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute([this.at(m - way, o, foot), this.at(m + way, o, foot), this.at(m + way, o, foot + tall), this.at(m - way, o, foot + tall)].flat(), 3));
+    g.setAttribute('position', new THREE.Float32BufferAttribute([this.at(l, o, y0), this.at(r, o, y0), this.at(r, o, y1), this.at(l, o, y1)].flat(), 3));
     g.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 1, 1, 0, 1], 2));
     g.setIndex([0, 1, 2, 0, 2, 3]);
     g.computeVertexNormals();
-    const s: ThreeNs.Mesh = new THREE.Mesh(g, hold.board(text, paint, ink, serif));
-    s.userData = { kind: 'marker', plotId, text, board: true };
+    const s: ThreeNs.Mesh = new THREE.Mesh(g, material);
+    s.userData = userData;
     this.to.names.push(s);
   }
 }

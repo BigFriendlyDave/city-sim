@@ -55,6 +55,7 @@ export interface SceneBuilding {
   shop: ShopFront | null;
   /** The outside of a shopping centre, whose name is `sign`. */
   centre: Centre | null;
+  office: Office | null;
   /** A station's way in: where its doorway is, the word over it, and (in a scene) the ground at the door. */
   entrance: { at: Vec2; label: 'SUBWAY' | 'RAILWAY'; z?: number } | null;
 }
@@ -76,6 +77,19 @@ export interface Centre {
   ways: Stretch[];
   units: (Stretch & Pick<ShopFront, 'trade' | 'paint' | 'ink' | 'serif' | 'turn'> & { name: string })[];
   paving: { along: number; pts: Vec2[]; z: number[] }[];
+}
+/**
+ * An office's front, in metres along footprint edge 0→1: how its walls are glazed, its entrance with `label` over it (the
+ * number, and the building's name if it has one), the plate that lists its firms, and the fronts of those that serve the
+ * public, each with its own floor, the lowest ground under it and maybe a door.
+ */
+export interface Office {
+  glazing: 'single' | 'bands' | 'grid';
+  paint: string; ink: string; label: string;
+  firms: { name: string; trade: string }[];
+  way: { from: number; to: number; foot: number };
+  plate: { from: number; to: number };
+  fronts: (Pick<ShopFront, 'trade' | 'paint' | 'ink' | 'serif' | 'turn' | 'from' | 'to'> & { name: string; foot: number; floor: number; door: boolean })[];
 }
 /**
  * Steps from the floor out of a door: `count` treads, the first level with the floor and each next one `rise` lower and
