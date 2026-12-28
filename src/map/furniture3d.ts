@@ -195,8 +195,10 @@ export function furnitureMeshes(THREE: Three, kit: Kit, { lamps, cars, benches, 
       rest.setMatrixAt(i, at);
       body.setColorAt(i, tint.set(c.colour));
     });
-    body.userData = { kind: 'car', part: 'paint' };
-    rest.userData = { kind: 'car', part: 'trim' };
+    // which car each instance is, for a click on it
+    const ids = of.map((c) => c.id);
+    body.userData = { kind: 'car', part: 'paint', ids };
+    rest.userData = { kind: 'car', part: 'trim', ids };
     out.push(body, rest);
   }
   return out;

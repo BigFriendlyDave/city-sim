@@ -4,14 +4,15 @@ import { relativesOf } from '../people/family';
 import type { RelKind } from '../people/family';
 import { GIVEN_NAMES } from '../people/peoplenames';
 import { isReal } from '../gen/names';
-import { dwellingLabel } from '../people/query';
+import { dwellingLabel, personIndex } from '../people/query';
 import { personId, personName } from '../people/register';
 import { OCC_INFANT } from '../people/types';
 import type { Population } from '../people/types';
 import {
-  ADDRESS_CLUES, BRUSHOFF_LINES, BUILDING_LINES, CHILD_LINES, CONFIRM_LINES, DENIAL_HOME_LINES, DENIAL_WORK_LINES,
+  ADDRESS_CLUES, BRUSHOFF_LINES, BUILDING_LINES, CAR_CLUES, CAR_LINES, CHILD_LINES, CONFIRM_LINES, DENIAL_HOME_LINES, DENIAL_WORK_LINES,
   FIRM_CLUES, HOUSEMATE_LINES, LIE_LINES, LOWER_CLUES, NEAR_LINES, NEUTRAL_LINES, RELATIVE_LINES, WORKMATE_LINES,
 } from './cluedata';
+import { ringCars, type CarSpot } from './cars';
 import { lastMorning } from './heat';
 import type { Act } from './protocol';
 import { cluesMoved, reactionAt, type Reaction } from './react';
@@ -20,7 +21,7 @@ import type { Ring } from './types';
 
 // What the player can get out of people and homes. Nothing is stored: every choice is a hash of the city seed, the
 // case seed and what is being asked about. Each tie has two clues. The one in the lower member's home names the upper
-// member only by first name and firm or address, and the player must find them; the one in the upper member's home
+// member only by first name and firm or address, or by their car, and the player must find them; the one in the upper member's home
 // names the lower member in full. A tie is proven when one of its ends is faced with one of its clues. One more clue, in
 // the home of the one in charge, reads like the first sort but names someone outside the ring: it belongs to no tie.
 
@@ -28,13 +29,16 @@ export interface Testimony {
   from: number;
   text: string;
   names?: number /* person index: who is spoken of, in gossip or in a lie */;
+  /** The car spoken of, in gossip that names nobody. */
+  car?: string;
   confirms?: { clue: string; tie: number /* index into ring.ties */ }[];
   how?: 'testimony';
 }
 export type ClueName =
   | { kind: 'person'; index: number }
   | { kind: 'firm'; first: string; business: number }
-  | { kind: 'address'; first: string; plotIndex: number; dwelling: number };
+  | { kind: 'address'; first: string; plotIndex: number; dwelling: number }
+  | { kind: 'car'; spot: CarSpot };
 export interface Clue { id: string; what: string; owner: number /* the member it belongs to */; names: ClueName; tie: number /* -1: the decoy */ }
 
 /**
@@ -45,6 +49,8 @@ const MEMBER_CHAT = { brush: 45, gossip: 35 } as const;
 const LINKED_CHAT = { brush: 30, gossip: 50 } as const;
 /** Nobody younger is questioned. */
 const TALKING_AGE = 12;
+/** One in this many of the clues that point up the ring tells of a car, and of those who know a member but name nobody, speaks of one. */
+const CAR_CLUE = 3, CAR_TALK = 2;
 /** How many in ten members lie, by mood step. */
 const LIE_IN_TEN = [2, 4, 5, 7] as const;
 /** Nobody younger is named in a lie. */
@@ -73,9 +79,9 @@ export function tieOfClue(ring: Ring, id: string): number {
 export function clueNames(city: City, pop: Population, ring: Ring, id: string): ClueName | null {
   const found = findClue(ring, id);
   if (!found) return null;
-  if (found.tie < 0) return indirect(city, pop, ring.decoy);
+  if (found.tie < 0) return indirect(city, pop, ring, ring.decoy, -1);
   const { lower, upper } = ring.ties[found.tie];
-  return found.way === 'down' ? { kind: 'person', index: lower } : indirect(city, pop, upper);
+  return found.way === 'down' ? { kind: 'person', index: lower } : indirect(city, pop, ring, upper, found.tie);
 }
 
 /** A fixed uint32 for one question in one case. */
@@ -189,8 +195,12 @@ export function talk(
   const chat = (of: number[], rates: { brush: number; gossip: number }): Testimony => {
     const c = roll(city, ring, `chat:${i}`) % 100;
     if (c < rates.brush) return { from: i, text: choose(BRUSHOFF_LINES, pick) };
-    if (!of.length || c >= rates.brush + rates.gossip) return { from: i, text: choose(NEUTRAL_LINES, pick) };
+    if (!of.length) return { from: i, text: choose(NEUTRAL_LINES, pick) };
     const m = of[pick % of.length];
+    if (c >= rates.brush + rates.gossip) {
+      const spot = roll(city, ring, `carword:${i}`) % CAR_TALK === 0 ? ringCars(city, pop, ring).get(m) : undefined;
+      return spot ? { from: i, text: carLine(choose(CAR_LINES, pick), spot), car: spot.car.id } : { from: i, text: choose(NEUTRAL_LINES, pick) };
+    }
     return { from: i, text: gossip(pop, i, m, pick), names: m };
   };
   if (ring.level.has(i)) {
@@ -208,15 +218,35 @@ export function talk(
   return { from: i, text: choose(roll(city, ring, `brush:${i}`) % 3 === 0 ? BRUSHOFF_LINES : NEUTRAL_LINES, pick) };
 }
 
-/** How a clue can point at person i without their surname: by their firm if that settles it, else by address. */
-function indirect(city: City, pop: Population, i: number): ClueName {
+const carLine = (line: string, { car, ends, street, near }: CarSpot): string =>
+  line.replace('{c}', car.words).replace('{e}', ends).replace('{s}', street).replace('{n}', near);
+
+/**
+ * Has anyone in `acts` spoken of this car? A member the player already held a clue against owned up instead of
+ * gossiping, which the history cannot show; they are counted all the same.
+ */
+export function carSpokenOf(city: City, pop: Population, ring: Ring, carId: string, acts: Act[]): boolean {
+  return [...new Set(acts.filter((a) => a.kind === 'talk').map((a) => a.target))].some((id) => {
+    const i = personIndex(city, pop, id);
+    return i >= 0 && talk(city, pop, ring, i, []).car === carId;
+  });
+}
+
+/**
+ * How the clue of tie `tie` (-1: the decoy) can point at person i without their surname: now and then by their car, else
+ * by their firm if that settles it, else by address.
+ */
+function indirect(city: City, pop: Population, ring: Ring, i: number, tie: number): ClueName {
+  const spot = roll(city, ring, `carclue:${tie}`) % CAR_CLUE === 0 ? ringCars(city, pop, ring).get(i) : undefined;
+  if (spot) return { kind: 'car', spot };
   const first = GIVEN_NAMES[pop.given[i]], w = firmOf(city, pop, i);
   return w >= 0 ? { kind: 'firm', first, business: w } : { kind: 'address', first, plotIndex: pop.plot[i], dwelling: pop.dwelling[i] };
 }
 
 /** A clue that names person `of` only partly; `n` picks its wording. */
-function partial(city: City, pop: Population, of: number, n: number): { what: string; names: ClueName } {
-  const names = indirect(city, pop, of), first = GIVEN_NAMES[pop.given[of]];
+function partial(city: City, pop: Population, ring: Ring, of: number, tie: number, n: number): { what: string; names: ClueName } {
+  const names = indirect(city, pop, ring, of, tie), first = GIVEN_NAMES[pop.given[of]];
+  if (names.kind === 'car') return { what: carLine(choose(CAR_CLUES, n), names.spot), names };
   const what = names.kind === 'firm'
     ? choose(FIRM_CLUES, n).replace('{f}', first).replace('{b}', city.businesses[names.business].name)
     : choose(ADDRESS_CLUES, n).replace('{f}', first).replace('{a}', dwellingLabel(city.plots[pop.plot[of]], pop.dwelling[of]));
@@ -231,7 +261,7 @@ export function cluesAt(city: City, pop: Population, ring: Ring, plotIndex: numb
   const here = (i: number): boolean => pop.plot[i] === plotIndex && pop.dwelling[i] === dwelling;
   const out: Clue[] = [];
   ring.ties.forEach((t, tie) => {
-    if (here(t.lower)) out.push({ id: clueId(ring, tie, 'up'), ...partial(city, pop, t.upper, roll(city, ring, `clue:${tie}`)), owner: t.lower, tie });
+    if (here(t.lower)) out.push({ id: clueId(ring, tie, 'up'), ...partial(city, pop, ring, t.upper, tie, roll(city, ring, `clue:${tie}`)), owner: t.lower, tie });
     if (here(t.upper)) {
       const n = roll(city, ring, `lower:${tie}`);
       out.push({ id: clueId(ring, tie, 'down'), what: choose(LOWER_CLUES, n).replace('{p}', personName(pop, t.lower)), owner: t.upper, names: { kind: 'person', index: t.lower }, tie });
@@ -240,7 +270,7 @@ export function cluesAt(city: City, pop: Population, ring: Ring, plotIndex: numb
   if (here(ring.boss)) {
     const n = roll(city, ring, 'decoy');
     // anywhere among the others, not always last
-    out.splice((n >>> 8) % (out.length + 1), 0, { id: decoyId(ring), ...partial(city, pop, ring.decoy, n), owner: ring.boss, tie: -1 });
+    out.splice((n >>> 8) % (out.length + 1), 0, { id: decoyId(ring), ...partial(city, pop, ring, ring.decoy, -1, n), owner: ring.boss, tie: -1 });
   }
   return react ? out.filter((c) => !cluesMoved(pop, ring, c.owner, react)) : out;
 }
@@ -253,8 +283,8 @@ export function cluesAtWork(city: City, pop: Population, ring: Ring, businessInd
 
 /**
  * The person a clue means, or null if the player cannot tell yet. A full name says who at once. A first name with a
- * firm or address needs that person among `seenPeople`: those the player has seen on that staff list or at that
- * address (the caller passes only those).
+ * firm or address, or a car, needs that person among `seenPeople`: those the player has seen on that staff list, at
+ * that address or as that car's keeper (the caller passes only those).
  */
 export function identify(pop: Population, ring: Ring, clue: string, seenPeople: number[]): number | null {
   const found = findClue(ring, clue);

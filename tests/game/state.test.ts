@@ -7,7 +7,7 @@ const who = (id: string): Named => ({ id, name: `Name ${id}`, plotId: `plot ${id
 const file: CaseFile = { caseSeed: 3, start: { ...who('a'), label: '1 High Street' }, startsAt: 540, endsAt: END };
 const start = (): CaseState => newState(file, 7, 4000);
 const note = (id: string, owner: string, about: string | null): ClueNote =>
-  ({ id, what: `clue ${id}`, owner: who(owner), about: about === null ? null : who(about), firm: about === null ? 'Firm' : null, address: null });
+  ({ id, what: `clue ${id}`, owner: who(owner), about: about === null ? null : who(about), firm: about === null ? 'Firm' : null, address: null, car: null });
 const searched = (s: CaseState, ...clues: ClueNote[]): CaseState =>
   record(s, { kind: 'search', plotId: 'p', dwelling: 0, identified: [], t: s.t, acts: s.acts }, { clues } as never);
 const talked = (s: CaseState, from: string, confirms: string[], names: string | null = null): CaseState =>
@@ -108,7 +108,7 @@ describe('the notebook', () => {
 
 describe('the action history', () => {
   it('appends each talk, search and staff list, at the time it began', () => {
-    expect(start()).toMatchObject({ v: 4, acts: [] });
+    expect(start()).toMatchObject({ v: 5, acts: [] });
     let s = talked(start(), 'x', []);
     s = record(s, { kind: 'search', plotId: 'p', dwelling: 2, identified: [], t: s.t, acts: s.acts }, { clues: [], mood: '' } as never);
     s = staff(s, 'none', 'z');
@@ -156,7 +156,7 @@ describe('saving', () => {
     for (const bad of ['', 'nonsense', 'null', '[]', '{}', json.slice(0, -5)]) expect(load(bad, 7, 4000)).toBeNull();
     const s = played();
     const broken: unknown[] = [
-      { ...s, v: 3 }, { ...s, v: 5 }, { ...s, t: '1' }, { ...s, at: {} }, { ...s, over: 'maybe' }, { ...s, file: { ...s.file, start: null } },
+      { ...s, v: 4 }, { ...s, v: 6 }, { ...s, t: '1' }, { ...s, at: {} }, { ...s, over: 'maybe' }, { ...s, file: { ...s.file, start: null } },
       { ...s, people: { a: { name: 'x' } } }, { ...s, clues: { other: s.clues.c1 } }, { ...s, clues: { c1: { ...s.clues.c1, owner: null } } },
       { ...s, log: {} }, { ...s, acts: undefined }, { ...s, acts: {} }, { ...s, acts: [{ t: 540, kind: 'accuse', target: 'a' }] },
       { ...s, acts: [{ t: '540', kind: 'talk', target: 'a' }] }, { ...s, acts: [{ t: 540, kind: 'talk' }] },
@@ -175,5 +175,20 @@ describe('where a clue was found', () => {
     expect('at' in home.clues.h1 || 'at' in home.clues.h2).toBe(false);
     expect(load(save(premises), 7, 4000)).toEqual(premises);
     expect(load(save({ ...premises, clues: { p1: { ...premises.clues.p1, at: 3 as never } } }), 7, 4000)).toBeNull();
+  });
+});
+
+describe('a car a witness spoke of', () => {
+  const at = { t: 600, from: { id: 'w', name: 'W W', plotId: 'p' } };
+  const check = (text: string, learned = true): boolean => {
+    const s = { ...start(), log: [{ ...at, text }] };
+    const answer = { words: 'dark red van', plate: '1234 KX', keeper: { id: 'k', name: 'K K', plotId: 'q', label: 'x' }, learned, identified: [], mood: '' };
+    return 'k' in record(s, { kind: 'plate', carId: 'c', plotId: 'p', held: [], t: 700, acts: [] }, answer).people;
+  };
+  it('puts its keeper in the notebook only if that was really said', () => {
+    expect(check('Watch the dark red van on Some Street, by Other Road. Ends KX, the plate.')).toBe(true);
+    expect(check('Yes, I know them. All right.')).toBe(false);
+    expect(check('Watch the dark red van on Some Street, by Other Road. Ends KV, the plate.')).toBe(false);
+    expect(check('Watch the dark red van on Some Street, by Other Road. Ends KX, the plate.', false)).toBe(false);
   });
 });

@@ -4,12 +4,13 @@ import type { City, Plot } from '../model/types';
 import { GONE_LINE } from '../game/cluedata';
 import type { AnswerOf, ClueNote, GameAction, StaffAnswer, TalkAnswer, WhoAnswer } from '../game/protocol';
 import {
-  canAct, chainTo, hold, load, newState, provenTies, record, save, travel, waitUntilEvening, waitUntilMorning, type CaseState, type How,
+  canAct, chainTo, hold, load, newState, provenTies, record, save, travel, waitUntilEvening, waitUntilMorning, wasMeant, type CaseState, type How,
 } from '../game/state';
 import type { Journey } from '../transit/planner';
 import { caseKey } from './casekey';
 import { businessesOf } from './plotinfo';
 import { journeyRows } from './transit';
+import type { PlateRead } from './streetview';
 import type { HomeSearch, StaffRead } from './ui';
 
 // The case on the page: the case panel (clock, accusation, notebook) and the case's part of a building panel (going
@@ -22,6 +23,8 @@ export interface CaseDeps {
   /** The business a person works at (their card, as anyone can read it), or null. */
   workplace(personId: string): Promise<string | null>;
   openPlot(plotId: string): void;
+  /** Street view in front of a plot. */
+  streetView(plotId: string): void;
   showPerson(id: string): void;
   showSearch(search: HomeSearch): void;
   /** The offered journey, drawn on the map (null to remove it). */
@@ -34,6 +37,8 @@ export interface CasePanel {
   state(): CaseState | null;
   /** A staff list asked for from the building panel: see UIHooks.caseStaff. */
   staffList(businessId: string): Promise<StaffRead>;
+  /** A car's plate checked from street view. */
+  checkPlate(carId: string): Promise<PlateRead>;
   destroy(): void;
 }
 
@@ -45,7 +50,7 @@ const timeOfDay = (t: number): string => `${two(Math.floor((t % DAY) / 60))}:${t
 const dayOf = (t: number): number => Math.floor(t / DAY) + 1;
 
 const HOW: Record<How, string> = {
-  case: 'named in the case file', testimony: 'spoken of', clue: 'named by a clue', records: 'on a staff list', visit: 'seen at the address',
+  case: 'named in the case file', testimony: 'spoken of', clue: 'named by a clue', records: 'on a staff list', visit: 'seen at the address', plate: 'from a number plate',
 };
 
 type Child = Node | string;
@@ -109,6 +114,8 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
   let jobsAsked = 0;
   /** The staff lists read since the detective got here, by business id: reading one again takes no time. */
   const visit = new Map<string, StaffAnswer>();
+  /** The cars whose plates were checked since then, likewise. */
+  const plates = new Set<string>();
   /** The saved case's ring is not the one this city now gives: the save is dropped and only a new case is offered. */
   let stale: number | null = null;
   let staleWhy = 'This case no longer matches the city; start a new case.';
@@ -238,6 +245,7 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
       if (dead) return;
       commit(newState(file, city.seed, size));
       visit.clear();
+      plates.clear();
       moodDay = null;
       mood = '';
       stale = null;
@@ -297,6 +305,7 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
     act(async (now) => {
       commit(travel(now, v.plotId, centre(plots.get(v.plotId)!), j.minutes));
       visit.clear();
+      plates.clear();
       v.journey = undefined;
       v.said = undefined;
       deps.drawRoute(null);
@@ -373,6 +382,32 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
       commit(again ? { ...now, people: next.people, clues: next.clues } : next);
       visit.set(businessId, answer);
       out = { how: 'read' };
+      if (!again) await refreshWho();
+    });
+    return out;
+  }
+
+  /** Check a car's plate from street view. The first time since getting here takes time; after that it takes none. */
+  async function readPlate(carId: string): Promise<PlateRead> {
+    let out: PlateRead = { how: 'refused', reason: 'One thing at a time: try again in a moment.' };
+    await run(async () => {
+      const again = plates.has(carId);
+      if (!again && !allowed()) { out = { how: 'refused', reason: message }; return; }
+      const now = s!;
+      const action = { kind: 'plate', carId, plotId: now.plotId, held: Object.keys(now.clues), t: now.t, acts: now.acts } as const;
+      const answer = await deps.game(action);
+      if (dead) return;
+      if ('refused' in answer) { out = { how: 'refused', reason: answer.refused, ...(answer.go === undefined ? {} : { go: answer.go }) }; return; }
+      const next = record(now, action, answer);
+      commit(again ? { ...now, people: next.people, clues: next.clues } : next);
+      plates.add(carId);
+      const k = answer.keeper;
+      out = {
+        how: 'read', keeper: k ? `Registered to ${k.name}, ${k.label}.` : 'Nobody round here is on record for it.',
+        means: answer.identified.length ? `This is the car in your clue. ${k!.name} is in your notebook.`
+          : wasMeant(now, answer) ? `You were told about this car. ${k!.name} is in your notebook.` : 'Nothing you know points to this car.',
+        clock: `Day ${dayOf(s!.t)}, ${timeOfDay(s!.t)}`,
+      };
       if (!again) await refreshWho();
     });
     return out;
@@ -536,7 +571,8 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
       li.append(`Who? Go to ${c.firm} and read its staff list`);
       city.businesses.filter((b) => b.name === c.firm).forEach((b, i) => li.append(i ? ', ' : ': ', plotLink(b.plotId)));
       li.append('. ');
-    } else if (c.address) li.append('Who? Visit ', plotLink(c.address.plotId, c.address.label), ' when they are in, and check Who’s in. ');
+    } else if (c.car) li.append(`Whose? Find the car on ${c.car.street} near ${c.car.near}, and check its plate: `, plotLink(c.car.plotId), ' · ', link('Street view', 'streetlink', () => deps.streetView(c.car!.plotId)), '. ');
+    else if (c.address) li.append('Who? Visit ', plotLink(c.address.plotId, c.address.label), ' when they are in, and check Who’s in. ');
     li.append(el('span', { cls: 'note', text: c.confirmed ? 'Confirmed.' : 'Not confirmed: talk to either of them.' }));
     if (c.confirmed && means) li.className = 'settled';
     return li;
@@ -662,6 +698,10 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
       // from elsewhere nothing is settled and nothing is spent: a clue is settled by going there
       if (city.businesses.find((b) => b.id === businessId)?.plotId !== s.plotId) return { how: 'remote' };
       return readStaff(businessId);
+    },
+    async checkPlate(carId) {
+      await ready.catch(() => {});
+      return dead || !s || s.over !== null ? { how: 'refused', reason: 'There is no case open.' } : readPlate(carId);
     },
     destroy() {
       dead = true;

@@ -4,10 +4,11 @@ import { dwellingLabel, personIndex, plotIndex, staffList } from '../people/quer
 import { personId, personName } from '../people/register';
 import type { Population } from '../people/types';
 import { GONE_LINE, MOOD_LINES, TAKEN_LINES } from './cluedata';
-import { cluesAt, cluesAtWork, clueNames, hasCause, identify, talk, tieOfClue, type Clue, type ClueName } from './evidence';
+import { carInReach, keeperOf } from './cars';
+import { carSpokenOf, cluesAt, cluesAtWork, clueNames, hasCause, identify, talk, tieOfClue, type Clue, type ClueName } from './evidence';
 import { ENDS_AT, reactionAt, skippedTown, type Reaction } from './react';
 import type {
-  Act, CaseFile, ClueNote, DebugRing, GameAction, Identified, Named, SearchAnswer, StaffAnswer, TalkAnswer, Verdict, WhoAnswer,
+  Act, CaseFile, ClueNote, DebugRing, GameAction, Identified, Named, PlateAnswer, SearchAnswer, StaffAnswer, TalkAnswer, Verdict, WhoAnswer,
 } from './protocol';
 import { usuallyIn, whereIs } from './routine';
 import type { Ring } from './types';
@@ -120,8 +121,9 @@ function say(
   };
 }
 
+type Moodless<A> = A extends unknown ? Omit<A, 'mood'> : never;
 /** A search answer but for the mood. */
-type Found = SearchAnswer extends infer A ? (A extends unknown ? Omit<A, 'mood'> : never) : never;
+type Found = Moodless<SearchAnswer>;
 
 /** A clue as the player is told of it. */
 function noteOf(city: City, pop: Population, c: Clue): ClueNote {
@@ -133,6 +135,7 @@ function noteOf(city: City, pop: Population, c: Clue): ClueNote {
     address: names.kind === 'address'
       ? { plotId: city.plots[names.plotIndex].id, dwelling: names.dwelling, label: dwellingLabel(city.plots[names.plotIndex], names.dwelling) }
       : null,
+    car: names.kind === 'car' ? { words: names.spot.car.words, ends: names.spot.ends, street: names.spot.street, near: names.spot.near, plotId: names.spot.plotId } : null,
   };
 }
 
@@ -180,6 +183,21 @@ function premises(city: City, pop: Population, ring: Ring, businessId: string, k
   };
 }
 
+/** A plate checked by someone near enough to read it. */
+function plate(city: City, pop: Population, ring: Ring, carId: string, plotId: string, held: string[], acts: Act[]): Moodless<PlateAnswer> {
+  const reach = carInReach(city, pop, carId, plotId);
+  if (!reach) return { refused: 'There is no such car.' };
+  const { car, near, by } = reach;
+  if (!near) return { refused: 'You are too far away to check that plate. Travel to that street first.', ...(by ? { go: by } : {}) };
+  const i = keeperOf(city, pop, ring, car);
+  const pinned = i === null ? [] : identified(city, pop, ring, held, (n) => (n.kind === 'car' && n.spot.car.id === carId ? [i] : []));
+  return {
+    words: car.words, plate: car.plate, identified: pinned,
+    keeper: i === null ? null : { ...named(city, pop, i), label: dwellingLabel(city.plots[pop.plot[i]], pop.dwelling[i]) },
+    learned: pinned.length > 0 || carSpokenOf(city, pop, ring, carId, acts),
+  };
+}
+
 /**
  * Wins if `chain` runs from the case file's person to the accused, each step a tie with a confirmed clue, and the
  * accused is in charge. The chain is judged first, so a failed one says nothing about who that is.
@@ -221,6 +239,7 @@ export function play(city: City, pop: Population, ring: Ring, a: Exclude<GameAct
     case 'search': return { ...search(city, pop, ring, a.plotId, a.dwelling, a.identified, react), mood };
     case 'premises': return { ...premises(city, pop, ring, a.businessId, a.identified, react), mood };
     case 'staff': return { ...staff(city, pop, ring, a.businessId, a.held), mood };
+    case 'plate': return { ...plate(city, pop, ring, a.carId, a.plotId, a.held, a.acts), mood };
     default: throw new Error(`unknown game action ${String((a as { kind: unknown }).kind)}`);
   }
 }
