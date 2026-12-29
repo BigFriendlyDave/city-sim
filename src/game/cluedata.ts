@@ -89,6 +89,12 @@ export const CAR_LINES: readonly string[] = [
   'Watch the {c} on {s}, by {n}, {w}. Ends {e}, the plate. Never without a visitor.',
 ];
 
+/** Anyone on a car that calls near their home every week. `{d}` is the day. */
+export const CALLER_LINES: readonly string[] = [
+  'Most {d} evenings there is a {c} on {s}, near {n}, that is not from round here. Plate ends {e}.',
+  'Somebody has a visitor on a {d} evening: a {c}, left on {s} by {n}. Ends {e}, the plate.',
+];
+
 // How the street feels about the detective, from unnoticed to marked: all the player is ever told of the ring's alarm.
 export const MOOD_LINES: readonly string[] = [
   'Nobody seems to have noticed you.',

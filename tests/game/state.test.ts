@@ -108,7 +108,7 @@ describe('the notebook', () => {
 
 describe('the action history', () => {
   it('appends each talk, search and staff list, at the time it began', () => {
-    expect(start()).toMatchObject({ v: 6, acts: [] });
+    expect(start()).toMatchObject({ v: 7, acts: [] });
     let s = talked(start(), 'x', []);
     s = record(s, { kind: 'search', plotId: 'p', dwelling: 2, identified: [], t: s.t, acts: s.acts }, { clues: [], mood: '' } as never);
     s = staff(s, 'none', 'z');
@@ -156,7 +156,7 @@ describe('saving', () => {
     for (const bad of ['', 'nonsense', 'null', '[]', '{}', json.slice(0, -5)]) expect(load(bad, 7, 4000)).toBeNull();
     const s = played();
     const broken: unknown[] = [
-      { ...s, v: 4 }, { ...s, v: 5 }, { ...s, t: '1' }, { ...s, at: {} }, { ...s, over: 'maybe' }, { ...s, file: { ...s.file, start: null } },
+      { ...s, v: 4 }, { ...s, v: 5 }, { ...s, v: 6 }, { ...s, t: '1' }, { ...s, at: {} }, { ...s, over: 'maybe' }, { ...s, file: { ...s.file, start: null } },
       { ...s, people: { a: { name: 'x' } } }, { ...s, clues: { other: s.clues.c1 } }, { ...s, clues: { c1: { ...s.clues.c1, owner: null } } },
       { ...s, log: {} }, { ...s, acts: undefined }, { ...s, acts: {} }, { ...s, acts: [{ t: 540, kind: 'accuse', target: 'a' }] },
       { ...s, acts: [{ t: '540', kind: 'talk', target: 'a' }] }, { ...s, acts: [{ t: 540, kind: 'talk' }] },
@@ -182,8 +182,8 @@ describe('a car a witness spoke of', () => {
   const at = { t: 600, from: { id: 'w', name: 'W W', plotId: 'p' } };
   const check = (text: string, learned = true): boolean => {
     const s = { ...start(), log: [{ ...at, text }] };
-    const answer = { words: 'dark red van', plate: '1234 KX', keeper: { id: 'k', name: 'K K', plotId: 'q', label: 'x' }, learned, identified: [], mood: '' };
-    return 'k' in record(s, { kind: 'plate', carId: 'c', plotId: 'p', held: [], t: 700, acts: [] }, answer).people;
+    const answer = { words: 'dark red van', plate: '1234 KX', keeper: { id: 'k', name: 'K K', plotId: 'q', label: 'x' }, learned, calling: null, identified: [], mood: '' };
+    return 'k' in record(s, { kind: 'plate', carId: 'c', plotId: 'p', held: [], identified: [], t: 700, acts: [] }, answer).people;
   };
   it('puts its keeper in the notebook only if that was really said', () => {
     expect(check('Watch the dark red van on Some Street, by Other Road. Ends KX, the plate.')).toBe(true);

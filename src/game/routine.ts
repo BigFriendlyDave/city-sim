@@ -32,6 +32,15 @@ function occasionallyOut(city: City, pop: Population, i: number, t: number): boo
   return slot !== null && pop.age[i] >= 18 && habit(city, i, `away:${Math.floor(t / DAY)}:${slot}`, 14) < 1 + habit(city, i, 'absences', 3);
 }
 
+/** The day of the week (0 is Monday) of person i's regular evening out, or null if they have none. */
+export function eveningOf(city: City, pop: Population, i: number): number | null {
+  const occ = pop.occupation[i];
+  return occ === OCC_STUDENT || (occ === OCC_WORKER && pop.work[i] >= 0) ? habit(city, i, 'evening', 7) : null;
+}
+
+/** Is it an hour at which people are out for the evening? */
+export const inEvening = (t: number): boolean => t % DAY >= hour(18) && t % DAY < hour(23);
+
 function habitually(city: City, pop: Population, i: number, t: number): Whereabouts {
   const dow = Math.floor(t / DAY) % 7, m = t % DAY;
   const occ = pop.occupation[i];
@@ -54,7 +63,7 @@ function habitually(city: City, pop: Population, i: number, t: number): Whereabo
     if (m >= from && m < from + hour(2)) return 'out';
   }
   // one evening a week out, except for children at school
-  return occ !== OCC_PUPIL && dow === habit(city, i, 'evening', 7) && m >= hour(18) && m < hour(23) ? 'out' : 'home';
+  return dow === eveningOf(city, pop, i) && inEvening(t) ? 'out' : 'home';
 }
 
 /** When to try for this person at home or at work, as words for the player. */

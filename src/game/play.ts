@@ -1,3 +1,4 @@
+import { dist } from '../core/geom';
 import type { City } from '../model/types';
 import { homeView } from '../homes/query';
 import { dwellingLabel, personIndex, plotIndex, staffList } from '../people/query';
@@ -5,13 +6,13 @@ import { personId, personName } from '../people/register';
 import type { Population } from '../people/types';
 import { carById } from '../street/cars';
 import { GONE_LINE, MOOD_LINES, TAKEN_LINES } from './cluedata';
-import { byCar, keeperOf } from './cars';
+import { byCar, front, keeperOf } from './cars';
 import { carSpokenOf, cluesAt, cluesAtWork, clueNames, hasCause, identify, talk, tieOfClue, type Clue, type ClueName } from './evidence';
 import { ENDS_AT, reactionAt, skippedTown, type Reaction } from './react';
 import type {
   Act, CaseFile, ClueNote, DebugRing, GameAction, Identified, Named, PlateAnswer, SearchAnswer, StaffAnswer, TalkAnswer, Verdict, WhoAnswer,
 } from './protocol';
-import { usuallyIn, whereIs } from './routine';
+import { inEvening, usuallyIn, whereIs } from './routine';
 import { parkedIn, standsAt } from './traffic';
 import type { Ring } from './types';
 import { worksOf } from './works';
@@ -20,6 +21,8 @@ import { worksOf } from './works';
 
 /** Day 1 09:00. */
 const STARTS_AT = 9 * 60;
+/** A car this near someone's home of an evening may be calling on them (m). */
+const CALLING = 150;
 
 const named = (city: City, pop: Population, i: number): Named =>
   ({ id: personId(city, pop, i), name: personName(pop, i), plotId: city.plots[pop.plot[i]].id });
@@ -171,7 +174,7 @@ function premises(city: City, pop: Population, ring: Ring, businessId: string, k
 }
 
 /** A plate checked by someone near enough to read it. */
-function plate(city: City, pop: Population, ring: Ring, carId: string, plotId: string, t: number, held: string[], acts: Act[], react: Reaction): Moodless<PlateAnswer> {
+function plate(city: City, pop: Population, ring: Ring, carId: string, plotId: string, t: number, held: string[], known: string[], acts: Act[], react: Reaction): Moodless<PlateAnswer> {
   const car = carById(city, carId);
   if (!car || plotIndex(city, pop, plotId) < 0) return { refused: 'There is no such car.' };
   const space = standsAt(city, pop, ring, car, t, react);
@@ -180,7 +183,17 @@ function plate(city: City, pop: Population, ring: Ring, carId: string, plotId: s
   if (!near) return { refused: 'You are too far away to check that plate. Travel to that street first.', ...(by ? { go: by } : {}) };
   const i = keeperOf(city, pop, ring, car);
   const pinned = i === null ? [] : identified(city, pop, ring, held, (n) => (n.kind === 'car' && n.spot.car.id === carId ? [i] : []));
+  // whoever of those the player knows lives nearest: said of any car, whoever it is that it calls on
+  let calling: number | null = null;
+  if (i !== null && space.id !== car.id && inEvening(t)) {
+    const off = (k: number): number => dist(front(city.plots[pop.plot[k]]), space.at);
+    for (const id of known) {
+      const k = personIndex(city, pop, id);
+      if (k >= 0 && k !== i && off(k) <= CALLING && (calling === null || off(k) < off(calling) || (off(k) === off(calling) && k < calling))) calling = k;
+    }
+  }
   return {
+    calling: calling === null ? null : named(city, pop, calling),
     words: car.words, plate: car.plate, identified: pinned,
     keeper: i === null ? null : { ...named(city, pop, i), label: dwellingLabel(city.plots[pop.plot[i]], pop.dwelling[i]) },
     learned: pinned.length > 0 || carSpokenOf(city, pop, ring, carId, acts),
@@ -228,7 +241,7 @@ export function play(city: City, pop: Population, ring: Ring, a: Exclude<GameAct
     case 'search': return { ...search(city, pop, ring, a.plotId, a.dwelling, a.identified, react), mood };
     case 'premises': return { ...premises(city, pop, ring, a.businessId, a.identified, react), mood };
     case 'staff': return { ...staff(city, pop, ring, a.businessId, a.held), mood };
-    case 'plate': return { ...plate(city, pop, ring, a.carId, a.plotId, a.t, a.held, a.acts, react), mood };
+    case 'plate': return { ...plate(city, pop, ring, a.carId, a.plotId, a.t, a.held, a.identified, a.acts, react), mood };
     case 'cars': return parkedIn(city, pop, ring, a.spaces, a.t, react).map((c) => c && { id: c.id, shape: c.shape, colour: c.colour });
     default: throw new Error(`unknown game action ${String((a as { kind: unknown }).kind)}`);
   }

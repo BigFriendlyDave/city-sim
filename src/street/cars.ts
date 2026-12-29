@@ -55,6 +55,9 @@ export const carsOn = (city: City, street: Street): ParkedCar[] => street.edgeId
 export const carsAround = (city: City, at: Vec2, r: number, streetId?: string): ParkedCar[] =>
   [...worldOf(city).roads.query({ minX: at.x - r, minY: at.y - r, maxX: at.x + r, maxY: at.y + r })].filter((e) => (streetId === undefined || e.streetId === streetId) && projectToPolyline(e.pts, at).dist <= r + ROAD).flatMap((e) => onEdge(city, e)).filter((c) => dist(c.at, at) <= r);
 
+/** Every car along one stretch of road, by the start of their ids. */
+export const carsOnBlock = (city: City, block: string): ParkedCar[] => { const e = edgesOf(city).get(Number(block)); return e ? onEdge(city, e) : []; };
+
 /** The car of this id, or null. */
 export function carById(city: City, id: string): ParkedCar | null {
   const e = edgesOf(city).get(Number(id.split(':')[0]));

@@ -5,7 +5,7 @@ import type { Act, AnswerOf, CaseFile, ClueNote, GameAction, Named, PlateAnswer,
 // answers. Nothing here knows the ring; a tie is proven only from what the player has been shown.
 
 /** How a person first got into the notebook. */
-export type How = 'case' | 'testimony' | 'clue' | 'records' | 'visit' | 'plate';
+export type How = 'case' | 'testimony' | 'clue' | 'records' | 'visit' | 'plate' | 'calling';
 
 export interface HeldClue extends ClueNote {
   /** The id of the person a partial clue has been found to mean, once seen on a staff list or at an address. */
@@ -16,7 +16,7 @@ export interface HeldClue extends ClueNote {
 }
 
 export interface CaseState {
-  v: 6;
+  v: 7;
   citySeed: number;
   size: number;
   file: CaseFile;
@@ -25,7 +25,7 @@ export interface CaseState {
   plotId: string;
   at: Vec2 | null;
   /** The identified people, by id: those the player may search, and can accuse. */
-  people: Record<string, { name: string; plotId: string; how: How }>;
+  people: Record<string, { name: string; plotId: string; how: How; near?: string /* for 'calling': whose home their car was by */ }>;
   clues: Record<string, HeldClue>;
   /** The cars known to belong to people in the notebook, by the person's id. */
   cars: Record<string, { words: string; plate: string }>;
@@ -47,7 +47,7 @@ const WRONG = 3 * DAY;
 export function newState(file: CaseFile, citySeed: number, size: number): CaseState {
   const { id, name, plotId } = file.start;
   return {
-    v: 6, citySeed, size, file, t: file.startsAt, plotId, at: null,
+    v: 7, citySeed, size, file, t: file.startsAt, plotId, at: null,
     people: { [id]: { name, plotId, how: 'case' } }, clues: {}, cars: {}, log: [], acts: [], over: null,
   };
 }
@@ -83,8 +83,8 @@ export function travel(s: CaseState, plotId: string, at: Vec2, minutes: number):
   return canAct(s).ok ? advance({ ...s, plotId, at: { x: at.x, y: at.y } }, minutes) : s;
 }
 
-function learn(s: CaseState, p: Named, how: How): CaseState {
-  return s.people[p.id] ? s : { ...s, people: { ...s.people, [p.id]: { name: p.name, plotId: p.plotId, how } } };
+function learn(s: CaseState, p: Named, how: How, near?: string): CaseState {
+  return s.people[p.id] ? s : { ...s, people: { ...s.people, [p.id]: { name: p.name, plotId: p.plotId, how, ...(near === undefined ? {} : { near }) } } };
 }
 
 function pin(s: CaseState, found: WhoAnswer['identified'], how: How): CaseState {
@@ -146,7 +146,7 @@ export function record<A extends Exclude<GameAction, { kind: 'newCase' }>>(s: Ca
       const a = answer as PlateAnswer;
       if ('refused' in a) return s;
       const out = pin(did(s, 'plate', (action as Extract<GameAction, { kind: 'plate' }>).carId), a.identified, 'plate');
-      const known = a.keeper && wasMeant(s, a) ? learn(out, a.keeper, 'plate') : out;
+      const known = !a.keeper ? out : a.calling ? learn(out, a.keeper, 'calling', a.calling.name) : wasMeant(s, a) ? learn(out, a.keeper, 'plate') : out;
       const cars = a.keeper && known.people[a.keeper.id] ? { ...known.cars, [a.keeper.id]: { words: a.words, plate: a.plate } } : known.cars;
       return advance({ ...known, cars }, PLATE);
     }
@@ -200,9 +200,9 @@ const dictOf = (c: Check): Check => (x) => isObject(x) && Object.values(x).every
 
 const person = { id: str, name: str, plotId: str };
 const isState = shape({
-  v: oneOf(6), citySeed: num, size: num, t: int, plotId: str, at: orNull(shape({ x: num, y: num })),
+  v: oneOf(7), citySeed: num, size: num, t: int, plotId: str, at: orNull(shape({ x: num, y: num })),
   file: shape({ caseSeed: num, startsAt: int, endsAt: int, start: shape({ ...person, label: str }) }),
-  people: dictOf(shape({ name: str, plotId: str, how: oneOf('case', 'testimony', 'clue', 'records', 'visit', 'plate') })),
+  people: dictOf(shape({ name: str, plotId: str, how: oneOf('case', 'testimony', 'clue', 'records', 'visit', 'plate', 'calling'), near: (x) => x === undefined || str(x) })),
   clues: dictOf(shape({
     id: str, what: str, owner: shape(person), about: orNull(shape(person)), firm: orNull(str),
     address: orNull(shape({ plotId: str, dwelling: int, label: str })), car: orNull(shape({ words: str, ends: str, street: str, near: str, plotId: str, when: oneOf('evenings', 'weekdays', 'most days'), other: orNull(shape({ street: str, near: str, plotId: str })) })), target: orNull(str), confirmed: bool,

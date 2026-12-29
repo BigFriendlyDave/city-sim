@@ -5,7 +5,7 @@ import type { Reaction } from '../../src/game/react';
 import { skippedTown } from '../../src/game/react';
 import { buildRing } from '../../src/game/ring';
 import { whereIs } from '../../src/game/routine';
-import { carIn, parkedIn, spotsOf, standsAt } from '../../src/game/traffic';
+import { carIn, parkedIn, spotsOf, standsAt, visitOf, visitsNear } from '../../src/game/traffic';
 import { generateCity } from '../../src/gen/city';
 import { buildPopulation } from '../../src/people/population';
 import { plotIndex } from '../../src/people/query';
@@ -23,7 +23,7 @@ describe('where the cars are', () => {
   });
 
   it('never has one car in two spaces, and agrees with itself both ways', () => {
-    for (const ring of rings.slice(0, 3)) for (const t of [NOON, EVENING, 5 * DAY + 720]) {
+    for (const ring of rings.slice(0, 3)) for (const t of [NOON, EVENING, 5 * DAY + 720, 6 * DAY + 20 * 60]) {
       const seen = new Set<string>();
       for (const s of every) {
         const c = carIn(city, pop, ring, s, t);
@@ -73,6 +73,35 @@ describe('where the cars are', () => {
     }
     expect(seen).toBeGreaterThan(jobs * 0.4);
   });
+
+  it('has people call on the same person every week, suspects mostly on those who answer to them', () => {
+    let down = 0, up = 0, by = 0;
+    for (const ring of rings) for (const i of [...ring.members, ...every.map((c) => keeperOf(city, pop, ring, c))]) {
+      const v = i === null ? null : visitOf(city, pop, ring, i);
+      if (!v) continue;
+      const home = front(city.plots[pop.plot[v.host]]), tonight = v.dow * DAY + 20 * 60;
+      expect(dist(v.space.at, home)).toBeLessThanOrEqual(150);
+      expect(dist(front(city.plots[pop.plot[i!]]), home)).toBeGreaterThan(250);
+      for (const t of [tonight, tonight + 7 * DAY]) {
+        const there = whereIs(city, pop, v.host, t) === 'home';
+        expect(standsAt(city, pop, ring, v.car, t)?.id).toBe(there ? v.space.id : undefined);
+        expect(carIn(city, pop, ring, v.space, t)?.id).toBe(there ? v.car.id : undefined);
+      }
+      expect(standsAt(city, pop, ring, v.car, v.dow * DAY + 23 * 60)?.id).toBe(v.car.id);
+      if (!ring.level.has(i!)) { by++; continue; }
+      const tie = ring.ties.find((t) => (t.lower === i && t.upper === v.host) || (t.upper === i && t.lower === v.host));
+      if (tie) { if (tie.upper === i) down++; else up++; } else throw new Error('calls on nobody of theirs');
+      // not once the ring is wary
+      const react: Reaction = { step: 2, since: null, movedAt: null, kept: new Set() };
+      expect(standsAt(city, pop, ring, v.car, tonight, react)).toBeNull();
+      expect(carIn(city, pop, ring, v.space, tonight, react)).toBeNull();
+      expect(visitsNear(city, pop, ring, home, 150, 1).some((x) => x.by === i)).toBe(true);
+      expect(visitsNear(city, pop, ring, home, 150, 2).some((x) => x.by === i)).toBe(false);
+    }
+    expect(down).toBeGreaterThan(15);
+    expect(down).toBeGreaterThan(2 * up);
+    expect(by).toBeGreaterThan(down);
+  }, 60_000);
 
   it('is gone with whoever leaves town', () => {
     let gone = 0;

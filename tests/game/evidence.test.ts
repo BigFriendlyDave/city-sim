@@ -16,7 +16,7 @@ import { cluesAt, hasCause, identify, lieTarget, talk } from '../../src/game/evi
 import type { Clue } from '../../src/game/evidence';
 import type { Act } from '../../src/game/protocol';
 import {
-  BRUSHOFF_LINES, BUILDING_LINES, CAR_LINES, CONFIRM_LINES, DENIAL_LINES, HOUSEMATE_LINES, LIE_LINES, NEAR_LINES, NEUTRAL_LINES,
+  BRUSHOFF_LINES, BUILDING_LINES, CALLER_LINES, CAR_LINES, CONFIRM_LINES, DENIAL_LINES, HOUSEMATE_LINES, LIE_LINES, NEAR_LINES, NEUTRAL_LINES,
   RELATIVE_LINES, WORKMATE_LINES,
 } from '../../src/game/cluedata';
 import type { Ring } from '../../src/game/types';
@@ -31,7 +31,7 @@ const at = (day: number, h: number, m = 0) => day * DAY + h * 60 + m;
 const hasRealWord = (s: string) => isReal(s.replace(/[^A-Za-z0-9\s-]/g, ' '));
 
 /** The templates of ordinary talk: what anyone may say with nothing held. */
-const PLAIN = [...BRUSHOFF_LINES, ...NEUTRAL_LINES, ...RELATIVE_LINES, ...WORKMATE_LINES, ...HOUSEMATE_LINES, ...BUILDING_LINES, ...NEAR_LINES, ...CAR_LINES];
+const PLAIN = [...BRUSHOFF_LINES, ...NEUTRAL_LINES, ...RELATIVE_LINES, ...WORKMATE_LINES, ...HOUSEMATE_LINES, ...BUILDING_LINES, ...NEAR_LINES, ...CAR_LINES, ...CALLER_LINES];
 /** Does `text` come from this template? */
 const fits = (template: string, text: string): boolean =>
   new RegExp(`^${template.replace(/[.*+?^$()|[\]\\]/g, '\\$&').replace(/\{[a-z]\}/g, '.+')}$`).test(text);
@@ -196,6 +196,7 @@ for (const [seed, size] of [[2, 3000], [4, 4000]] as const) {
           const s = talk(city, pop, ring, i, allIds(ring));
           expect(s.names).toBeUndefined();
           expect(s.confirms).toBeUndefined();
+          if (s.car) expect(templateOf(CALLER_LINES, s.text), s.text).toBeDefined();
           expect(s.text.length).toBeGreaterThan(0);
           expect(hasRealWord(s.text), s.text).toBe(false);
         }
@@ -475,7 +476,7 @@ for (const [seed, size] of [[2, 3000], [4, 4000]] as const) {
         const s = talk(city, pop, ring, i, []);
         all++;
         if (BRUSHOFF_LINES.includes(s.text)) { brush++; expect(s.names).toBeUndefined(); continue; }
-        if (s.names === undefined) { neutral++; expect(templateOf([...NEUTRAL_LINES, ...CAR_LINES], s.text), s.text).toBeDefined(); expect(s.car !== undefined).toBe(!NEUTRAL_LINES.includes(s.text)); continue; }
+        if (s.names === undefined) { neutral++; expect(templateOf([...NEUTRAL_LINES, ...CAR_LINES, ...CALLER_LINES], s.text), s.text).toBeDefined(); expect(s.car !== undefined).toBe(!NEUTRAL_LINES.includes(s.text)); continue; }
         gossips++;
         // true gossip, by a real link
         expect(s.names).not.toBe(i);

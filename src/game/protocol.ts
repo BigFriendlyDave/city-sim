@@ -27,7 +27,7 @@ export type GameAction =
   | { kind: 'search'; plotId: string; dwelling: number; identified: string[]; t: number; acts: Act[] }    // -> SearchAnswer
   | { kind: 'staff'; businessId: string; held: string[]; t: number; acts: Act[] }                         // -> StaffAnswer
   | { kind: 'premises'; businessId: string; identified: string[]; t: number; acts: Act[] }                // -> SearchAnswer
-  | { kind: 'plate'; carId: string; plotId: string; held: string[]; t: number; acts: Act[] }              // -> PlateAnswer (plotId: where the detective is)
+  | { kind: 'plate'; carId: string; plotId: string; held: string[]; identified: string[]; t: number; acts: Act[] } // -> PlateAnswer (plotId: where the detective is)
   | { kind: 'cars'; spaces: string[]; t: number; acts: Act[] }                                            // -> CarsAnswer
   | { kind: 'accuse'; personId: string; chain: string[]; confirmedClues: string[]; acts: Act[] }          // -> Verdict
   | { kind: 'debugRing' };                                                                                // -> DebugRing (tests only: ?e2e or DEV)
@@ -73,11 +73,14 @@ export type SearchAnswer =
 
 export interface StaffAnswer { total: number; people: { id: string; name: string; jobTitle: string }[]; identified: Identified[]; mood: string }
 
-/** A car and its keeper. `learned`: the keeper belongs in the notebook, for a held clue or a witness meant this car. */
+/**
+ * A car and its keeper. `learned`: the keeper belongs in the notebook, for a held clue or a witness meant this car.
+ * `calling`: so do they if this is set, for the car is away from home of an evening, near the home of this person the player knows.
+ */
 export type PlateAnswer =
   /** `go`: a plot by the car, if the detective is too far from it. */
   | { refused: string; go?: string; mood: string }
-  | { words: string; plate: string; keeper: (Named & { label: string }) | null; learned: boolean; identified: Identified[]; mood: string };
+  | { words: string; plate: string; keeper: (Named & { label: string }) | null; learned: boolean; calling: Named | null; identified: Identified[]; mood: string };
 
 /** What stands in each of the spaces asked about, in their order: a car by its id, or null. */
 export type CarsAnswer = ({ id: string; shape: 'hatch' | 'saloon' | 'estate' | 'van'; colour: string } | null)[];

@@ -59,7 +59,7 @@ const timeOfDay = (t: number): string => `${two(Math.floor((t % DAY) / 60))}:${t
 const dayOf = (t: number): number => Math.floor(t / DAY) + 1;
 
 const HOW: Record<How, string> = {
-  case: 'named in the case file', testimony: 'spoken of', clue: 'named by a clue', records: 'on a staff list', visit: 'seen at the address', plate: 'from a number plate',
+  case: 'named in the case file', testimony: 'spoken of', clue: 'named by a clue', records: 'on a staff list', visit: 'seen at the address', plate: 'from a number plate', calling: 'their car was seen',
 };
 
 /** When to look for a car. */
@@ -411,7 +411,7 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
       const again = plates.has(carId);
       if (!again && !allowed()) { out = { how: 'refused', reason: message }; return; }
       const now = s!;
-      const action = { kind: 'plate', carId, plotId: now.plotId, held: Object.keys(now.clues), t: now.t, acts: now.acts } as const;
+      const action = { kind: 'plate', carId, plotId: now.plotId, held: Object.keys(now.clues), identified: Object.keys(now.people), t: now.t, acts: now.acts } as const;
       const answer = await deps.game(action);
       if (dead) return;
       if ('refused' in answer) { out = { how: 'refused', reason: answer.refused, ...(answer.go === undefined ? {} : { go: answer.go }) }; return; }
@@ -422,6 +422,7 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
       out = {
         how: 'read', keeper: k ? `Registered to ${k.name}, ${k.label}.` : 'Nobody round here is on record for it.',
         means: answer.identified.length ? `This is the car in your clue. ${k!.name} is in your notebook.`
+          : answer.calling && k ? `It is away from home, near ${answer.calling.name}'s. ${k.name} is in your notebook.`
           : wasMeant(now, answer) ? `You were told about this car. ${k!.name} is in your notebook.` : 'Nothing you know points to this car.',
         clock: `Day ${dayOf(s!.t)}, ${timeOfDay(s!.t)}`,
       };

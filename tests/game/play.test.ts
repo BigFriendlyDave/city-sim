@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Vec2 } from '../../src/core/geom';
 import { DENIAL_LINES, GONE_LINE, TAKEN_LINES } from '../../src/game/cluedata';
-import { byCar, keeperOf, ringCars } from '../../src/game/cars';
+import { byCar, front as frontOf, keeperOf, ringCars } from '../../src/game/cars';
 import { carSpokenOf, cluesAt, lieTarget, talk, tieOfClue } from '../../src/game/evidence';
 import { skippedTown, type Reaction } from '../../src/game/react';
 import { caseFile, play } from '../../src/game/play';
@@ -9,14 +9,14 @@ import type { Act, AnswerOf, GameAction, SearchAnswer, StaffAnswer, Verdict, Who
 import { buildRing } from '../../src/game/ring';
 import { usuallyIn, whereIs } from '../../src/game/routine';
 import { advance, canAct, chainTo, load, newState, provenTies, record, save, travel, waitUntilMorning, type CaseState } from '../../src/game/state';
-import { spotsOf } from '../../src/game/traffic';
+import { spotsOf, standsAt, visitsNear } from '../../src/game/traffic';
 import type { Ring } from '../../src/game/types';
 import { generateCity } from '../../src/gen/city';
 import { carsOn, carWords, plateOf } from '../../src/street/cars';
 import { personIndex, plotIndex } from '../../src/people/query';
 import { buildPopulation } from '../../src/people/population';
 import { buildJourneyGraph, planJourney } from '../../src/transit/planner';
-import { personId } from '../../src/people/register';
+import { personId, personName } from '../../src/people/register';
 
 type DistributiveOmit<T, K extends string> = T extends unknown ? Omit<T, K> : never;
 /** A generated city with what playing it needs. */
@@ -146,7 +146,7 @@ function playThrough(w: World, ring: Ring, force?: Reaction): { s: CaseState; fr
           if (!seen.length) waited++;
         }
         expect(seen.length, c.what).toBe(1);
-        act({ kind: 'plate', carId: seen[0], plotId, held: held() });
+        act({ kind: 'plate', carId: seen[0], plotId, held: held(), identified: Object.keys(s.people) });
         plates++;
       } else watch(c.address!.plotId, () => s.clues[c.id].target !== null);
       expect(s.clues[c.id].target, c.what).not.toBeNull();
@@ -344,7 +344,7 @@ describe('the answers', () => {
         if (!clue) continue;
         const upper = r.ties[tieOfClue(r, clue.id)].upper, spot = spotsOf(city, pop, r, upper).find((x) => x.when === clue.car!.when)!;
         const t = when(upper, spot.when === 'weekdays' ? 'work' : 'home');
-        const check = (carId: string, plotId: string, held: string[], acts: Act[] = [], at = t) => ask(r, { kind: 'plate', carId, plotId, held, t: at, acts });
+        const check = (carId: string, plotId: string, held: string[], acts: Act[] = [], at = t) => ask(r, { kind: 'plate', carId, plotId, held, identified: [], t: at, acts });
         const right = check(spot.car.id, clue.car!.plotId, [clue.id]);
         expect(right).toMatchObject({ words: clue.car!.words, plate: spot.car.plate, learned: true, keeper: { id: idOf(upper) }, identified: [{ clueId: clue.id, person: { id: idOf(upper) } }] });
         // without the clue it is a car like any other
@@ -364,13 +364,13 @@ describe('the answers', () => {
         while (whereIs(city, pop, upper, out) !== 'out') out += 60;
         expect(check(spot.car.id, clue.car!.plotId, [clue.id], [], out)).toMatchObject({ refused: 'That car has gone.' });
         // the time it takes, and what goes in the notebook
-        const s0 = record(newState(caseFile(city, pop, r), SEED, SIZE), { kind: 'plate', carId: spot.car.id, plotId: far.id, held: [], t: 540, acts: [] }, refused);
+        const s0 = record(newState(caseFile(city, pop, r), SEED, SIZE), { kind: 'plate', carId: spot.car.id, plotId: far.id, held: [], identified: [], t: 540, acts: [] }, refused);
         expect(s0.acts).toEqual([]);
-        const s1 = record(s0, { kind: 'plate', carId: spot.car.id, plotId: clue.car!.plotId, held: [], t: 540, acts: [] }, right);
+        const s1 = record(s0, { kind: 'plate', carId: spot.car.id, plotId: clue.car!.plotId, held: [], identified: [], t: 540, acts: [] }, right);
         expect(s1.t - s0.t).toBe(20);
         expect(s1.people[idOf(upper)].how).toBe('plate');
         expect(s1.cars).toEqual({ [idOf(upper)]: { words: spot.car.words, plate: spot.car.plate } });
-        expect(record(s0, { kind: 'plate', carId: 'x', plotId: 'y', held: [], t: 540, acts: [] }, { ...right, learned: false, identified: [] } as typeof right).cars).toEqual({});
+        expect(record(s0, { kind: 'plate', carId: 'x', plotId: 'y', held: [], identified: [], t: 540, acts: [] }, { ...right, learned: false, identified: [] } as typeof right).cars).toEqual({});
         expect(load(save(s1), SEED, SIZE)).toEqual(s1);
         return;
       }
@@ -384,7 +384,8 @@ describe('the answers', () => {
       const r = buildRing(city, pop, caseSeed), cars = new Map([...ringCars(city, pop, r)].map(([i, x]) => [x.car.id, { i, x }]));
       for (let i = 0; i < pop.count && heard < 8; i += 3) {
         const said = talk(city, pop, r, i, []);
-        if (!said.car) continue;
+        if (!said.car || !cars.has(said.car)) continue; // or a weekly caller nobody knows
+        if (/ (Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day evening/.test(said.text)) continue;
         heard++;
         const { i: whose } = cars.get(said.car)!, x = spotsOf(city, pop, r, whose).find((y) => said.text.includes(y.street) && said.text.includes(y.when))!;
         const t = when(whose, x.when === 'weekdays' ? 'work' : 'home');
@@ -392,14 +393,38 @@ describe('the answers', () => {
         expect(said.text).toContain(x.car.words);
         const acts: Act[] = [{ t: 540, kind: 'talk', target: idOf(i) }];
         expect(carSpokenOf(city, pop, r, said.car, acts)).toBe(true);
-        expect(ask(r, { kind: 'plate', carId: said.car, plotId: x.plotId, held: [], t, acts })).toMatchObject({ learned: true, keeper: { id: idOf(whose) } });
-        expect(ask(r, { kind: 'plate', carId: said.car, plotId: x.plotId, held: [], t, acts: [] })).toMatchObject({ learned: false });
+        expect(ask(r, { kind: 'plate', carId: said.car, plotId: x.plotId, held: [], identified: [], t, acts })).toMatchObject({ learned: true, keeper: { id: idOf(whose) } });
+        expect(ask(r, { kind: 'plate', carId: said.car, plotId: x.plotId, held: [], identified: [], t, acts: [] })).toMatchObject({ learned: false });
         const a = ask(r, { kind: 'talk', personId: idOf(i), held: [], t: 540, acts: [] });
         expect(Object.keys(a).sort()).toEqual(['confirms', 'from', 'mood', 'names', 'text']);
       }
     }
     expect(heard).toBeGreaterThan(3);
   });
+
+  it('takes down whoever is parked near the home of someone known of an evening, suspect or not', () => {
+    let suspects = 0, others = 0;
+    for (let caseSeed = 0; caseSeed < 12; caseSeed++) {
+      const r = buildRing(city, pop, caseSeed);
+      for (const host of r.members) for (const v of visitsNear(city, pop, r, frontOf(city.plots[pop.plot[host]]), 100, 0)) {
+        const t = v.dow * 1440 + 20 * 60;
+        if (v.by === host || standsAt(city, pop, r, v.car, t)?.id !== v.space.id) continue;
+        const check = (identified: string[], at = t) => ask(r, { kind: 'plate', carId: v.car.id, plotId: byCar(city, pop, v.space, plotOf(host)).by!, held: [], identified, t: at, acts: [] });
+        const a = check([idOf(host)]);
+        expect(a).toMatchObject({ learned: false, identified: [], keeper: { id: idOf(v.by) }, calling: { id: idOf(host) } });
+        expect(check([])).toMatchObject({ calling: null });
+        expect(check([idOf(v.by)])).toMatchObject({ calling: null });
+        const s = record(newState(caseFile(city, pop, r), SEED, SIZE), { kind: 'plate', carId: v.car.id, plotId: 'x', held: [], identified: [], t, acts: [] }, a);
+        if (v.by !== r.start) expect(s.people[idOf(v.by)]).toMatchObject({ how: 'calling', near: personName(pop, host) });
+        expect(s.cars[idOf(v.by)].plate).toBe(v.car.plate);
+        expect(provenTies(s)).toEqual([]);
+        expect(load(save(s), SEED, SIZE)).toEqual(s);
+        if (r.level.has(v.by)) suspects++; else others++;
+      }
+    }
+    expect(suspects).toBeGreaterThan(10);
+    expect(others).toBeGreaterThan(suspects);
+  }, 60_000);
 
   it('says when someone is usually in if nobody is', () => {
     let empty = 0;

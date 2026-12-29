@@ -9,15 +9,15 @@ import { personId, personName } from '../people/register';
 import { OCC_INFANT } from '../people/types';
 import type { Population } from '../people/types';
 import {
-  ADDRESS_CLUES, BRUSHOFF_LINES, BUILDING_LINES, CAR_CLUES, CAR_LINES, CHILD_LINES, CONFIRM_LINES, DENIAL_HOME_LINES, DENIAL_WORK_LINES,
+  ADDRESS_CLUES, BRUSHOFF_LINES, BUILDING_LINES, CALLER_LINES, CAR_CLUES, CAR_LINES, CHILD_LINES, CONFIRM_LINES, DENIAL_HOME_LINES, DENIAL_WORK_LINES,
   FIRM_CLUES, HOUSEMATE_LINES, LIE_LINES, LOWER_CLUES, NEAR_LINES, NEUTRAL_LINES, RELATIVE_LINES, WORKMATE_LINES,
 } from './cluedata';
-import type { CarSpot } from './cars';
+import { describe, front, type CarSpot } from './cars';
 import { lastMorning } from './heat';
 import type { Act } from './protocol';
 import { cluesMoved, reactionAt, type Reaction } from './react';
 import { firmOf, linksOf, tieKind } from './ring';
-import { spotsOf } from './traffic';
+import { spotsOf, visitsNear } from './traffic';
 import type { Ring } from './types';
 
 // What the player can get out of people and homes. Nothing is stored: every choice is a hash of the city seed, the
@@ -53,6 +53,8 @@ const LINKED_CHAT = { brush: 30, gossip: 50 } as const;
 const TALKING_AGE = 12;
 /** One in this many of the clues that point up the ring tells of a car, and of those who know a member but name nobody, speaks of one. */
 const CAR_CLUE = 3, CAR_TALK = 2;
+/** One in this many of those with nothing else to say tell of a car that calls near their home (within CALL m) every week. */
+const CALL_TALK = 2, CALL = 120;
 /** How many in ten members lie, by mood step. */
 const LIE_IN_TEN = [2, 4, 5, 7] as const;
 /** Nobody younger is named in a lie. */
@@ -193,15 +195,24 @@ export function talk(
   // the line is picked by other bits than the chance of speaking
   const pick = n >>> 8;
   const linked = (): number[] => ring.members.filter((m) => m !== i && tieKind(city, pop, i, m) !== 'secret');
+  /** Nothing much, or word of a weekly caller. */
+  const neutral = (): Testimony => {
+    const heard = roll(city, ring, `caller:${i}`);
+    const told = heard % CALL_TALK ? [] : visitsNear(city, pop, ring, front(city.plots[pop.plot[i]]), CALL, step)
+      .filter((v) => v.by !== i && v.host !== i).flatMap((v) => { const spot = describe(city, v.car, v.space, 'evenings'); return spot ? [{ spot, dow: v.dow }] : []; });
+    if (!told.length) return { from: i, text: choose(NEUTRAL_LINES, pick) };
+    const { spot, dow } = told[(heard >>> 8) % told.length];
+    return { from: i, text: carLine(choose(CALLER_LINES, pick), spot).replace('{d}', DAYS[dow]), car: spot.car.id };
+  };
   /** Chat with nothing held, by someone linked to the members `of`: a brush-off, word of one of them, or nothing much. */
   const chat = (of: number[], rates: { brush: number; gossip: number }): Testimony => {
     const c = roll(city, ring, `chat:${i}`) % 100;
     if (c < rates.brush) return { from: i, text: choose(BRUSHOFF_LINES, pick) };
-    if (!of.length) return { from: i, text: choose(NEUTRAL_LINES, pick) };
+    if (!of.length) return neutral();
     const m = of[pick % of.length];
     if (c >= rates.brush + rates.gossip) {
       const spot = roll(city, ring, `carword:${i}`) % CAR_TALK === 0 ? spotFor(city, pop, ring, m, `carwhen:${i}`) : undefined;
-      return spot ? { from: i, text: carLine(choose(CAR_LINES, pick), spot), car: spot.car.id } : { from: i, text: choose(NEUTRAL_LINES, pick) };
+      return spot ? { from: i, text: carLine(choose(CAR_LINES, pick), spot), car: spot.car.id } : neutral();
     }
     return { from: i, text: gossip(pop, i, m, pick), names: m };
   };
@@ -217,7 +228,7 @@ export function talk(
   if (liedAbout(city, pop, ring, i, heldClueIds, acts, stepAt)) return { from: i, text: denial(city, pop, i, pick) };
   const of = linked();
   if (of.length) return chat(of, LINKED_CHAT);
-  return { from: i, text: choose(roll(city, ring, `brush:${i}`) % 3 === 0 ? BRUSHOFF_LINES : NEUTRAL_LINES, pick) };
+  return roll(city, ring, `brush:${i}`) % 3 === 0 ? { from: i, text: choose(BRUSHOFF_LINES, pick) } : neutral();
 }
 
 /** Where person i's car is said to be, by home or by work, or undefined if they have none to speak of. */
@@ -226,6 +237,7 @@ function spotFor(city: City, pop: Population, ring: Ring, i: number, label: stri
   return spots.length ? spots[roll(city, ring, label) % spots.length] : undefined;
 }
 
+const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'] as const;
 const WHEN: Record<CarSpot['when'], string> = { evenings: 'evenings', weekdays: 'weekdays, nine to five', 'most days': 'most days' };
 const carLine = (line: string, { car, ends, street, near, when }: CarSpot, other: CarSpot | null = null): string =>
   line.replace('{w}', other ? `${WHEN[when]}, else ${other.street} by ${other.near}` : WHEN[when]).replace('{c}', car.words).replace('{e}', ends).replace('{s}', street).replace('{n}', near);
