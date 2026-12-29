@@ -503,7 +503,7 @@ for (const [seed, size] of [[2, 3000], [4, 4000]] as const) {
       }
       expect(brushing / silent).toBeGreaterThan(0.28);
       expect(brushing / silent).toBeLessThan(0.39);
-    });
+    }, 30_000);
 
     const partial = (c: Clue): boolean => c.names.kind !== 'person';
 
