@@ -96,7 +96,7 @@ async function caseCheck(page, base, scratch, errors) {
   await page.waitForSelector('#casepanel:not([hidden]) #casetime', { timeout: 120000 });
   await readable(page, '#casepanel');
   await idle();
-  assert((await text('#casetime')) === 'Day 1, 09:00 — 10 days left', 'the case starts on day 1 at 09:00: ' + (await text('#casetime')));
+  assert((await text('#casetime')) === 'Day 1, Monday 09:00 — 10 days left', 'the case starts on day 1 at 09:00: ' + (await text('#casetime')));
   assert((await text('#casewait')) === 'Wait until tomorrow 07:00' && (await text('#caseevening')) === 'Wait until evening', 'by day: tomorrow, or this evening');
   const first = await state();
   const start = first.file.start;
@@ -132,7 +132,7 @@ async function caseCheck(page, base, scratch, errors) {
   await page.waitForSelector('#caseplot .wholist', { timeout: 60000 });
   assert((await page.locator('#caseplot button.talk').count()) > 0 || (await text('#caseplot .wholist')).includes('usually'), 'someone is in, or when they usually are');
   await press('#casewait');
-  assert((await text('#casetime')) === 'Day 2, 07:00 — 9 days left', 'wait until morning: ' + (await text('#casetime')));
+  assert((await text('#casetime')) === 'Day 2, Tuesday 07:00 — 9 days left', 'wait until morning: ' + (await text('#casetime')));
   await moodShown('is still there after 07:00');
   await page.waitForSelector(`#caseplot button.talk[data-person="${start.id}"]`, { timeout: 60000 });
   // the reply comes above the list, and the panel stays where it was
@@ -160,7 +160,7 @@ async function caseCheck(page, base, scratch, errors) {
   await readable(page, '#casepanel');
   await idle();
   assert(JSON.stringify(await state()) === JSON.stringify(saved), 'reload restores the case');
-  assert((await text('#casetime')) === 'Day 2, 07:20 — 9 days left', 'and the time: ' + (await text('#casetime')));
+  assert((await text('#casetime')) === 'Day 2, Tuesday 07:20 — 9 days left', 'and the time: ' + (await text('#casetime')));
   assert((await text('#notebook details')).includes(saved.log[0].text), 'and the notebook');
   await moodShown('is asked for again on resume');
 
@@ -495,6 +495,58 @@ async function caseCheck(page, base, scratch, errors) {
   await page.screenshot({ path: path.join(scratch, 'taken.png') });
   await page.click('#floorplan .fpclose');
 
+  // a weekly caller: spoken of by a neighbour, found outside the home of someone known, and put in the notebook
+  const visit = (await page.evaluate(() => window.__debug.case.ring())).visit;
+  assert(visit, 'someone in this case calls on another');
+  const spoken = await page.evaluate((v) => {
+    const k = Object.keys(localStorage).find((x) => x.startsWith('city-sim:case:'));
+    const s = JSON.parse(localStorage.getItem(k));
+    delete s.people[v.by.id];
+    s.people[v.host.id] ??= { name: v.host.name, plotId: v.host.plotId, how: 'clue' };
+    Object.assign(s, { t: v.t, plotId: v.plotId, acts: [], cars: {} });
+    localStorage.setItem(k, JSON.stringify(s));
+    return s.log.length;
+  }, visit);
+  assert(spoken === 0, 'nobody has said anything yet');
+  await page.reload();
+  await page.waitForFunction(() => window.__cityReady === true, null, { timeout: 120000 });
+  await page.click('#casebtn');
+  await page.waitForSelector('#casepanel:not([hidden]) #casetime', { timeout: 120000 });
+  await idle();
+  /** In the road beside their car. */
+  const besideCaller = async () => {
+    await page.evaluate((v) => { window.__cam.cx = v.at.x; window.__cam.cy = v.at.y; window.__cam.mpp = 0.3; }, visit);
+    await frames(page);
+    await page.click('#streetbtn');
+    const q = await page.evaluate((v) => window.__cam.toScreen(v.at.x, v.at.y), visit);
+    await page.mouse.click(q.x, q.y);
+    await page.waitForFunction(() => window.__debug.streetView?.frames > 0, null, { timeout: 60000 });
+    await page.waitForFunction(() => window.__debug.streetView.parked() === 'known', null, { timeout: 60000 });
+    return page.evaluate((id) => window.__debug.streetView.cars().find((c) => c.id === id) ?? null, visit.carId);
+  };
+  const leave = async () => { await page.click('#streetview .svmap'); await page.waitForFunction(() => !document.getElementById('streetview')); };
+  const caller = await besideCaller();
+  assert(caller, 'the car of the caller is in the street');
+  const aimed = await page.evaluate((id) => {
+    const v = window.__debug.streetView, c = v.cars().find((x) => x.id === id);
+    v.setLook(Math.atan2(c.at.y - v.vp.pos.y, c.at.x - v.vp.pos.x), -0.35);
+    return new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(window.__debug.streetView.cars().find((x) => x.id === id)))));
+  }, visit.carId);
+  await page.mouse.click(aimed.x, aimed.y);
+  await page.waitForSelector('#streetview .svcar:not([hidden]) .plate', { timeout: 10000 });
+  await page.click('#streetview .svcheck');
+  await page.waitForFunction(() => document.querySelector('#streetview .svcar p'), null, { timeout: 60000 });
+  assert((await text('#streetview .svcar')).includes(`is away from home, near ${visit.host.name}’s. ${visit.by.name} is in your notebook.`), 'what the caller’s plate tells: ' + (await text('#streetview .svcar')));
+  await page.screenshot({ path: path.join(scratch, 'caller.png') });
+  await leave();
+  assert((await text('#notebook ul.people')).includes(`${visit.by.name} — their car was seen near ${visit.host.name}’s home; `), 'and the notebook: ' + (await text('#notebook ul.people')));
+  await page.locator('#casepanel').screenshot({ path: path.join(scratch, 'caller-notebook.png') });
+  // gone by the morning
+  await press('#casewait');
+  assert((await besideCaller()) === null, 'the caller has gone home');
+  await leave();
+  console.log('a weekly caller found');
+
   // a save whose first contact the city no longer gives is dropped
   await page.evaluate(() => {
     const k = Object.keys(localStorage).find((x) => x.startsWith('city-sim:case:'));
@@ -508,7 +560,7 @@ async function caseCheck(page, base, scratch, errors) {
   await page.waitForFunction(() => document.getElementById('casemsg')?.textContent.includes('no longer matches'), null, { timeout: 120000 });
   assert((await state()) === null && (await page.evaluate(() => Object.keys(localStorage).every((x) => !x.startsWith('city-sim:case:')))), 'the save is gone');
   await press('#casenew');
-  assert((await text('#casetime')) === 'Day 1, 09:00 — 10 days left', 'and a new case can be started');
+  assert((await text('#casetime')) === 'Day 1, Monday 09:00 — 10 days left', 'and a new case can be started');
 
   // a slice 1 save gets the same prompt
   await page.evaluate(() => {
@@ -557,7 +609,7 @@ async function caseCheck(page, base, scratch, errors) {
   assert((await page.locator('#caseplot .wholist').count()) === 1, 'who is in is shown on arrival');
 
   await press('#caseevening');
-  assert((await text('#casetime')) === 'Day 1, 18:00 — 10 days left', 'wait until evening: ' + (await text('#casetime')));
+  assert((await text('#casetime')) === 'Day 1, Monday 18:00 — 10 days left', 'wait until evening: ' + (await text('#casetime')));
   assert((await page.locator('#caseevening').count()) === 0, 'it is evening already');
 
   // a saved case the worker cannot take up leaves a way on
@@ -577,7 +629,7 @@ async function caseCheck(page, base, scratch, errors) {
   await page.click('#casebtn');
   await page.waitForFunction(() => document.getElementById('casemsg')?.textContent.includes('could not be opened'), null, { timeout: 30000 });
   await press('#casenew');
-  assert((await text('#casetime')) === 'Day 1, 09:00 — 10 days left', 'and a new case can be started after it');
+  assert((await text('#casetime')) === 'Day 1, Monday 09:00 — 10 days left', 'and a new case can be started after it');
 
   // the mood is asked again after a 07:00, and only then
   await page.evaluate(() => {

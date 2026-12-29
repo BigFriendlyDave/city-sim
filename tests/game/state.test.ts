@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { CaseFile, ClueNote, Named } from '../../src/game/protocol';
-import { advance, canAct, chainTo, load, newState, provenTies, record, save, travel, waitUntilEvening, waitUntilMorning, type CaseState } from '../../src/game/state';
+import { advance, canAct, chainTo, carsToFind, load, newState, provenTies, record, save, travel, waitUntilEvening, waitUntilMorning, type CaseState } from '../../src/game/state';
 
 const DAY = 1440, END = 9 * DAY + 23 * 60;
 const who = (id: string): Named => ({ id, name: `Name ${id}`, plotId: `plot ${id}` });
@@ -11,7 +11,7 @@ const note = (id: string, owner: string, about: string | null): ClueNote =>
 const searched = (s: CaseState, ...clues: ClueNote[]): CaseState =>
   record(s, { kind: 'search', plotId: 'p', dwelling: 0, identified: [], t: s.t, acts: s.acts }, { clues } as never);
 const talked = (s: CaseState, from: string, confirms: string[], names: string | null = null): CaseState =>
-  record(s, { kind: 'talk', personId: from, held: [], t: s.t, acts: s.acts }, { from: who(from), text: 'Aye.', mood: '', confirms, names: names === null ? null : who(names) });
+  record(s, { kind: 'talk', personId: from, held: [], t: s.t, acts: s.acts }, { from: who(from), text: 'Aye.', car: null, mood: '', confirms, names: names === null ? null : who(names) });
 const staff = (s: CaseState, clueId: string, person: string): CaseState =>
   record(s, { kind: 'staff', businessId: 'b', held: [], t: s.t, acts: s.acts }, { total: 1, people: [], mood: '', identified: [{ clueId, person: who(person) }] });
 
@@ -102,7 +102,7 @@ describe('the notebook', () => {
     const s = talked(start(), 'x', [], 'y');
     expect(s.people.y.how).toBe('testimony');
     expect(s.people.x).toBeUndefined(); // talking to someone gives no cause to search them
-    expect(s.log).toEqual([{ t: 540, from: who('x'), text: 'Aye.' }]);
+    expect(s.log).toEqual([{ t: 540, from: who('x'), text: 'Aye.', car: null }]);
   });
 });
 
@@ -181,7 +181,7 @@ describe('where a clue was found', () => {
 describe('a car a witness spoke of', () => {
   const at = { t: 600, from: { id: 'w', name: 'W W', plotId: 'p' } };
   const check = (text: string, learned = true): boolean => {
-    const s = { ...start(), log: [{ ...at, text }] };
+    const s = { ...start(), log: [{ ...at, text, car: null }] };
     const answer = { words: 'dark red van', plate: '1234 KX', keeper: { id: 'k', name: 'K K', plotId: 'q', label: 'x' }, learned, calling: null, identified: [], mood: '' };
     return 'k' in record(s, { kind: 'plate', carId: 'c', plotId: 'p', held: [], identified: [], t: 700, acts: [] }, answer).people;
   };
@@ -190,5 +190,21 @@ describe('a car a witness spoke of', () => {
     expect(check('Yes, I know them. All right.')).toBe(false);
     expect(check('Watch the dark red van on Some Street, by Other Road. Ends KV, the plate.')).toBe(false);
     expect(check('Watch the dark red van on Some Street, by Other Road. Ends KX, the plate.', false)).toBe(false);
+  });
+});
+
+describe('cars people have spoken of', () => {
+  const car = { words: 'silver hatchback', ends: 'KX', street: 'Some Street', near: 'Other Road', plotId: 'p', when: 'Tuesday evenings' };
+  const from = { id: 'w', name: 'W W', plotId: 'p' };
+  const heard = (s: CaseState, c = car): CaseState => record(s, { kind: 'talk', personId: 'w', held: [], t: s.t, acts: s.acts }, { from, text: 'x', names: null, car: c, confirms: [], mood: '' });
+  it('are to be found once each, until their keeper is known, and are saved', () => {
+    const s = heard(heard(heard(start())), { ...car, ends: 'BD' });
+    expect(carsToFind(s)).toEqual([{ car, from }, { car: { ...car, ends: 'BD' }, from }]);
+    expect(load(save(s), 7, 4000)).toEqual(s);
+    expect(load(save({ ...s, log: [{ ...s.log[0], car: { words: 'x' } as never }] }), 7, 4000)).toBeNull();
+    const read = record(s, { kind: 'plate', carId: 'c', plotId: 'p', held: [], identified: [], t: s.t, acts: [] },
+      { words: car.words, plate: '1234 KX', keeper: { id: 'k', name: 'K K', plotId: 'q', label: 'x' }, learned: false, calling: from, identified: [], mood: '' });
+    expect(read.people.k).toEqual({ name: 'K K', plotId: 'q', how: 'calling', near: 'W W' });
+    expect(carsToFind(read).map((x) => x.car.ends)).toEqual(['BD']);
   });
 });

@@ -396,7 +396,8 @@ describe('the answers', () => {
         expect(ask(r, { kind: 'plate', carId: said.car, plotId: x.plotId, held: [], identified: [], t, acts })).toMatchObject({ learned: true, keeper: { id: idOf(whose) } });
         expect(ask(r, { kind: 'plate', carId: said.car, plotId: x.plotId, held: [], identified: [], t, acts: [] })).toMatchObject({ learned: false });
         const a = ask(r, { kind: 'talk', personId: idOf(i), held: [], t: 540, acts: [] });
-        expect(Object.keys(a).sort()).toEqual(['confirms', 'from', 'mood', 'names', 'text']);
+        expect(a.car).toEqual({ words: x.car.words, ends: x.ends, street: x.street, near: x.near, plotId: x.plotId, when: expect.stringContaining(x.when) });
+        expect(Object.keys(a).sort()).toEqual(['car', 'confirms', 'from', 'mood', 'names', 'text']);
       }
     }
     expect(heard).toBeGreaterThan(3);

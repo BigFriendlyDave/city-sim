@@ -4,7 +4,7 @@ import type { City, Plot } from '../model/types';
 import { GONE_LINE } from '../game/cluedata';
 import type { AnswerOf, ClueNote, GameAction, StaffAnswer, TalkAnswer, WhoAnswer } from '../game/protocol';
 import {
-  canAct, chainTo, hold, load, newState, provenTies, record, save, travel, waitUntilEvening, waitUntilMorning, wasMeant, type CaseState, type How,
+  canAct, carsToFind, chainTo, hold, load, newState, provenTies, record, save, travel, waitUntilEvening, waitUntilMorning, wasMeant, type CaseState, type How,
 } from '../game/state';
 import type { Journey } from '../transit/planner';
 import { caseKey } from './casekey';
@@ -57,6 +57,9 @@ const morningOf = (t: number): number => Math.floor((t - 7 * 60) / DAY);
 const two = (n: number): string => String(n).padStart(2, '0');
 const timeOfDay = (t: number): string => `${two(Math.floor((t % DAY) / 60))}:${two(t % 60)}`;
 const dayOf = (t: number): number => Math.floor(t / DAY) + 1;
+const WEEK = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'] as const;
+/** Day 1 is a Monday. */
+const weekday = (t: number): string => WEEK[(dayOf(t) - 1) % 7];
 
 const HOW: Record<How, string> = {
   case: 'named in the case file', testimony: 'spoken of', clue: 'named by a clue', records: 'on a staff list', visit: 'seen at the address', plate: 'from a number plate', calling: 'their car was seen',
@@ -217,7 +220,7 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
   }
 
   function clock(): { stamp: string; text: string } | null {
-    return !s || checking || s.over !== null ? null : { stamp: `${s.file.caseSeed}:${s.t}`, text: `Day ${dayOf(s.t)}, ${timeOfDay(s.t)}` };
+    return !s || checking || s.over !== null ? null : { stamp: `${s.file.caseSeed}:${s.t}`, text: `Day ${dayOf(s.t)}, ${weekday(s.t)} ${timeOfDay(s.t)}` };
   }
 
   /** May the player act now? If not, say why. */
@@ -422,7 +425,7 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
       out = {
         how: 'read', keeper: k ? `Registered to ${k.name}, ${k.label}.` : 'Nobody round here is on record for it.',
         means: answer.identified.length ? `This is the car in your clue. ${k!.name} is in your notebook.`
-          : answer.calling && k ? `It is away from home, near ${answer.calling.name}'s. ${k.name} is in your notebook.`
+          : answer.calling && k ? `It is away from home, near ${answer.calling.name}’s. ${k.name} is in your notebook.`
           : wasMeant(now, answer) ? `You were told about this car. ${k!.name} is in your notebook.` : 'Nothing you know points to this car.',
         clock: `Day ${dayOf(s!.t)}, ${timeOfDay(s!.t)}`,
       };
@@ -613,12 +616,22 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
 
     const people = el('ul', { cls: 'people' });
     for (const [id, p] of Object.entries(now.people)) {
-      people.append(el('li', {}, personLink(id, p.name), el('span', { cls: 'note', text: ` — ${HOW[p.how]}; ` }), homeLink(p.plotId),
+      people.append(el('li', {}, personLink(id, p.name), el('span', { cls: 'note', text: ` — ${HOW[p.how]}${p.near === undefined ? '' : ` near ${p.near}’s home`}; ` }), homeLink(p.plotId),
         ...(now.cars[id] ? [el('span', { cls: 'note car', text: `; car: ${now.cars[id].words}, ${now.cars[id].plate}` })] : [])));
     }
     const met = new Map(now.log.filter((l) => !now.people[l.from.id]).map((l) => [l.from.id, l.from]));
     for (const p of met.values()) people.append(el('li', {}, personLink(p.id, p.name), el('span', { cls: 'note', text: ' — spoken to; ' }), homeLink(p.plotId)));
     nb.append(el('h3', { text: 'People' }), people);
+
+    const wanted = carsToFind(now);
+    if (wanted.length) {
+      const cars = el('ul', { cls: 'cars' });
+      for (const { car, from } of wanted) {
+        cars.append(el('li', {}, `The ${car.words}, plate ending ${car.ends}: ${car.street} near ${car.near}, ${car.when}. `, plotLink(car.plotId), ' · ',
+          link('Street view', 'streetlink', () => deps.streetView(car.plotId)), el('span', { cls: 'note', text: ` — ${from.name} spoke of it` })));
+      }
+      nb.append(el('h3', { text: 'Cars to look out for' }), cars);
+    }
 
     const clues = el('ul', { cls: 'clues' });
     for (const c of Object.values(now.clues)) clues.append(clueRow(now, c));
@@ -673,7 +686,7 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
       return;
     }
     const left = s.over === 'lost' ? 0 : Math.max(0, dayOf(s.file.endsAt) - dayOf(s.t) + 1);
-    panel.append(el('p', { id: 'casetime', text: `Day ${dayOf(s.t)}, ${timeOfDay(s.t)} — ${left} ${left === 1 ? 'day' : 'days'} left` }));
+    panel.append(el('p', { id: 'casetime', text: `Day ${dayOf(s.t)}, ${weekday(s.t)} ${timeOfDay(s.t)} — ${left} ${left === 1 ? 'day' : 'days'} left` }));
     if (mood) panel.append(el('p', { id: 'casemood', text: mood }));
     panel.append(el('p', { id: 'caseplace' }, 'You are at ', plotLink(s.plotId)));
     const f = s.file.start;

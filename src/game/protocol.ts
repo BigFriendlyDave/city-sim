@@ -33,7 +33,11 @@ export type GameAction =
   | { kind: 'debugRing' };                                                                                // -> DebugRing (tests only: ?e2e or DEV)
 
 /** The answer to the ring's secret, for the end-to-end test alone: one chain from the case file's person to the boss. */
-export interface DebugRing { chain: (Named & { dwelling: number })[] }
+export interface DebugRing {
+  chain: (Named & { dwelling: number })[];
+  /** One member's weekly visit to another: the car, a place by it, and a time it is there. */
+  visit: { by: Named; host: Named; carId: string; at: { x: number; y: number }; plotId: string; t: number } | null;
+}
 
 /** Who is in. `usuallyIn` is filled only where nobody is, but for word that someone has left town. */
 export interface WhoAnswer {
@@ -43,11 +47,15 @@ export interface WhoAnswer {
   mood: string;
 }
 
+export interface TipCar { words: string; ends: string; street: string; near: string; plotId: string; when: string /* 'evenings', 'Tuesday evenings' */ }
+
 export interface TalkAnswer {
   from: Named;
   text: string;
   /** Who is spoken of: in anyone's gossip, or in the lie of a member who confirms. Hearsay: it proves no tie. */
   names: Named | null;
+  /** A car spoken of, and when and where to look for it. */
+  car: TipCar | null;
   /** The held clue ids this person owns up to. */
   confirms: string[];
   mood: string;

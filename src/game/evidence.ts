@@ -32,6 +32,9 @@ export interface Testimony {
   names?: number /* person index: who is spoken of, in gossip or in a lie */;
   /** The car spoken of, in gossip that names nobody. */
   car?: string;
+  /** Where to look for it; `day` (0 is Monday) if it is there on that evening of the week alone. */
+  spot?: CarSpot;
+  day?: number;
   confirms?: { clue: string; tie: number /* index into ring.ties */ }[];
   how?: 'testimony';
 }
@@ -202,7 +205,7 @@ export function talk(
       .filter((v) => v.by !== i && v.host !== i).flatMap((v) => { const spot = describe(city, v.car, v.space, 'evenings'); return spot ? [{ spot, dow: v.dow }] : []; });
     if (!told.length) return { from: i, text: choose(NEUTRAL_LINES, pick) };
     const { spot, dow } = told[(heard >>> 8) % told.length];
-    return { from: i, text: carLine(choose(CALLER_LINES, pick), spot).replace('{d}', DAYS[dow]), car: spot.car.id };
+    return { from: i, text: carLine(choose(CALLER_LINES, pick), spot).replace('{d}', DAYS[dow]), car: spot.car.id, spot, day: dow };
   };
   /** Chat with nothing held, by someone linked to the members `of`: a brush-off, word of one of them, or nothing much. */
   const chat = (of: number[], rates: { brush: number; gossip: number }): Testimony => {
@@ -212,7 +215,7 @@ export function talk(
     const m = of[pick % of.length];
     if (c >= rates.brush + rates.gossip) {
       const spot = roll(city, ring, `carword:${i}`) % CAR_TALK === 0 ? spotFor(city, pop, ring, m, `carwhen:${i}`) : undefined;
-      return spot ? { from: i, text: carLine(choose(CAR_LINES, pick), spot), car: spot.car.id } : neutral();
+      return spot ? { from: i, text: carLine(choose(CAR_LINES, pick), spot), car: spot.car.id, spot } : neutral();
     }
     return { from: i, text: gossip(pop, i, m, pick), names: m };
   };
@@ -237,8 +240,8 @@ function spotFor(city: City, pop: Population, ring: Ring, i: number, label: stri
   return spots.length ? spots[roll(city, ring, label) % spots.length] : undefined;
 }
 
-const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'] as const;
-const WHEN: Record<CarSpot['when'], string> = { evenings: 'evenings', weekdays: 'weekdays, nine to five', 'most days': 'most days' };
+export const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'] as const;
+export const WHEN: Record<CarSpot['when'], string> = { evenings: 'evenings', weekdays: 'weekdays, nine to five', 'most days': 'most days' };
 const carLine = (line: string, { car, ends, street, near, when }: CarSpot, other: CarSpot | null = null): string =>
   line.replace('{w}', other ? `${WHEN[when]}, else ${other.street} by ${other.near}` : WHEN[when]).replace('{c}', car.words).replace('{e}', ends).replace('{s}', street).replace('{n}', near);
 

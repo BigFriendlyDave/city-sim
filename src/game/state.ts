@@ -1,5 +1,5 @@
 import type { Vec2 } from '../core/geom';
-import type { Act, AnswerOf, CaseFile, ClueNote, GameAction, Named, PlateAnswer, SearchAnswer, StaffAnswer, TalkAnswer, Verdict, WhoAnswer } from './protocol';
+import type { Act, AnswerOf, CaseFile, ClueNote, GameAction, Named, PlateAnswer, SearchAnswer, StaffAnswer, TalkAnswer, TipCar, Verdict, WhoAnswer } from './protocol';
 
 // The player's side of a case: the clock, the place and the notebook, as pure functions of the state and the worker's
 // answers. Nothing here knows the ring; a tie is proven only from what the player has been shown.
@@ -30,7 +30,7 @@ export interface CaseState {
   /** The cars known to belong to people in the notebook, by the person's id. */
   cars: Record<string, { words: string; plate: string }>;
   /** What people have said, oldest first. */
-  log: { t: number; from: Named; text: string }[];
+  log: { t: number; from: Named; text: string; car: TipCar | null }[];
   /** Every talk, search and staff list so far, oldest first: the worker works out from these how the ring takes it. */
   acts: Act[];
   over: 'won' | 'lost' | null;
@@ -128,7 +128,7 @@ export function record<A extends Exclude<GameAction, { kind: 'newCase' }>>(s: Ca
     }
     case 'talk': {
       const a = answer as TalkAnswer;
-      let out: CaseState = { ...did(s, 'talk', (action as Extract<GameAction, { kind: 'talk' }>).personId), log: [...s.log, { t: s.t, from: a.from, text: a.text }] };
+      let out: CaseState = { ...did(s, 'talk', (action as Extract<GameAction, { kind: 'talk' }>).personId), log: [...s.log, { t: s.t, from: a.from, text: a.text, car: a.car }] };
       if (a.names) out = learn(out, a.names, 'testimony');
       for (const id of a.confirms) if (out.clues[id]) out = { ...out, clues: { ...out.clues, [id]: { ...out.clues[id], confirmed: true } } };
       return advance(out, TALK);
@@ -182,6 +182,16 @@ export function chainTo(s: CaseState, personId: string): string[] | null {
   return out;
 }
 
+/** The cars people have spoken of, each once, whose keepers the player has yet to learn. */
+export function carsToFind(s: CaseState): { car: TipCar; from: Named }[] {
+  const known = Object.values(s.cars), out: { car: TipCar; from: Named }[] = [];
+  for (const { car, from } of s.log) {
+    if (!car || known.some((k) => k.words === car.words && k.plate.endsWith(car.ends))) continue;
+    if (!out.some((o) => o.car.words === car.words && o.car.ends === car.ends && o.car.when === car.when)) out.push({ car, from });
+  }
+  return out;
+}
+
 export function save(s: CaseState): string {
   return JSON.stringify(s);
 }
@@ -209,7 +219,8 @@ const isState = shape({
     at: (x) => x === undefined || str(x),
   })),
   cars: dictOf(shape({ words: str, plate: str })),
-  log: listOf(shape({ t: int, from: shape(person), text: str })),
+  log: listOf(shape({ t: int, from: shape(person), text: str,
+    car: orNull(shape({ words: str, ends: str, street: str, near: str, plotId: str, when: str })) })),
   acts: listOf(shape({ t: int, kind: oneOf('talk', 'search', 'staff', 'premises', 'plate'), target: str })),
   over: oneOf(null, 'won', 'lost'),
 });

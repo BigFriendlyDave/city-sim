@@ -7,13 +7,13 @@ import type { Population } from '../people/types';
 import { carById } from '../street/cars';
 import { GONE_LINE, MOOD_LINES, TAKEN_LINES } from './cluedata';
 import { byCar, front, keeperOf } from './cars';
-import { carSpokenOf, cluesAt, cluesAtWork, clueNames, hasCause, identify, talk, tieOfClue, type Clue, type ClueName } from './evidence';
+import { DAYS, WHEN, carSpokenOf, cluesAt, cluesAtWork, clueNames, hasCause, identify, talk, tieOfClue, type Clue, type ClueName } from './evidence';
 import { ENDS_AT, reactionAt, skippedTown, type Reaction } from './react';
 import type {
   Act, CaseFile, ClueNote, DebugRing, GameAction, Identified, Named, PlateAnswer, SearchAnswer, StaffAnswer, TalkAnswer, Verdict, WhoAnswer,
 } from './protocol';
 import { inEvening, usuallyIn, whereIs } from './routine';
-import { parkedIn, standsAt } from './traffic';
+import { parkedIn, standsAt, visitOf } from './traffic';
 import type { Ring } from './types';
 import { worksOf } from './works';
 
@@ -106,6 +106,10 @@ function say(
   return {
     from: named(city, pop, i), text: t.text,
     names: t.names === undefined ? null : named(city, pop, t.names),
+    car: !t.spot ? null : {
+      words: t.spot.car.words, ends: t.spot.ends, street: t.spot.street, near: t.spot.near, plotId: t.spot.plotId,
+      when: t.day === undefined ? WHEN[t.spot.when] : `${DAYS[t.day]} evenings`,
+    },
     confirms: (t.confirms ?? []).map((c) => c.clue),
   };
 }
@@ -222,7 +226,13 @@ function debugRing(city: City, pop: Population, ring: Ring): DebugRing {
   for (const i of below.keys()) for (const t of ring.ties) if (t.lower === i && !below.has(t.upper)) below.set(t.upper, i);
   const chain: DebugRing['chain'] = [];
   for (let i = ring.boss; i >= 0; i = below.get(i)!) chain.unshift({ ...named(city, pop, i), dwelling: pop.dwelling[i] });
-  return { chain };
+  let visit: DebugRing['visit'] = null;
+  for (const i of ring.members) {
+    const v = visitOf(city, pop, ring, i), t = v ? v.dow * 1440 + 19 * 60 : 0, plotId = v && byCar(city, pop, v.space, city.plots[pop.plot[v.host]].id).by;
+    if (visit || !v || !plotId || standsAt(city, pop, ring, v.car, t)?.id !== v.space.id) continue;
+    visit = { by: named(city, pop, i), host: named(city, pop, v.host), carId: v.car.id, at: v.space.at, plotId, t };
+  }
+  return { chain, visit };
 }
 
 /**
