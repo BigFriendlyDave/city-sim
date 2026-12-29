@@ -3,9 +3,10 @@ import { Camera } from './map/camera';
 import { COLORS, SELECT_R_PX } from './map/style';
 import { TileCache } from './map/tiles';
 import { CityClient, type WorkerLike } from './worker/client';
-import type { City, Plot, RailNode, TransitNetwork, TransitRoute, TransitStop } from './model/types';
+import type { City, Plot, Street, RailNode, TransitNetwork, TransitRoute, TransitStop } from './model/types';
 import { formatAddress } from './gen/addressing';
 import { drawLabels } from './map/labels';
+import { drawStreet } from './map/highlight';
 import { entranceOf, makePicker, makeStationPicker, stationAt, stopAt } from './map/picking';
 import { SearchIndex, type SearchResult } from './map/search';
 import { createUI } from './map/ui';
@@ -21,7 +22,7 @@ import type { PersonCard } from './people/query';
 import type { Viewpoint } from './street/types';
 
 declare global {
-  interface Window { __cityReady?: boolean; __city?: City; __cam?: Camera; __tiles?: TileCache; __debug?: { sampleAddress(): string; pickedRoute(): string | null; stopLabels(): string[]; openPlot(id: string): void; case?: { state(): CaseState | null; ring(): Promise<DebugRing> } } }
+  interface Window { __cityReady?: boolean; __city?: City; __cam?: Camera; __tiles?: TileCache; __debug?: { sampleAddress(): string; pickedRoute(): string | null; pickedStreet(): string | null; stopLabels(): string[]; openPlot(id: string): void; case?: { state(): CaseState | null; ring(): Promise<DebugRing> } } }
 }
 
 const params = new URLSearchParams(location.search);
@@ -59,6 +60,8 @@ let pick: ((p: { x: number; y: number }) => Plot | null) | null = null;
 let pickStation: ((p: { x: number; y: number }, mpp: number, z?: number) => RailNode | null) | null = null;
 let index: SearchIndex | null = null;
 let selected: Plot | null = null;
+/** The street picked in the search box: highlighted until something else is picked or the map is clicked. */
+let pickedStreet: Street | null = null;
 let pickStop: ((p: { x: number; y: number }, mpp: number, z?: number) => TransitStop | null) | null = null;
 /**
  * The selected station: an underground or tram stop, a rail node (whose stop may not have arrived yet), or a subway
@@ -128,6 +131,7 @@ function draw() {
       }
     }
   }
+  if (city && pickedStreet) drawStreet(ctx, cam, pickedStreet, city);
   if (selected) {
     ctx.beginPath();
     selected.footprint.forEach((v, i) => { const q = cam.toScreen(v.x, v.y); if (i) ctx.lineTo(q.x, q.y); else ctx.moveTo(q.x, q.y); });
@@ -205,18 +209,21 @@ canvas.addEventListener('pointermove', (e) => {
   dirty = true;
 });
 function select(p: Plot | null) {
+  pickedStreet = null;
   selected = p;
   selectedStation = null;
   ui.showPlot(p, city);
   dirty = true;
 }
 function selectStation(n: RailNode) {
+  pickedStreet = null;
   selected = null;
   selectedStation = { stop: null, node: n, at: city ? stationAt(city, n) : { x: n.x, y: n.y } };
   ui.showStop(city ? stopInfo(city, null, n) : null);
   dirty = true;
 }
 function selectStop(s: TransitStop) {
+  pickedStreet = null;
   selected = null;
   selectedStation = { stop: s, at: city ? stopAt(city, s) : s.at };
   ui.showStop(city ? stopInfo(city, s) : null);
@@ -230,6 +237,7 @@ function selectEntrance(p: Plot) {
   if (n) { selectStation(n); return; }
   const s = city.transit?.stops.find((q) => q.id === id);
   if (s) { selectStop(s); return; }
+  pickedStreet = null;
   selected = null;
   selectedStation = { stop: null, plot: p, at: p.entrance.door };
   ui.showStop(stopInfo(city, null, undefined, p));
@@ -321,7 +329,7 @@ function goToPlot(plotId: string, fly: boolean, show: boolean) {
   if (!p) return;
   if (fly) cam.flyTo(plotCentre(p), 0.3);
   if (show) select(p);
-  else { selected = p; selectedStation = null; dirty = true; }
+  else { pickedStreet = null; selected = p; selectedStation = null; dirty = true; }
 }
 
 function flyToResult(r: SearchResult) {
@@ -351,8 +359,11 @@ function flyToResult(r: SearchResult) {
     select(p);
     return;
   }
-  const line = r.streetId !== undefined ? city.streets.find((s) => s.id === r.streetId)?.line
-    : city.districts.find((d) => d.id === r.districtId)?.polygon;
+  const found = r.streetId === undefined ? undefined : city.streets.find((s) => s.id === r.streetId);
+  // the building or station picked before gives way to it
+  select(null);
+  pickedStreet = found ?? null;
+  const line = found ? found.line : city.districts.find((d) => d.id === r.districtId)?.polygon;
   if (!line || line.length === 0) { cam.flyTo(r.at, cam.mpp); dirty = true; return; }
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (const v of line) { x0 = Math.min(x0, v.x); y0 = Math.min(y0, v.y); x1 = Math.max(x1, v.x); y1 = Math.max(y1, v.y); }
@@ -455,6 +466,7 @@ function planJourney(from: SearchResult, to: SearchResult) {
   const seq = ++planSeq;
   journey = null;
   // the journey takes the panel: a station selected before no longer owns it (nor is it refreshed when transit arrives)
+  pickedStreet = null;
   selected = null;
   selectedStation = null;
   // before the network arrives the worker queues the request and answers once it is built
@@ -535,6 +547,7 @@ function start(input: string, refit: boolean) {
 
 window.__debug = {
   stopLabels: () => stopNames.slice(),
+  pickedStreet: () => pickedStreet?.id ?? null,
   pickedRoute: () => pickedRoute?.id ?? null,
   openPlot: (id) => goToPlot(id, true, true),
   sampleAddress() {

@@ -718,6 +718,18 @@ try {
   await page.screenshot({ path: path.join(shotDir, 'seed7.png') });
   console.log('screenshot', path.join(shotDir, 'seed7.png'));
 
+  // a street picked in search is highlighted along its length, until the map is clicked
+  const st = await page.evaluate(() => { const c = window.__city, n = new Map(); for (const s of c.streets) n.set(s.name, (n.get(s.name) ?? 0) + 1); const s = c.streets.find((x) => n.get(x.name) === 1 && x.edgeIds.length > 3); return { id: s.id, name: s.name }; });
+  await page.fill('#search', st.name);
+  await page.waitForSelector('#results:not([hidden]) .row', { timeout: 5000 });
+  await page.locator('#results .row', { hasText: new RegExp(`^${st.name}$`) }).first().dispatchEvent('mousedown');
+  await frames(page);
+  assert((await page.evaluate(() => window.__debug.pickedStreet())) === st.id, `${st.name} is highlighted`);
+  assert(await page.locator('#panel').isHidden(), 'the building picked before gives way to the street');
+  await page.screenshot({ path: path.join(shotDir, 'street.png') });
+  await page.mouse.click(700, 500);
+  assert((await page.evaluate(() => window.__debug.pickedStreet())) === null, 'a click on the map lets the street go');
+
   // the city name beside the seed; a university and a department from search
   const cityName = await page.evaluate(() => window.__city.name);
   assert(cityName.length > 0 && (await page.textContent('#bar #cityname')) === cityName, 'the city name beside the seed');
