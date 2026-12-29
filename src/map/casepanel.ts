@@ -419,7 +419,7 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
       if (dead) return;
       if ('refused' in answer) { out = { how: 'refused', reason: answer.refused, ...(answer.go === undefined ? {} : { go: answer.go }) }; return; }
       const next = record(now, action, answer);
-      commit(again ? { ...now, people: next.people, clues: next.clues } : next);
+      commit(again ? { ...now, people: next.people, clues: next.clues, cars: next.cars } : next);
       plates.add(carId);
       const k = answer.keeper;
       out = {
