@@ -10,6 +10,7 @@ import type { Journey } from '../transit/planner';
 import { caseKey } from './casekey';
 import { businessesOf } from './plotinfo';
 import { journeyRows } from './transit';
+import type { Parked } from './parked';
 import type { PlateRead } from './streetview';
 import type { HomeSearch, StaffRead } from './ui';
 
@@ -29,6 +30,8 @@ export interface CaseDeps {
   showSearch(search: HomeSearch): void;
   /** The offered journey, drawn on the map (null to remove it). */
   drawRoute(j: Journey | null): void;
+  /** The case has moved on, or there is none any more. */
+  changed(): void;
 }
 
 export interface CasePanel {
@@ -39,6 +42,12 @@ export interface CasePanel {
   staffList(businessId: string): Promise<StaffRead>;
   /** A car's plate checked from street view. */
   checkPlate(carId: string): Promise<PlateRead>;
+  /** Settles once a saved case is taken up, or cannot be. */
+  ready(): Promise<void>;
+  /** The time in the case being played, or null. */
+  clock(): { stamp: string; text: string } | null;
+  /** What stands in these parking spaces now, or null with no case being played. */
+  parked(spaces: string[]): Promise<Parked | null>;
   destroy(): void;
 }
 
@@ -52,6 +61,9 @@ const dayOf = (t: number): number => Math.floor(t / DAY) + 1;
 const HOW: Record<How, string> = {
   case: 'named in the case file', testimony: 'spoken of', clue: 'named by a clue', records: 'on a staff list', visit: 'seen at the address', plate: 'from a number plate',
 };
+
+/** When to look for a car. */
+const LOOK = { evenings: 'in the evening', weekdays: 'on a weekday between nine and five', 'most days': 'on most days' } as const;
 
 type Child = Node | string;
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: { id?: string; cls?: string; text?: string } = {}, ...kids: Child[]): HTMLElementTagNameMap[K] {
@@ -171,6 +183,7 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
   function commit(next: CaseState): void {
     s = next;
     try { localStorage.setItem(key, save(next)); } catch { /* as above */ }
+    deps.changed();
   }
 
   /**
@@ -201,6 +214,10 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
     busy = false;
     delete panel.dataset.busy;
     if (!dead) render();
+  }
+
+  function clock(): { stamp: string; text: string } | null {
+    return !s || checking || s.over !== null ? null : { stamp: `${s.file.caseSeed}:${s.t}`, text: `Day ${dayOf(s.t)}, ${timeOfDay(s.t)}` };
   }
 
   /** May the player act now? If not, say why. */
@@ -571,7 +588,7 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
       li.append(`Who? Go to ${c.firm} and read its staff list`);
       city.businesses.filter((b) => b.name === c.firm).forEach((b, i) => li.append(i ? ', ' : ': ', plotLink(b.plotId)));
       li.append('. ');
-    } else if (c.car) li.append(`Whose? Find the car on ${c.car.street} near ${c.car.near}, and check its plate: `, plotLink(c.car.plotId), ' · ', link('Street view', 'streetlink', () => deps.streetView(c.car!.plotId)), '. ');
+    } else if (c.car) li.append(`Whose? Find the car on ${c.car.street} near ${c.car.near} ${LOOK[c.car.when]}, and check its plate: `, plotLink(c.car.plotId), ' · ', link('Street view', 'streetlink', () => deps.streetView(c.car!.plotId)), '. ');
     else if (c.address) li.append('Who? Visit ', plotLink(c.address.plotId, c.address.label), ' when they are in, and check Who’s in. ');
     li.append(el('span', { cls: 'note', text: c.confirmed ? 'Confirmed.' : 'Not confirmed: talk to either of them.' }));
     if (c.confirmed && means) li.className = 'settled';
@@ -590,7 +607,8 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
 
     const people = el('ul', { cls: 'people' });
     for (const [id, p] of Object.entries(now.people)) {
-      people.append(el('li', {}, personLink(id, p.name), el('span', { cls: 'note', text: ` — ${HOW[p.how]}; ` }), homeLink(p.plotId)));
+      people.append(el('li', {}, personLink(id, p.name), el('span', { cls: 'note', text: ` — ${HOW[p.how]}; ` }), homeLink(p.plotId),
+        ...(now.cars[id] ? [el('span', { cls: 'note car', text: `; car: ${now.cars[id].words}, ${now.cars[id].plate}` })] : [])));
     }
     const met = new Map(now.log.filter((l) => !now.people[l.from.id]).map((l) => [l.from.id, l.from]));
     for (const p of met.values()) people.append(el('li', {}, personLink(p.id, p.name), el('span', { cls: 'note', text: ' — spoken to; ' }), homeLink(p.plotId)));
@@ -702,6 +720,14 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
     async checkPlate(carId) {
       await ready.catch(() => {});
       return dead || !s || s.over !== null ? { how: 'refused', reason: 'There is no case open.' } : readPlate(carId);
+    },
+    ready: () => ready.then(() => {}, () => {}),
+    clock,
+    async parked(spaces) {
+      await ready.catch(() => {});
+      const c = dead ? null : clock();
+      if (!c) return null;
+      return { stamp: c.stamp, cars: await deps.game({ kind: 'cars', spaces, t: s!.t, acts: s!.acts }) };
     },
     destroy() {
       dead = true;

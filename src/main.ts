@@ -71,7 +71,7 @@ let drawnOnce = false;
 /** The Street view button is armed: the next map click picks where to drop in. */
 let armed = false;
 /** The open street view, if any. */
-let street: { close(): void } | null = null;
+let street: { close(): void; refresh(): void } | null = null;
 /** The journey on the map, and the number of the latest plan request (older answers are dropped). */
 let journey: Journey | null = null;
 let planSeq = 0;
@@ -289,6 +289,9 @@ async function enterStreet(find: (walk: typeof import('./street/walk')) => Viewp
     dirty = true;
   }, {
     open: () => (caseNow ? caseNow.state()?.over === null : hasSavedCase()),
+    ready: async () => { await (await loadCase()?.catch(() => null))?.ready(); },
+    clock: () => caseNow?.clock() ?? null,
+    parked: async (spaces) => (await loadCase())?.parked(spaces) ?? null,
     check: async (id) => (await loadCase())?.checkPlate(id) ?? { how: 'refused', reason: 'There is no case open.' },
     go: (id) => goToPlot(id, true, true),
   });
@@ -425,6 +428,7 @@ function loadCase(): Promise<CasePanel> | null {
       streetView: streetAt,
       showSearch: (s) => ui.showSearch(s),
       drawRoute: (j) => { if (j !== caseRoute) { caseRoute = j; dirty = true; } },
+      changed: () => street?.refresh(),
     });
     caseNow = p;
     p.renderPlot(...casePlot);

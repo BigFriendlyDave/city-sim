@@ -5,9 +5,9 @@ import { projectToPolyline } from '../core/geom';
 import type { Vec2 } from '../core/geom';
 import { DOOR_W, frontNormal, loadingWidth } from '../street/looks';
 import { PAVEMENT_LIFT, ROAD_LIFT } from '../street/scene';
-import type { Scene, SceneBuilding, SceneFence, SceneTree } from '../street/types';
+import type { Scene, SceneCar, SceneBuilding, SceneFence, SceneTree } from '../street/types';
 import { offsetLine } from '../street/offset';
-import { furnitureMeshes } from './furniture3d';
+import { carMeshes, furnitureMeshes } from './furniture3d';
 import { Builder, carriageways, centreLine, crossingGaps, lerp, mid, ribbon, unjoined } from './roads3d';
 import type { Square } from './roads3d';
 import { makeKit, PLAIN_V, SIGN_ASPECT, WINDOW } from './textures';
@@ -569,7 +569,12 @@ export function sceneToObject(THREE: Three, scene: Scene, kit?: Kit, on: string 
     }
     root.add(m);
   }
-  // the sun's shadows: the ground and what lies flat on it take them, everything that stands casts them too
+  shade(root);
+  return root;
+}
+
+/** The sun's shadows: the ground and what lies flat on it take them, everything that stands casts them too. */
+function shade(root: ThreeNs.Object3D): void {
   root.traverse((o) => {
     const m = o as ThreeNs.Mesh;
     if (!m.isMesh || (m.material as ThreeNs.Material).type === 'MeshBasicMaterial') return;
@@ -579,7 +584,16 @@ export function sceneToObject(THREE: Three, scene: Scene, kit?: Kit, on: string 
     const { kind, part, board } = m.userData as { kind: string; part?: string; board?: boolean };
     m.castShadow = !FLAT.has(kind) && (kind !== 'shopfront' || part === 'awning') && !board && !(kind === 'car' && part === 'trim');
   });
-  return root;
+}
+
+/** Put these cars in place of those in a scene's object. */
+export function replaceCars(THREE: Three, root: ThreeNs.Group, kit: Kit, cars: SceneCar[]): void {
+  for (const m of root.children.filter((o) => o.userData.kind === 'car') as ThreeNs.InstancedMesh[]) {
+    root.remove(m);
+    m.geometry.dispose();
+    m.dispose();
+  }
+  for (const m of carMeshes(THREE, kit, cars)) { shade(m); root.add(m); }
 }
 
 /**

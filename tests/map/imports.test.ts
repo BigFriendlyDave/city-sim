@@ -28,7 +28,7 @@ describe('src/map and src/street imports', () => {
 });
 
 // The ring stays in the worker: the page's code may name the case's modules and the register only as types.
-const HIDDEN = /^(game\/(ring|evidence|routine|play|heat|react)|people\/(register|query)|homes\/.*)$/;
+const HIDDEN = /^(game\/(ring|evidence|routine|play|heat|react|cars|traffic|works)|people\/(register|query)|homes\/.*)$/;
 describe('the page cannot reach a case', () => {
   const src = path.resolve(__dirname, '../../src');
   const under = (d: string): string[] => (existsSync(path.join(src, d)) ? readdirSync(path.join(src, d)).filter((n) => n.endsWith('.ts')).map((n) => `${d}/${n}`) : []);

@@ -15,6 +15,8 @@ const AWAY = 260, DEPTH = 520;
 export interface Light {
   /** Moves the sun's shadows to the scene about this point (three.js coordinates) and has them drawn again. */
   at(x: number, y: number, z: number): void;
+  /** Has the shadows drawn again where they are. */
+  again(): void;
   dispose(): void;
 }
 
@@ -44,6 +46,7 @@ export function makeLight(THREE: Three, renderer: ThreeNs.WebGLRenderer, scene: 
       sun.position.set(x + SUN.x * AWAY, y + SUN.y * AWAY, z + SUN.z * AWAY);
       renderer.shadowMap.needsUpdate = true;
     },
+    again() { renderer.shadowMap.needsUpdate = true; },
     dispose: () => { sun.dispose(); sky.dispose(); },
   };
 }

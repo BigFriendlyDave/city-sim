@@ -181,6 +181,12 @@ export function furnitureMeshes(THREE: Three, kit: Kit, { lamps, cars, benches, 
   for (const tall of [false, true]) stand('lamp', lamps.filter((l) => l.tall === tall).map((l) => ({ at: l.at, z: l.z, facing: l.toRoad })), () => lampShape(THREE, tall));
   stand('bench', benches, () => benchShape(THREE));
   stand('bin', bins, () => binShape(THREE));
+  return [...out, ...carMeshes(THREE, kit, cars)];
+}
+
+/** The cars alone, so that they can come and go without the street being built again. */
+export function carMeshes(THREE: Three, kit: Kit, cars: SceneCar[]): ThreeNs.InstancedMesh[] {
+  const out: ThreeNs.InstancedMesh[] = [], material = kit.painted();
   for (const shape of SHAPES) {
     const of = cars.filter((c) => c.shape === shape);
     if (!of.length) continue;

@@ -6,9 +6,10 @@ import type { City } from '../model/types';
 import type { Vec2 } from '../core/geom';
 import type { SceneCar, Step, Viewpoint } from '../street/types';
 import { angleBetween, keyStep, placeLabel, stepsFrom, whereabouts } from '../street/walk';
-import { arrowHeight, buildScene } from '../street/scene';
-import { carWords, plateOf } from '../street/cars';
-import { disposeObject, sceneToObject } from './street3d';
+import { SCENE_RADIUS, arrowHeight, buildScene } from '../street/scene';
+import { carWords, carsAround, plateOf } from '../street/cars';
+import { nearFirst, parkedCars, type Parked } from './parked';
+import { disposeObject, replaceCars, sceneToObject } from './street3d';
 import { makeKit, makeSky } from './textures';
 import { SUN, makeLight } from './light';
 import { showNotice } from './notice';
@@ -29,13 +30,27 @@ const ARROW_PICK_PX = 60;
 const STILL = { touch: 12, other: 4 };
 /** A plate can be read from this near (m). */
 const PLATE_FROM = 35;
+/** With a case open the cars this near are waited for before the street first shows (m), but no longer than this (ms). */
+const CARS_NEAR = 120, CARS_WAIT = 4000;
+/** And those this far out of view are asked about, to be known before they come into it (m). */
+const CARS_BEYOND = 30;
 
-export interface StreetViewHandle { close(): void }
+/** `refresh` says that the case may have moved on. */
+export interface StreetViewHandle { close(): void; refresh(): void }
 
 /** What the case makes of a car: `go` is a plot by it, where the detective has first to travel. */
 export type PlateRead = { how: 'refused'; reason: string; go?: string } | { how: 'read'; keeper: string; means: string; clock: string };
 /** The case being played, for looking into cars; `open` says whether there is one. */
-export interface CarDesk { open(): boolean; check(carId: string): Promise<PlateRead>; go(plotId: string): void }
+export interface CarDesk {
+  open(): boolean;
+  /** Settles once a saved case is taken up, or cannot be. */
+  ready(): Promise<void>;
+  /** The time in the case being played, and in words; null if there is none. */
+  clock(): { stamp: string; text: string } | null;
+  parked(spaces: string[]): Promise<Parked | null>;
+  check(carId: string): Promise<PlateRead>;
+  go(plotId: string): void;
+}
 
 interface DebugView {
   vp: Viewpoint;
@@ -47,6 +62,8 @@ interface DebugView {
   setLook(h: number, pitch: number): void;
   /** The cars drawn: where each is on screen, and what it is. */
   cars(): { id: string; at: Vec2; x: number; y: number; visible: boolean; words: string; plate: string }[];
+  /** Whether what stands in every space in view is known. */
+  parked(): 'known' | 'asking';
   /** What the GPU holds, and how many textures the kit says there should be. */
   info(): { textures: number; geometries: number; kit: { shared: number; held: number }; drawn: number };
 }
@@ -71,7 +88,7 @@ const nextPaint = (): Promise<void> => new Promise((r) => requestAnimationFrame(
 export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) => void, desk?: CarDesk): StreetViewHandle {
   if (!webglAvailable()) {
     showNotice('Street view needs WebGL');
-    return { close() {} };
+    return { close() {}, refresh() {} };
   }
   let cur = vp;
   let closed = false;
@@ -101,11 +118,13 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
   labelEl.className = 'svlabel';
   const whereEl = document.createElement('div');
   whereEl.className = 'svwhere';
+  const clockEl = document.createElement('div');
+  clockEl.className = 'svclock';
   const carEl = document.createElement('div');
   carEl.className = 'svcar';
   carEl.setAttribute('role', 'status');
   carEl.hidden = true;
-  root.append(loading, mapBtn, roadBtn, labelEl, whereEl, carEl);
+  root.append(loading, mapBtn, roadBtn, labelEl, whereEl, clockEl, carEl);
   document.body.append(root);
 
   let teardown: () => void = () => {};
@@ -134,13 +153,29 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
   mapBtn.addEventListener('click', close);
   labelEl.textContent = '';
 
+  /** Draws the cars again; nothing until there is a street. */
+  let redrawCars = (): void => {};
+  const parked = parkedCars({
+    stamp: () => desk?.clock()?.stamp ?? null,
+    ask: (spaces) => desk!.parked(spaces),
+    wanted: () => nearFirst(carsAround(city, cur.pos, SCENE_RADIUS + CARS_BEYOND), cur.pos, CARS_NEAR),
+    changed: () => { if (!closed) redrawCars(); },
+  });
+  const refresh = (): void => {
+    if (closed) return;
+    clockEl.textContent = desk?.clock()?.text ?? '';
+    void parked.refresh();
+  };
+
   const run = async (): Promise<void> => {
     await nextPaint(); // the overlay shows before the first scene blocks the page
     if (closed) return;
     // three loads over the network while the first scene is built on this thread
     const threeP = import('three');
+    const cars0 = desk?.open() ? desk.ready().then(() => { if (!closed) { refresh(); return parked.refresh(); } }) : null;
     const first = buildScene(city, cur);
     const THREE = await threeP;
+    if (cars0) await Promise.race([cars0, new Promise((r) => setTimeout(r, CARS_WAIT))]);
     if (closed) return;
 
     let renderer: ThreeNs.WebGLRenderer;
@@ -193,7 +228,8 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
         return { x: (p.x * 0.5 + 0.5) * w, y: (-p.y * 0.5 + 0.5) * h, heading: steps[i].heading, visible: p.z < 1 && Math.abs(p.x) <= 1 && Math.abs(p.y) <= 1 };
       });
     };
-    let cars: SceneCar[] = [];
+    /** The street's own cars, one to a space, and what is drawn. */
+    let own: SceneCar[] = [], cars: SceneCar[] = [];
     let picked: string | null = null;
     /** The card holds the answer to a check, which stays as the viewer walks on. */
     let answered = false;
@@ -272,7 +308,7 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
     };
     const publish = (): void => {
       const d = debugRoot();
-      if (d) d.streetView = { vp: cur, plotIds, h: heading, pitch, frames, arrows: arrowInfo, setLook, info, cars: carInfo };
+      if (d) d.streetView = { vp: cur, plotIds, h: heading, pitch, frames, arrows: arrowInfo, setLook, info, cars: carInfo, parked: () => (parked.busy() ? 'asking' : 'known') };
     };
     const info = (): ReturnType<DebugView['info']> => {
       const geos = new Set<ThreeNs.BufferGeometry>();
@@ -315,7 +351,8 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
 
     /** Build the scene around `cur` in place of the old one (freed first), with an arrow on the road for each step. */
     const rebuild = (prebuilt?: ReturnType<typeof buildScene>): void => {
-      const sc = prebuilt ?? buildScene(city, cur);
+      const built = prebuilt ?? buildScene(city, cur), sc = { ...built, cars: parked.dress(built.cars) };
+      own = built.cars;
       const next = sceneToObject(THREE, sc, kit, placeLabel(city, cur).street);
       if (group) { scene3.remove(group); disposeObject(group); }
       group = next;
@@ -340,10 +377,26 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
       schedule();
     };
 
+    redrawCars = () => {
+      if (!group) return;
+      const now = parked.dress(own);
+      if (now.length === cars.length && now.every((c, i) => c.id === cars[i].id && c.at === cars[i].at)) return;
+      const before = cars.find((c) => c.id === picked);
+      cars = now;
+      replaceCars(THREE, group, kit, cars);
+      light.again();
+      const after = cars.find((c) => c.id === picked);
+      // a car that has driven off leaves the answer about it, but nothing to press
+      if (before && after?.at !== before.at) { if (answered) pin.visible = false; else showCar(null); }
+      publish();
+      schedule();
+    };
+
     const stepTo = (s: Step): void => {
       cur = s.to;
       heading = s.to.heading;
       rebuild();
+      if (desk) refresh();
     };
     roadBtn.addEventListener('click', () => {
       roadBtn.blur(); // so Enter or space afterwards does not press it again
@@ -422,5 +475,5 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
     console.error('street view failed:', err);
     if (!closed) { closed = true; teardown(); window.removeEventListener('keydown', onKey, true); root.remove(); showNotice('Street view failed'); }
   });
-  return { close };
+  return { close, refresh };
 }

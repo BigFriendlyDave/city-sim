@@ -260,17 +260,37 @@ async function caseCheck(page, base, scratch, errors) {
   assert((await state()).t === night && (await state()).plotId === start.plotId, 'and the clock is unchanged');
 
   /** Find the car a clue describes, as a player would, and check its plate; at first from too far away. */
-  let carsChecked = 0;
+  let carsChecked = 0, carsOut = 0;
   const findCar = async (car) => {
     const look = async (plotId) => {
       // the notebook's own link to the place
       await page.locator('#notebook ul.clues li', { hasText: car.words }).first().locator('a.streetlink').click();
       await page.waitForFunction(() => window.__debug.streetView?.frames > 0, null, { timeout: 60000 });
+      await parkedNow();
       const seen = await page.evaluate(({ words, ends }) => window.__debug.streetView.cars().filter((c) => c.words === words && c.plate.endsWith(ends)), car);
-      assert(seen.length === 1, `one ${car.words} ending ${car.ends} in view of ${plotId}: ${seen.length}`);
-      return seen[0];
+      assert(seen.length <= 1, `no two of ${car.words} ending ${car.ends} in view of ${plotId}: ${seen.length}`);
+      if (seen.length) return seen[0];
+      // out at the moment: come back at the time the clue gives
+      await closeStreet();
+      assert(tries++ < 12, `the ${car.words} ending ${car.ends} turns up near ${plotId} (${car.when})`);
+      carsOut++;
+      await pass();
+      return look(plotId);
     };
+    let tries = 0;
+    /** Every space in view has been answered for. */
+    const parkedNow = () => page.waitForFunction(() => window.__debug.streetView.parked() === 'known', null, { timeout: 60000 });
     const closeStreet = async () => { await page.click('#streetview .svmap'); await page.waitForFunction(() => !document.getElementById('streetview')); };
+    const pass = async () => {
+      const { t, plotId: here } = await state(), m = t % 1440, dow = Math.floor(t / 1440) % 7;
+      if (car.when !== 'weekdays') return press(m < 1080 ? '#caseevening' : '#casewait');
+      if (dow > 4 || m >= 540) return press('#casewait');
+      // the early morning goes on a journey there and back
+      const far = await page.evaluate((id) => { const c = window.__city, a = c.plots.find((p) => p.id === id).footprint[0]; return c.plots.find((p) => p.type === 'terrace' && Math.hypot(p.footprint[0].x - a.x, p.footprint[0].y - a.y) > 1500).id; }, here);
+      await travelTo(far);
+      await ensureDay();
+      await travelTo(here);
+    };
     /** Stand in the road beside the car, turn to it and click it. */
     const click = async (it) => {
       await closeStreet();
@@ -280,6 +300,7 @@ async function caseCheck(page, base, scratch, errors) {
       const at = await page.evaluate((c) => window.__cam.toScreen(c.at.x, c.at.y), it);
       await page.mouse.click(at.x, at.y);
       await page.waitForFunction(() => window.__debug.streetView?.frames > 0, null, { timeout: 60000 });
+      await parkedNow();
       const p = await page.evaluate((id) => {
         const v = window.__debug.streetView, c = v.cars().find((x) => x.id === id);
         v.setLook(Math.atan2(c.at.y - v.vp.pos.y, c.at.x - v.vp.pos.x), -0.35);
@@ -297,8 +318,8 @@ async function caseCheck(page, base, scratch, errors) {
       const far = await page.evaluate(({ at }) => window.__city.plots.find((p) => p.type === 'terrace' && Math.hypot(p.footprint[0].x - at.x, p.footprint[0].y - at.y) > 600).id, it);
       await travelTo(far);
       await ensureDay();
-      const from = JSON.stringify(await state());
       it = await look(car.plotId);
+      const from = JSON.stringify(await state());
       await click(it);
       await page.click('#streetview .svcheck');
       await settled();
@@ -333,6 +354,7 @@ async function caseCheck(page, base, scratch, errors) {
     await settled();
     assert((await state()).t === was + 20, 'checking a plate takes 20 minutes');
     assert((await text('#streetview .svcar')).includes('This is the car in your clue.'), 'the right car says so: ' + (await text('#streetview .svcar')));
+    assert((await text('#notebook ul.people')).includes(`; car: ${car.words}, ${it.plate}`), 'the notebook keeps the car with its owner');
     if (!carsChecked) {
       await page.screenshot({ path: path.join(scratch, 'car2.png') });
       // the same plate again, on the same visit, takes no time
@@ -401,6 +423,7 @@ async function caseCheck(page, base, scratch, errors) {
     assert((await text('#notebook ul.ties')).includes(upper.name), `the tie to ${upper.name} is proven`);
   }
   assert(carsChecked > 0, 'the case had a car to find');
+  console.log(`cars checked ${carsChecked}, out when first looked for ${carsOut}`);
   const boss = ring.chain[ring.chain.length - 1];
   await ensureDay();
   await page.selectOption('#accusesel', boss.id);
