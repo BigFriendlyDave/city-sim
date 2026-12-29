@@ -1,4 +1,5 @@
 // The parked cars as things to look for: each has a name of its own, a description and a number plate.
+import { dist, projectToPolyline } from '../core/geom';
 import type { Vec2 } from '../core/geom';
 import { deriveSeed, makeRng } from '../core/rng';
 import type { City, GEdge, Street } from '../model/types';
@@ -6,7 +7,7 @@ import { furnitureOf } from './furniture';
 import { worldOf } from './scene';
 import type { SceneCar } from './types';
 
-export interface ParkedCar { id: string; at: Vec2; streetId: string; words: string; plate: string }
+export interface ParkedCar { id: string; at: Vec2; streetId: string; shape: SceneCar['shape']; colour: string; words: string; plate: string }
 
 const COLOUR_WORDS: Record<string, string> = {
   '#c9cbcc': 'silver', '#8d9296': 'light grey', '#54595e': 'dark grey', '#34383d': 'black', '#e4e3dd': 'white',
@@ -27,6 +28,9 @@ export function plateOf(city: City, id: string): string {
   return `${rng.int(1000, 9999)} ${LETTERS[first]}${LETTERS[second]}`;
 }
 
+/** No car stands further than this from the middle of its road (m). */
+const ROAD = 12;
+
 const edgeMaps = new WeakMap<City, Map<number, GEdge>>();
 function edgesOf(city: City): Map<number, GEdge> {
   let m = edgeMaps.get(city);
@@ -34,11 +38,22 @@ function edgesOf(city: City): Map<number, GEdge> {
   return m;
 }
 
-const onEdge = (city: City, e: GEdge): ParkedCar[] =>
-  e.streetId === undefined ? [] : furnitureOf(worldOf(city), e).cars.map((c) => ({ id: c.id, at: c.at, streetId: e.streetId!, words: carWords(c), plate: plateOf(city, c.id) }));
+const carMaps = new WeakMap<City, Map<number, ParkedCar[]>>();
+function onEdge(city: City, e: GEdge): ParkedCar[] {
+  if (e.streetId === undefined) return [];
+  let m = carMaps.get(city);
+  if (!m) carMaps.set(city, (m = new Map()));
+  let l = m.get(e.id);
+  if (!l) m.set(e.id, (l = furnitureOf(worldOf(city), e).cars.map((c) => ({ id: c.id, at: c.at, streetId: e.streetId!, shape: c.shape, colour: c.colour, words: carWords(c), plate: plateOf(city, c.id) }))));
+  return l;
+}
 
 /** Every car parked along a street. */
 export const carsOn = (city: City, street: Street): ParkedCar[] => street.edgeIds.flatMap((id) => onEdge(city, edgesOf(city).get(id)!));
+
+/** Every car parked within `r` of a point, on any street or on one. */
+export const carsAround = (city: City, at: Vec2, r: number, streetId?: string): ParkedCar[] =>
+  [...worldOf(city).roads.query({ minX: at.x - r, minY: at.y - r, maxX: at.x + r, maxY: at.y + r })].filter((e) => (streetId === undefined || e.streetId === streetId) && projectToPolyline(e.pts, at).dist <= r + ROAD).flatMap((e) => onEdge(city, e)).filter((c) => dist(c.at, at) <= r);
 
 /** The car of this id, or null. */
 export function carById(city: City, id: string): ParkedCar | null {

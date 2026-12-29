@@ -16,7 +16,7 @@ export interface HeldClue extends ClueNote {
 }
 
 export interface CaseState {
-  v: 5;
+  v: 6;
   citySeed: number;
   size: number;
   file: CaseFile;
@@ -27,6 +27,8 @@ export interface CaseState {
   /** The identified people, by id: those the player may search, and can accuse. */
   people: Record<string, { name: string; plotId: string; how: How }>;
   clues: Record<string, HeldClue>;
+  /** The cars known to belong to people in the notebook, by the person's id. */
+  cars: Record<string, { words: string; plate: string }>;
   /** What people have said, oldest first. */
   log: { t: number; from: Named; text: string }[];
   /** Every talk, search and staff list so far, oldest first: the worker works out from these how the ring takes it. */
@@ -45,8 +47,8 @@ const WRONG = 3 * DAY;
 export function newState(file: CaseFile, citySeed: number, size: number): CaseState {
   const { id, name, plotId } = file.start;
   return {
-    v: 5, citySeed, size, file, t: file.startsAt, plotId, at: null,
-    people: { [id]: { name, plotId, how: 'case' } }, clues: {}, log: [], acts: [], over: null,
+    v: 6, citySeed, size, file, t: file.startsAt, plotId, at: null,
+    people: { [id]: { name, plotId, how: 'case' } }, clues: {}, cars: {}, log: [], acts: [], over: null,
   };
 }
 
@@ -144,7 +146,9 @@ export function record<A extends Exclude<GameAction, { kind: 'newCase' }>>(s: Ca
       const a = answer as PlateAnswer;
       if ('refused' in a) return s;
       const out = pin(did(s, 'plate', (action as Extract<GameAction, { kind: 'plate' }>).carId), a.identified, 'plate');
-      return advance(a.keeper && wasMeant(s, a) ? learn(out, a.keeper, 'plate') : out, PLATE);
+      const known = a.keeper && wasMeant(s, a) ? learn(out, a.keeper, 'plate') : out;
+      const cars = a.keeper && known.people[a.keeper.id] ? { ...known.cars, [a.keeper.id]: { words: a.words, plate: a.plate } } : known.cars;
+      return advance({ ...known, cars }, PLATE);
     }
     case 'accuse': return (answer as Verdict).won ? { ...s, over: 'won' } : advance(s, WRONG);
     default: return s;
@@ -196,14 +200,15 @@ const dictOf = (c: Check): Check => (x) => isObject(x) && Object.values(x).every
 
 const person = { id: str, name: str, plotId: str };
 const isState = shape({
-  v: oneOf(5), citySeed: num, size: num, t: int, plotId: str, at: orNull(shape({ x: num, y: num })),
+  v: oneOf(6), citySeed: num, size: num, t: int, plotId: str, at: orNull(shape({ x: num, y: num })),
   file: shape({ caseSeed: num, startsAt: int, endsAt: int, start: shape({ ...person, label: str }) }),
   people: dictOf(shape({ name: str, plotId: str, how: oneOf('case', 'testimony', 'clue', 'records', 'visit', 'plate') })),
   clues: dictOf(shape({
     id: str, what: str, owner: shape(person), about: orNull(shape(person)), firm: orNull(str),
-    address: orNull(shape({ plotId: str, dwelling: int, label: str })), car: orNull(shape({ words: str, ends: str, street: str, near: str, plotId: str })), target: orNull(str), confirmed: bool,
+    address: orNull(shape({ plotId: str, dwelling: int, label: str })), car: orNull(shape({ words: str, ends: str, street: str, near: str, plotId: str, when: oneOf('evenings', 'weekdays', 'most days') })), target: orNull(str), confirmed: bool,
     at: (x) => x === undefined || str(x),
   })),
+  cars: dictOf(shape({ words: str, plate: str })),
   log: listOf(shape({ t: int, from: shape(person), text: str })),
   acts: listOf(shape({ t: int, kind: oneOf('talk', 'search', 'staff', 'premises', 'plate'), target: str })),
   over: oneOf(null, 'won', 'lost'),

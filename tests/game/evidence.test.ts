@@ -1,4 +1,5 @@
-import { keeperOf, ringCars } from '../../src/game/cars';
+import { keeperOf } from '../../src/game/cars';
+import { carIn, spotsOf } from '../../src/game/traffic';
 import { carsOn } from '../../src/street/cars';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { generateCity } from '../../src/gen/city';
@@ -252,7 +253,7 @@ for (const [seed, size] of [[2, 3000], [4, 4000]] as const) {
     });
 
     it('gives every tie an indirect clue below and a full name above', () => {
-      const forms = { firm: 0, address: 0, car: 0 };
+      const forms = { firm: 0, address: 0, car: 0 }, whens = new Set<string>();
       for (const ring of rings) {
         const all = allClues(ring);
         expect(new Set(all.map(({ c }) => c.id)).size).toBe(all.length);
@@ -269,7 +270,9 @@ for (const [seed, size] of [[2, 3000], [4, 4000]] as const) {
           expect(up.c.what).not.toContain(personName(pop, t.upper));
           if (n.kind !== 'car') expect(up.c.what).toContain(firstOf(t.upper));
           if (n.kind === 'car') {
-            expect(n.spot).toEqual(ringCars(city, pop, ring).get(t.upper));
+            expect(spotsOf(city, pop, ring, t.upper)).toContainEqual(n.spot);
+            expect(up.c.what).toContain(n.spot.when);
+            whens.add(n.spot.when);
             for (const word of [n.spot.car.words, n.spot.ends, n.spot.street, n.spot.near]) expect(up.c.what).toContain(word);
             expect(up.c.what).not.toContain(n.spot.car.plate);
             forms.car++;
@@ -289,6 +292,7 @@ for (const [seed, size] of [[2, 3000], [4, 4000]] as const) {
       }
       expect(forms.firm).toBeGreaterThan(0);
       expect(forms.address).toBeGreaterThan(0);
+      expect([...whens].sort()).toEqual(['evenings', 'most days', 'weekdays']);
       // about one in three, but for those with no car to speak of
       const share = forms.car / (forms.car + forms.firm + forms.address);
       expect(share).toBeGreaterThan(0.2);
@@ -587,8 +591,10 @@ for (const [seed, size] of [[2, 3000], [4, 4000]] as const) {
       if (n.kind === 'person') return { found: identify(pop, ring, c.id, [])!, plot: -1, revisits: 0 };
       if (n.kind === 'car') {
         // the one car on that street that looks like the clue: its keeper is on record
-        const { car, ends, street } = n.spot;
-        const alike = city.streets.filter((s) => s.id === car.streetId && s.name === street).flatMap((s) => carsOn(city, s)).filter((k) => k.words === car.words && k.plate.endsWith(ends));
+        const { car, space, ends, street, when } = n.spot, person = c.tie < 0 ? ring.decoy : ring.ties[c.tie].upper;
+        let t = 1440 + 600;
+        while (whereIs(city, pop, person, t) !== (when === 'weekdays' ? 'work' : 'home')) t += 60;
+        const alike = city.streets.filter((s) => s.id === space.streetId && s.name === street).flatMap((s) => carsOn(city, s)).flatMap((s) => carIn(city, pop, ring, s, t) ?? []).filter((k) => k.words === car.words && k.plate.endsWith(ends));
         expect(alike.map((k) => k.id)).toEqual([car.id]);
         const keeper = keeperOf(city, pop, ring, alike[0])!;
         expect(identify(pop, ring, c.id, [keeper])).toBe(keeper);

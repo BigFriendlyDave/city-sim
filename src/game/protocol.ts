@@ -28,6 +28,7 @@ export type GameAction =
   | { kind: 'staff'; businessId: string; held: string[]; t: number; acts: Act[] }                         // -> StaffAnswer
   | { kind: 'premises'; businessId: string; identified: string[]; t: number; acts: Act[] }                // -> SearchAnswer
   | { kind: 'plate'; carId: string; plotId: string; held: string[]; t: number; acts: Act[] }              // -> PlateAnswer (plotId: where the detective is)
+  | { kind: 'cars'; spaces: string[]; t: number; acts: Act[] }                                            // -> CarsAnswer
   | { kind: 'accuse'; personId: string; chain: string[]; confirmedClues: string[]; acts: Act[] }          // -> Verdict
   | { kind: 'debugRing' };                                                                                // -> DebugRing (tests only: ?e2e or DEV)
 
@@ -62,8 +63,8 @@ export interface ClueNote {
   about: Named | null;
   firm: string | null;
   address: { plotId: string; dwelling: number; label: string } | null;
-  /** What the car looks like, how its plate ends, its street and the cross street by it, and a plot there to go to. */
-  car: { words: string; ends: string; street: string; near: string; plotId: string } | null;
+  /** What the car looks like, how its plate ends, its street and the cross street by it, a plot there to go to, and when. */
+  car: { words: string; ends: string; street: string; near: string; plotId: string; when: 'evenings' | 'weekdays' | 'most days' } | null;
 }
 
 export type SearchAnswer =
@@ -78,6 +79,9 @@ export type PlateAnswer =
   | { refused: string; go?: string; mood: string }
   | { words: string; plate: string; keeper: (Named & { label: string }) | null; learned: boolean; identified: Identified[]; mood: string };
 
+/** What stands in each of the spaces asked about, in their order: a car by its id, or null. */
+export type CarsAnswer = ({ id: string; shape: 'hatch' | 'saloon' | 'estate' | 'van'; colour: string } | null)[];
+
 export interface Verdict { won: boolean; reason: string }
 
 export type AnswerOf<A extends GameAction> =
@@ -87,5 +91,6 @@ export type AnswerOf<A extends GameAction> =
         : A extends { kind: 'search' | 'premises' } ? SearchAnswer
           : A extends { kind: 'staff' } ? StaffAnswer
             : A extends { kind: 'plate' } ? PlateAnswer
-              : A extends { kind: 'debugRing' } ? DebugRing
-                : Verdict;
+              : A extends { kind: 'cars' } ? CarsAnswer
+                : A extends { kind: 'debugRing' } ? DebugRing
+                  : Verdict;

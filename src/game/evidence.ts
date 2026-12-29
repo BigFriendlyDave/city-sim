@@ -12,11 +12,12 @@ import {
   ADDRESS_CLUES, BRUSHOFF_LINES, BUILDING_LINES, CAR_CLUES, CAR_LINES, CHILD_LINES, CONFIRM_LINES, DENIAL_HOME_LINES, DENIAL_WORK_LINES,
   FIRM_CLUES, HOUSEMATE_LINES, LIE_LINES, LOWER_CLUES, NEAR_LINES, NEUTRAL_LINES, RELATIVE_LINES, WORKMATE_LINES,
 } from './cluedata';
-import { ringCars, type CarSpot } from './cars';
+import type { CarSpot } from './cars';
 import { lastMorning } from './heat';
 import type { Act } from './protocol';
 import { cluesMoved, reactionAt, type Reaction } from './react';
 import { firmOf, linksOf, tieKind } from './ring';
+import { spotsOf } from './traffic';
 import type { Ring } from './types';
 
 // What the player can get out of people and homes. Nothing is stored: every choice is a hash of the city seed, the
@@ -198,7 +199,7 @@ export function talk(
     if (!of.length) return { from: i, text: choose(NEUTRAL_LINES, pick) };
     const m = of[pick % of.length];
     if (c >= rates.brush + rates.gossip) {
-      const spot = roll(city, ring, `carword:${i}`) % CAR_TALK === 0 ? ringCars(city, pop, ring).get(m) : undefined;
+      const spot = roll(city, ring, `carword:${i}`) % CAR_TALK === 0 ? spotFor(city, pop, ring, m, `carwhen:${i}`) : undefined;
       return spot ? { from: i, text: carLine(choose(CAR_LINES, pick), spot), car: spot.car.id } : { from: i, text: choose(NEUTRAL_LINES, pick) };
     }
     return { from: i, text: gossip(pop, i, m, pick), names: m };
@@ -218,8 +219,15 @@ export function talk(
   return { from: i, text: choose(roll(city, ring, `brush:${i}`) % 3 === 0 ? BRUSHOFF_LINES : NEUTRAL_LINES, pick) };
 }
 
-const carLine = (line: string, { car, ends, street, near }: CarSpot): string =>
-  line.replace('{c}', car.words).replace('{e}', ends).replace('{s}', street).replace('{n}', near);
+/** Where person i's car is said to be, by home or by work, or undefined if they have none to speak of. */
+function spotFor(city: City, pop: Population, ring: Ring, i: number, label: string): CarSpot | undefined {
+  const spots = spotsOf(city, pop, ring, i);
+  return spots.length ? spots[roll(city, ring, label) % spots.length] : undefined;
+}
+
+const WHEN: Record<CarSpot['when'], string> = { evenings: 'evenings', weekdays: 'weekdays, nine to five', 'most days': 'most days' };
+const carLine = (line: string, { car, ends, street, near, when }: CarSpot): string =>
+  line.replace('{w}', WHEN[when]).replace('{c}', car.words).replace('{e}', ends).replace('{s}', street).replace('{n}', near);
 
 /**
  * Has anyone in `acts` spoken of this car? A member the player already held a clue against owned up instead of
@@ -237,7 +245,7 @@ export function carSpokenOf(city: City, pop: Population, ring: Ring, carId: stri
  * by their firm if that settles it, else by address.
  */
 function indirect(city: City, pop: Population, ring: Ring, i: number, tie: number): ClueName {
-  const spot = roll(city, ring, `carclue:${tie}`) % CAR_CLUE === 0 ? ringCars(city, pop, ring).get(i) : undefined;
+  const spot = roll(city, ring, `carclue:${tie}`) % CAR_CLUE === 0 ? spotFor(city, pop, ring, i, `carclue:when:${tie}`) : undefined;
   if (spot) return { kind: 'car', spot };
   const first = GIVEN_NAMES[pop.given[i]], w = firmOf(city, pop, i);
   return w >= 0 ? { kind: 'firm', first, business: w } : { kind: 'address', first, plotIndex: pop.plot[i], dwelling: pop.dwelling[i] };

@@ -3,15 +3,18 @@ import { homeView } from '../homes/query';
 import { dwellingLabel, personIndex, plotIndex, staffList } from '../people/query';
 import { personId, personName } from '../people/register';
 import type { Population } from '../people/types';
+import { carById } from '../street/cars';
 import { GONE_LINE, MOOD_LINES, TAKEN_LINES } from './cluedata';
-import { carInReach, keeperOf } from './cars';
+import { byCar, keeperOf } from './cars';
 import { carSpokenOf, cluesAt, cluesAtWork, clueNames, hasCause, identify, talk, tieOfClue, type Clue, type ClueName } from './evidence';
 import { ENDS_AT, reactionAt, skippedTown, type Reaction } from './react';
 import type {
   Act, CaseFile, ClueNote, DebugRing, GameAction, Identified, Named, PlateAnswer, SearchAnswer, StaffAnswer, TalkAnswer, Verdict, WhoAnswer,
 } from './protocol';
 import { usuallyIn, whereIs } from './routine';
+import { parkedIn, standsAt } from './traffic';
 import type { Ring } from './types';
+import { worksOf } from './works';
 
 // The worker's side of a case: each of the player's actions, answered with only what that action earns.
 
@@ -43,23 +46,6 @@ function identified(city: City, pop: Population, ring: Ring, held: string[], sho
     if (i !== null && shown.includes(i)) out.push({ clueId, person: named(city, pop, i) });
   }
   return out;
-}
-
-/** The staff of every business, and the businesses on every plot. */
-interface Works { staff: number[][]; atPlot: Map<string, number[]> }
-const worksIndexes = new WeakMap<Population, Works>();
-function worksOf(city: City, pop: Population): Works {
-  let c = worksIndexes.get(pop);
-  if (!c) {
-    c = { staff: city.businesses.map(() => []), atPlot: new Map() };
-    for (let i = 0; i < pop.count; i++) if (pop.work[i] >= 0) c.staff[pop.work[i]].push(i);
-    for (let b = 0; b < city.businesses.length; b++) {
-      const l = c.atPlot.get(city.businesses[b].plotId);
-      if (l) l.push(b); else c.atPlot.set(city.businesses[b].plotId, [b]);
-    }
-    worksIndexes.set(pop, c);
-  }
-  return c;
 }
 
 function who(city: City, pop: Population, ring: Ring, plotId: string, t: number, held: string[], react: Reaction): Omit<WhoAnswer, 'mood'> {
@@ -135,7 +121,7 @@ function noteOf(city: City, pop: Population, c: Clue): ClueNote {
     address: names.kind === 'address'
       ? { plotId: city.plots[names.plotIndex].id, dwelling: names.dwelling, label: dwellingLabel(city.plots[names.plotIndex], names.dwelling) }
       : null,
-    car: names.kind === 'car' ? { words: names.spot.car.words, ends: names.spot.ends, street: names.spot.street, near: names.spot.near, plotId: names.spot.plotId } : null,
+    car: names.kind === 'car' ? { words: names.spot.car.words, ends: names.spot.ends, street: names.spot.street, near: names.spot.near, plotId: names.spot.plotId, when: names.spot.when } : null,
   };
 }
 
@@ -184,10 +170,12 @@ function premises(city: City, pop: Population, ring: Ring, businessId: string, k
 }
 
 /** A plate checked by someone near enough to read it. */
-function plate(city: City, pop: Population, ring: Ring, carId: string, plotId: string, held: string[], acts: Act[]): Moodless<PlateAnswer> {
-  const reach = carInReach(city, pop, carId, plotId);
-  if (!reach) return { refused: 'There is no such car.' };
-  const { car, near, by } = reach;
+function plate(city: City, pop: Population, ring: Ring, carId: string, plotId: string, t: number, held: string[], acts: Act[], react: Reaction): Moodless<PlateAnswer> {
+  const car = carById(city, carId);
+  if (!car || plotIndex(city, pop, plotId) < 0) return { refused: 'There is no such car.' };
+  const space = standsAt(city, pop, ring, car, t, react);
+  if (!space) return { refused: 'That car has gone.' };
+  const { near, by } = byCar(city, pop, space, plotId);
   if (!near) return { refused: 'You are too far away to check that plate. Travel to that street first.', ...(by ? { go: by } : {}) };
   const i = keeperOf(city, pop, ring, car);
   const pinned = i === null ? [] : identified(city, pop, ring, held, (n) => (n.kind === 'car' && n.spot.car.id === carId ? [i] : []));
@@ -239,7 +227,8 @@ export function play(city: City, pop: Population, ring: Ring, a: Exclude<GameAct
     case 'search': return { ...search(city, pop, ring, a.plotId, a.dwelling, a.identified, react), mood };
     case 'premises': return { ...premises(city, pop, ring, a.businessId, a.identified, react), mood };
     case 'staff': return { ...staff(city, pop, ring, a.businessId, a.held), mood };
-    case 'plate': return { ...plate(city, pop, ring, a.carId, a.plotId, a.held, a.acts), mood };
+    case 'plate': return { ...plate(city, pop, ring, a.carId, a.plotId, a.t, a.held, a.acts, react), mood };
+    case 'cars': return parkedIn(city, pop, ring, a.spaces, a.t, react).map((c) => c && { id: c.id, shape: c.shape, colour: c.colour });
     default: throw new Error(`unknown game action ${String((a as { kind: unknown }).kind)}`);
   }
 }

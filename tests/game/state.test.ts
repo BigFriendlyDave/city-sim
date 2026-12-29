@@ -108,7 +108,7 @@ describe('the notebook', () => {
 
 describe('the action history', () => {
   it('appends each talk, search and staff list, at the time it began', () => {
-    expect(start()).toMatchObject({ v: 5, acts: [] });
+    expect(start()).toMatchObject({ v: 6, acts: [] });
     let s = talked(start(), 'x', []);
     s = record(s, { kind: 'search', plotId: 'p', dwelling: 2, identified: [], t: s.t, acts: s.acts }, { clues: [], mood: '' } as never);
     s = staff(s, 'none', 'z');
@@ -156,7 +156,7 @@ describe('saving', () => {
     for (const bad of ['', 'nonsense', 'null', '[]', '{}', json.slice(0, -5)]) expect(load(bad, 7, 4000)).toBeNull();
     const s = played();
     const broken: unknown[] = [
-      { ...s, v: 4 }, { ...s, v: 6 }, { ...s, t: '1' }, { ...s, at: {} }, { ...s, over: 'maybe' }, { ...s, file: { ...s.file, start: null } },
+      { ...s, v: 4 }, { ...s, v: 5 }, { ...s, t: '1' }, { ...s, at: {} }, { ...s, over: 'maybe' }, { ...s, file: { ...s.file, start: null } },
       { ...s, people: { a: { name: 'x' } } }, { ...s, clues: { other: s.clues.c1 } }, { ...s, clues: { c1: { ...s.clues.c1, owner: null } } },
       { ...s, log: {} }, { ...s, acts: undefined }, { ...s, acts: {} }, { ...s, acts: [{ t: 540, kind: 'accuse', target: 'a' }] },
       { ...s, acts: [{ t: '540', kind: 'talk', target: 'a' }] }, { ...s, acts: [{ t: 540, kind: 'talk' }] },
