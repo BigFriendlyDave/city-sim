@@ -205,7 +205,7 @@ const isState = shape({
   people: dictOf(shape({ name: str, plotId: str, how: oneOf('case', 'testimony', 'clue', 'records', 'visit', 'plate') })),
   clues: dictOf(shape({
     id: str, what: str, owner: shape(person), about: orNull(shape(person)), firm: orNull(str),
-    address: orNull(shape({ plotId: str, dwelling: int, label: str })), car: orNull(shape({ words: str, ends: str, street: str, near: str, plotId: str, when: oneOf('evenings', 'weekdays', 'most days') })), target: orNull(str), confirmed: bool,
+    address: orNull(shape({ plotId: str, dwelling: int, label: str })), car: orNull(shape({ words: str, ends: str, street: str, near: str, plotId: str, when: oneOf('evenings', 'weekdays', 'most days'), other: orNull(shape({ street: str, near: str, plotId: str })) })), target: orNull(str), confirmed: bool,
     at: (x) => x === undefined || str(x),
   })),
   cars: dictOf(shape({ words: str, plate: str })),

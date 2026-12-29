@@ -33,7 +33,7 @@ export function parkedCars(src: ParkedSource): ParkedCars {
   let known: Map<string, CarsAnswer[number]> | null = null, stamp: string | null = null;
   let running = false, again = false, failed = false, waiting: (() => void)[] = [];
   const settle = (): void => { const w = waiting; waiting = []; for (const f of w) f(); };
-  const forget = (): void => { const had = known !== null; known = null; stamp = null; if (had) src.changed(); };
+  const forget = (): void => { known = null; stamp = null; src.changed(); };
 
   /** One question at a time, until nothing wanted is unknown. */
   const loop = async (): Promise<void> => {

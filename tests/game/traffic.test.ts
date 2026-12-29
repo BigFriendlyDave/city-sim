@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { dist } from '../../src/core/geom';
-import { front, keeperOf, ringCars } from '../../src/game/cars';
+import { front, keeperOf, lookOf, ringCars } from '../../src/game/cars';
 import type { Reaction } from '../../src/game/react';
 import { skippedTown } from '../../src/game/react';
 import { buildRing } from '../../src/game/ring';
@@ -56,6 +56,7 @@ describe('where the cars are', () => {
   });
 
   it('puts the case\'s cars where they are said to be, and nobody else\'s could be meant', () => {
+    for (const ring of rings) { const looks = [...ringCars(city, pop, ring).values()].map((s) => lookOf(s.car)); expect(new Set(looks).size).toBe(looks.length); }
     let jobs = 0, seen = 0;
     for (const ring of rings) for (const [i, home] of ringCars(city, pop, ring)) {
       const spots = spotsOf(city, pop, ring, i);

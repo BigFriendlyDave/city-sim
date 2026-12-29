@@ -97,6 +97,9 @@ export function describe(city: City, car: ParkedCar, space: ParkedCar, when: Whe
   return place && dist(front(place), space.at) <= REACH ? { car, space, when, ends, street: street.name, near: corner.name, plotId: place.id } : null;
 }
 
+/** All that a clue tells of a car itself. */
+export const lookOf = (c: ParkedCar): string => `${c.words}|${c.plate.slice(-2)}`;
+
 const ringCarMaps = new WeakMap<Ring, Map<number, CarSpot>>();
 
 /** The cars of the ring's members and of the decoy: those who have one that can be described and found. */
@@ -105,16 +108,17 @@ export function ringCars(city: City, pop: Population, ring: Ring): Map<number, C
   if (out) return out;
   out = new Map();
   ringCarMaps.set(ring, out);
-  const taken = new Set<string>();
+  const taken = new Set<string>(), looks = new Set<string>();
   for (const i of [...ring.members, ring.decoy].sort((a, b) => a - b)) {
     const plot = city.plots[pop.plot[i]], home = front(plot), street = indexOf(city).streets.get(plot.streetId);
     if (!street) continue;
-    const spots = carsOn(city, street).filter((c) => dist(c.at, home) <= BY_HOME && !taken.has(c.id)).sort((a, b) => dist(a.at, home) - dist(b.at, home) || (a.id < b.id ? -1 : 1))
+    const spots = carsOn(city, street).filter((c) => dist(c.at, home) <= BY_HOME && !taken.has(c.id) && !looks.has(lookOf(c))).sort((a, b) => dist(a.at, home) - dist(b.at, home) || (a.id < b.id ? -1 : 1))
       .map((car) => describe(city, car, car, 'evenings')).filter((x): x is CarSpot => x !== null);
     if (!spots.length) continue;
     // one of the nearest few, so that the nearest car is no giveaway
     const pick = spots[deriveSeed((deriveSeed(city.seed, 'cars') ^ Math.imul(ring.caseSeed + 1, 0x9e3779b1)) >>> 0, `${i}`) % Math.min(4, spots.length)];
     taken.add(pick.car.id);
+    looks.add(lookOf(pick.car)); // by day two may be on one street
     out.set(i, pick);
   }
   return out;

@@ -121,7 +121,8 @@ function noteOf(city: City, pop: Population, c: Clue): ClueNote {
     address: names.kind === 'address'
       ? { plotId: city.plots[names.plotIndex].id, dwelling: names.dwelling, label: dwellingLabel(city.plots[names.plotIndex], names.dwelling) }
       : null,
-    car: names.kind === 'car' ? { words: names.spot.car.words, ends: names.spot.ends, street: names.spot.street, near: names.spot.near, plotId: names.spot.plotId, when: names.spot.when } : null,
+    car: names.kind === 'car' ? { words: names.spot.car.words, ends: names.spot.ends, street: names.spot.street, near: names.spot.near, plotId: names.spot.plotId, when: names.spot.when,
+      other: names.other && { street: names.other.street, near: names.other.near, plotId: names.other.plotId } } : null,
   };
 }
 

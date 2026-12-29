@@ -94,6 +94,16 @@ describe('the cars drawn during a case', () => {
     expect(d.changes).toBeGreaterThan(2);
   });
 
+  it('are drawn again if the case ends before it has said anything', async () => {
+    const { d, cars } = desk({ near: ['a'], all: ['a'] });
+    const settled = cars.refresh();
+    d.stamp = null;
+    d.asked[0].answer(null);
+    await settled;
+    expect(d.changes).toBe(1);
+    expect(cars.dress([space('a')])).toEqual([space('a')]);
+  });
+
   it('are wanted within a radius first', () => {
     expect(nearFirst([space('a', 10), space('b', 90)], { x: 0, y: 0 }, 50)).toEqual({ near: ['a'], all: ['a', 'b'] });
   });

@@ -63,8 +63,8 @@ export interface ClueNote {
   about: Named | null;
   firm: string | null;
   address: { plotId: string; dwelling: number; label: string } | null;
-  /** What the car looks like, how its plate ends, its street and the cross street by it, a plot there to go to, and when. */
-  car: { words: string; ends: string; street: string; near: string; plotId: string; when: 'evenings' | 'weekdays' | 'most days' } | null;
+  /** What the car looks like, how its plate ends, its street and the cross street by it, a plot there to go to, and when; and `other`: where it is the rest of the time. */
+  car: { words: string; ends: string; street: string; near: string; plotId: string; when: 'evenings' | 'weekdays' | 'most days'; other: { street: string; near: string; plotId: string } | null } | null;
 }
 
 export type SearchAnswer =

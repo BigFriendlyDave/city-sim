@@ -39,7 +39,8 @@ export type ClueName =
   | { kind: 'person'; index: number }
   | { kind: 'firm'; first: string; business: number }
   | { kind: 'address'; first: string; plotIndex: number; dwelling: number }
-  | { kind: 'car'; spot: CarSpot };
+  /** `other`: where it is the rest of the time, if `spot` is where it is only on weekdays. */
+  | { kind: 'car'; spot: CarSpot; other: CarSpot | null };
 export interface Clue { id: string; what: string; owner: number /* the member it belongs to */; names: ClueName; tie: number /* -1: the decoy */ }
 
 /**
@@ -226,8 +227,8 @@ function spotFor(city: City, pop: Population, ring: Ring, i: number, label: stri
 }
 
 const WHEN: Record<CarSpot['when'], string> = { evenings: 'evenings', weekdays: 'weekdays, nine to five', 'most days': 'most days' };
-const carLine = (line: string, { car, ends, street, near, when }: CarSpot): string =>
-  line.replace('{w}', WHEN[when]).replace('{c}', car.words).replace('{e}', ends).replace('{s}', street).replace('{n}', near);
+const carLine = (line: string, { car, ends, street, near, when }: CarSpot, other: CarSpot | null = null): string =>
+  line.replace('{w}', other ? `${WHEN[when]}, else ${other.street} by ${other.near}` : WHEN[when]).replace('{c}', car.words).replace('{e}', ends).replace('{s}', street).replace('{n}', near);
 
 /**
  * Has anyone in `acts` spoken of this car? A member the player already held a clue against owned up instead of
@@ -246,7 +247,8 @@ export function carSpokenOf(city: City, pop: Population, ring: Ring, carId: stri
  */
 function indirect(city: City, pop: Population, ring: Ring, i: number, tie: number): ClueName {
   const spot = roll(city, ring, `carclue:${tie}`) % CAR_CLUE === 0 ? spotFor(city, pop, ring, i, `carclue:when:${tie}`) : undefined;
-  if (spot) return { kind: 'car', spot };
+  // a clue may be the only way to someone, and must not leave the player waiting for Monday
+  if (spot) return { kind: 'car', spot, other: spot.when === 'weekdays' ? spotsOf(city, pop, ring, i)[0] : null };
   const first = GIVEN_NAMES[pop.given[i]], w = firmOf(city, pop, i);
   return w >= 0 ? { kind: 'firm', first, business: w } : { kind: 'address', first, plotIndex: pop.plot[i], dwelling: pop.dwelling[i] };
 }
@@ -254,7 +256,7 @@ function indirect(city: City, pop: Population, ring: Ring, i: number, tie: numbe
 /** A clue that names person `of` only partly; `n` picks its wording. */
 function partial(city: City, pop: Population, ring: Ring, of: number, tie: number, n: number): { what: string; names: ClueName } {
   const names = indirect(city, pop, ring, of, tie), first = GIVEN_NAMES[pop.given[of]];
-  if (names.kind === 'car') return { what: carLine(choose(CAR_CLUES, n), names.spot), names };
+  if (names.kind === 'car') return { what: carLine(choose(CAR_CLUES, n), names.spot, names.other), names };
   const what = names.kind === 'firm'
     ? choose(FIRM_CLUES, n).replace('{f}', first).replace('{b}', city.businesses[names.business].name)
     : choose(ADDRESS_CLUES, n).replace('{f}', first).replace('{a}', dwellingLabel(city.plots[pop.plot[of]], pop.dwelling[of]));

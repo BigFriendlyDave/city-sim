@@ -588,7 +588,12 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
       li.append(`Who? Go to ${c.firm} and read its staff list`);
       city.businesses.filter((b) => b.name === c.firm).forEach((b, i) => li.append(i ? ', ' : ': ', plotLink(b.plotId)));
       li.append('. ');
-    } else if (c.car) li.append(`Whose? Find the car on ${c.car.street} near ${c.car.near} ${LOOK[c.car.when]}, and check its plate: `, plotLink(c.car.plotId), ' · ', link('Street view', 'streetlink', () => deps.streetView(c.car!.plotId)), '. ');
+    } else if (c.car) {
+      const at = (plotId: string): Child[] => [plotLink(plotId), ' · ', link('Street view', 'streetlink', () => deps.streetView(plotId))];
+      const { street, near, plotId, when, other } = c.car;
+      li.append(`Whose? Find the car on ${street} near ${near} ${LOOK[when]}, and check its plate: `, ...at(plotId), '. ');
+      if (other) li.append(`At other times look on ${other.street} near ${other.near}: `, ...at(other.plotId), '. ');
+    }
     else if (c.address) li.append('Who? Visit ', plotLink(c.address.plotId, c.address.label), ' when they are in, and check Who’s in. ');
     li.append(el('span', { cls: 'note', text: c.confirmed ? 'Confirmed.' : 'Not confirmed: talk to either of them.' }));
     if (c.confirmed && means) li.className = 'settled';

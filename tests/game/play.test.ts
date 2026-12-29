@@ -133,13 +133,15 @@ function playThrough(w: World, ring: Ring, force?: Reaction): { s: CaseState; fr
         }
       } else if (c.car) {
         // walk the street for the car described, as street view shows it at the time; if it is out, try each hour
-        const { words, ends, street, plotId } = c.car;
-        const spaces = city.streets.filter((x) => x.name === street).flatMap((x) => carsOn(city, x)).filter((k) => byCar(city, pop, k, plotId).near).map((k) => k.id);
-        go(plotId);
-        let seen: string[] = [];
+        const { words, ends, other } = c.car;
+        let seen: string[] = [], plotId = c.car.plotId;
         for (let hours = 0; hours < 14 * 24 && !seen.length; hours++) {
           if (hours) s = advance(s, 60);
           if (!canAct(s).ok) s = waitUntilMorning(s);
+          const m = s.t % 1440, place = other && (Math.floor(s.t / 1440) % 7 > 4 || m < 9 * 60 || m >= 17 * 60) ? other : c.car;
+          plotId = place.plotId;
+          go(plotId);
+          const spaces = city.streets.filter((x) => x.name === place.street).flatMap((x) => carsOn(city, x)).filter((k) => byCar(city, pop, k, plotId).near).map((k) => k.id);
           seen = act({ kind: 'cars', spaces }).flatMap((k) => (k && carWords(k) === words && plateOf(city, k.id).endsWith(ends) ? [k.id] : []));
           if (!seen.length) waited++;
         }

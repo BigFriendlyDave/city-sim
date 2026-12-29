@@ -261,10 +261,12 @@ async function caseCheck(page, base, scratch, errors) {
 
   /** Find the car a clue describes, as a player would, and check its plate; at first from too far away. */
   let carsChecked = 0, carsOut = 0;
-  const findCar = async (car) => {
+  const findCar = async (clue) => {
+    // the place it is in outside working hours, if the clue gives two
+    const car = clue.other ? { ...clue, ...clue.other, when: 'evenings' } : clue;
     const look = async (plotId) => {
       // the notebook's own link to the place
-      await page.locator('#notebook ul.clues li', { hasText: car.words }).first().locator('a.streetlink').click();
+      await page.locator('#notebook ul.clues li', { hasText: car.words }).first().locator('a.streetlink').nth(clue.other ? 1 : 0).click();
       await page.waitForFunction(() => window.__debug.streetView?.frames > 0, null, { timeout: 60000 });
       await parkedNow();
       const seen = await page.evaluate(({ words, ends }) => window.__debug.streetView.cars().filter((c) => c.words === words && c.plate.endsWith(ends)), car);
@@ -282,14 +284,7 @@ async function caseCheck(page, base, scratch, errors) {
     const parkedNow = () => page.waitForFunction(() => window.__debug.streetView.parked() === 'known', null, { timeout: 60000 });
     const closeStreet = async () => { await page.click('#streetview .svmap'); await page.waitForFunction(() => !document.getElementById('streetview')); };
     const pass = async () => {
-      const { t, plotId: here } = await state(), m = t % 1440, dow = Math.floor(t / 1440) % 7;
-      if (car.when !== 'weekdays') return press(m < 1080 ? '#caseevening' : '#casewait');
-      if (dow > 4 || m >= 540) return press('#casewait');
-      // the early morning goes on a journey there and back
-      const far = await page.evaluate((id) => { const c = window.__city, a = c.plots.find((p) => p.id === id).footprint[0]; return c.plots.find((p) => p.type === 'terrace' && Math.hypot(p.footprint[0].x - a.x, p.footprint[0].y - a.y) > 1500).id; }, here);
-      await travelTo(far);
-      await ensureDay();
-      await travelTo(here);
+      return press((await state()).t % 1440 < 1080 ? '#caseevening' : '#casewait');
     };
     /** Stand in the road beside the car, turn to it and click it. */
     const click = async (it) => {

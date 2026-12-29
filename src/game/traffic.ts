@@ -8,7 +8,7 @@ import type { Population } from '../people/types';
 import { carById, carsAround } from '../street/cars';
 import type { ParkedCar } from '../street/cars';
 import { worldOf } from '../street/scene';
-import { describe, front, keeperOf, ringCars, type CarSpot } from './cars';
+import { describe, front, keeperOf, lookOf, ringCars, type CarSpot } from './cars';
 import type { Reaction } from './react';
 import { whereIs } from './routine';
 import type { Ring } from './types';
@@ -41,7 +41,6 @@ interface Traffic {
 }
 const traffics = new WeakMap<Ring, Traffic>();
 
-const look = (c: ParkedCar): string => `${c.words}|${c.plate.slice(-2)}`;
 const byId = (a: { id: string }, b: { id: string }): number => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 const inCase = (ring: Ring, i: number): boolean => ring.level.has(i) || ring.decoy === i;
 
@@ -49,7 +48,7 @@ function trafficOf(city: City, pop: Population, ring: Ring): Traffic {
   let tr = traffics.get(ring);
   if (tr) return tr;
   const cars = ringCars(city, pop, ring);
-  tr = { driver: new Map(), carOf: new Map(), day: new Map(), held: new Map(), filled: new Map(), serves: new Map(), looks: new Set([...cars.values()].map((s) => look(s.car))) };
+  tr = { driver: new Map(), carOf: new Map(), day: new Map(), held: new Map(), filled: new Map(), serves: new Map(), looks: new Set([...cars.values()].map((s) => lookOf(s.car))) };
   traffics.set(ring, tr);
   for (const [i, { car }] of cars) {
     const at = commute(city, pop, ring, i);
@@ -142,7 +141,7 @@ function fill(city: City, pop: Population, ring: Ring, plotId: string): { bySpac
   for (const { i } of people) {
     if (next >= spaces.length) break;
     const car = carOf(city, pop, ring, i);
-    if (!car || !commute(city, pop, ring, i) || tr.looks.has(look(car))) continue;
+    if (!car || !commute(city, pop, ring, i) || tr.looks.has(lookOf(car))) continue;
     out.bySpace.set(spaces[next].id, car);
     out.byPerson.set(i, spaces[next++]);
   }

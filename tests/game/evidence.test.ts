@@ -273,6 +273,9 @@ for (const [seed, size] of [[2, 3000], [4, 4000]] as const) {
             expect(spotsOf(city, pop, ring, t.upper)).toContainEqual(n.spot);
             expect(up.c.what).toContain(n.spot.when);
             whens.add(n.spot.when);
+            // never only where the car is on weekdays
+            expect(n.other).toEqual(n.spot.when === 'weekdays' ? spotsOf(city, pop, ring, t.upper)[0] : null);
+            if (n.other) for (const word of [n.other.street, n.other.near]) expect(up.c.what).toContain(word);
             for (const word of [n.spot.car.words, n.spot.ends, n.spot.street, n.spot.near]) expect(up.c.what).toContain(word);
             expect(up.c.what).not.toContain(n.spot.car.plate);
             forms.car++;
