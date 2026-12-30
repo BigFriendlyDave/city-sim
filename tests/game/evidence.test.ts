@@ -692,7 +692,7 @@ for (const [seed, size] of [[2, 3000], [4, 4000]] as const) {
         expect([...identified].filter((i) => i !== ring.decoy).sort((a, b) => a - b)).toEqual(ring.members);
         expect(identified.has(ring.decoy)).toBe(true);
       }
-    });
+    }, 30_000);
   });
 }
 

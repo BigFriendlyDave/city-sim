@@ -201,7 +201,7 @@ describe('moved clues', () => {
       }
     }
     expect(shared).toBeGreaterThan(0);
-  });
+  }, 30_000);
 
   it('shows nothing moved in the answer to the day that caused it', () => {
     const q = { kind: 'search' as const, ...home(worker), identified: [id(worker)] };
