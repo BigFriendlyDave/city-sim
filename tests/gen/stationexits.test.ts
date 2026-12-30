@@ -322,11 +322,7 @@ describe('second station exits', () => {
   it('never stops a small city generating', () => {
     for (const size of [2000, 3000]) {
       for (let seed = 1; seed <= 40; seed++) {
-        try {
-          runPipeline(seed, { size, until: 'entrances' });
-        } catch (e) {
-          expect((e as Error).message, `${seed}@${size}`).toMatch(/rail station \d+ has no entrance/);
-        }
+        expect(() => runPipeline(seed, { size, until: 'entrances' }), `${seed}@${size}`).not.toThrow();
       }
     }
   }, 600_000);

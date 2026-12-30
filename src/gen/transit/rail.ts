@@ -34,6 +34,9 @@ export function railRoutes(
     const visit = (id: number): void => {
       const n = rail.nodes[id];
       if (!n.station) return;
+      // trains run through a station that nobody can get to
+      const entrance = entranceOf.get(id);
+      if (entrance === undefined) return;
       if (first < 0) first = Math.max(0, track.length - 1);
       last = Math.max(0, track.length - 1);
       if (sinceStop) minutes.push(minutesAt(polylineLength(sinceStop), RAIL_KMH));
@@ -41,8 +44,6 @@ export function railRoutes(
       stopIds.push(`r${id}`);
       let s = stops.get(id);
       if (!s) {
-        const entrance = entranceOf.get(id);
-        if (entrance === undefined) throw new Error(`rail station ${id} has no entrance`);
         s = { id: `r${id}`, name: n.station.name, at: { x: n.x, y: n.y }, entrance, routeIds: [], railNode: id };
         stops.set(id, s);
       }

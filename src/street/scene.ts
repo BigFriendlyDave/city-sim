@@ -15,6 +15,7 @@ import { cornerPiece, insideOf, offsetRoad } from './offset';
 import type { Corner, Ends } from './offset';
 import type { Scene, SceneBuilding, SceneCar, SceneLamp, SceneLine, SceneMarker, SceneRoad, SceneSteps, SceneThing, SceneWater, Viewpoint } from './types';
 import { EYE_HEIGHT, STEP_LENGTH } from './walk';
+import { passagesOf } from './passages';
 import { dcos, dsin } from '../core/dmath';
 
 export const SCENE_RADIUS = 250;
@@ -482,11 +483,11 @@ const ARROW_POINTS = [[0, 0], [1.6, 0], [-1.1, 1.3], [-1.1, -1.3]] as const;
 
 /**
  * Height for the arrow of a step, drawn `ahead` metres from the viewer. A step along the road is about 10 m, so its
- * height is that fraction of the way to the step's end. The step from open ground can be 100 m or more, over ground that
- * rises in between: its arrow lies on the ground under it.
+ * height is that fraction of the way to the step's end. The step from open ground, or through a station,
+ * can be much longer, over ground that rises in between: its arrow lies on the ground under it.
  */
 export function arrowHeight(city: City, g: Scene['ground'], vp: Viewpoint, step: { heading: number; to: Viewpoint }, ahead: number): number {
-  if (!vp.open) return vp.z - EYE_HEIGHT + (step.to.z - vp.z) * (ahead / STEP_LENGTH) + ARROW_LIFT;
+  if (!vp.open && dist(vp.pos, step.to.pos) <= STEP_LENGTH * 1.5) return vp.z - EYE_HEIGHT + (step.to.z - vp.z) * (ahead / STEP_LENGTH) + ARROW_LIFT;
   const cos = dcos(step.heading), sin = dsin(step.heading);
   let top = -Infinity;
   for (const [a, b] of ARROW_POINTS) {
@@ -542,7 +543,9 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     // a shopping centre has panelled walls, and entrances of its own at the level of the ground
     const centre = pl.type === 'shopping_centre' ? { centre: centreOf(city, pl, businessesAt(city).get(pl.id) ?? [], surface), sign: pl.address.name ?? null, steps: [], surface: 'metal' as const, windows: { perStorey: 0, spacing: 0 } } : { centre: null };
     const office = pl.type === 'office' ? officeOf(city, pl, businessesAt(city).get(pl.id) ?? [], base, floor, surface) : { office: null };
-    buildings.push({ plotId: pl.id, footprint: pl.footprint, base, plinth: floor - base, ...look, doors, entrance, steps, shop: look.shop && { ...look.shop, flat: look.shop.flat && { at: look.shop.flat.at, z: surfaceAt(city, look.shop.flat.at) }, awning: floor - base > AWNING_STEEP ? null : look.shop.awning }, ...centre, ...office });
+    const passages = (passagesOf(city).doors.get(pl.id) ?? []).map((p) => ({ ...p, z: Math.max(base, surface({ x: p.at.x + p.out.x, y: p.at.y + p.out.y })) }));
+    const clear = steps.filter((s) => !passages.some((p) => p.wall === 0 && dist(p.at, s.at) < WAY_CLEAR + s.width / 2));
+    buildings.push({ plotId: pl.id, footprint: pl.footprint, base, plinth: floor - base, ...look, doors, entrance, steps: clear, ...(passages.length ? { passages } : {}), shop: look.shop && { ...look.shop, flat: look.shop.flat && { at: look.shop.flat.at, z: surfaceAt(city, look.shop.flat.at) }, awning: floor - base > AWNING_STEEP ? null : look.shop.awning }, ...centre, ...office });
   }
   buildings.sort((a, b) => (a.plotId < b.plotId ? -1 : a.plotId > b.plotId ? 1 : 0));
   const inView = new Map(ctx.plots.query(box).map((p) => [p.id, p]));

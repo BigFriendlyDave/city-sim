@@ -5,11 +5,14 @@ import { SpatialGrid } from '../core/spatial';
 import { heightAt } from '../gen/terrain';
 import type { City, GEdge, Plot } from '../model/types';
 import { deckHeight } from './deck';
+import { passagesOf, type Inside } from './passages';
 import type { PlaceLabel, Step, Viewpoint } from './types';
 
 export const EYE_HEIGHT = 1.7;
 export const STEP_LENGTH = 10;
 export const SNAP_DIST = 150;
+/** Coming out of a station that a footpath runs through, you stand this far beyond where the path is clear of its wall (m). */
+const OUTSIDE = 2;
 const LABEL_RADIUS = 30;
 const FACING_SNAP = 60;
 /** An entrance is viewed from a road within DOOR_SNAP of a point DOOR_AHEAD in front of its door; else from open ground. */
@@ -64,6 +67,19 @@ function deckZ(city: City, e: GEdge, pos: Vec2): number {
   return heightAt(city.terrain, pos.x, pos.y) + EYE_HEIGHT;
 }
 
+/** The stretch inside or against a station that s falls in, or null. */
+const insideAt = (city: City, info: EdgeInfo, s: number): Inside | null => passagesOf(city).inside.get(info.e.id)?.find((p) => s > p.from - 0.5 && s < p.to + 0.5) ?? null;
+
+/** Viewpoint as `make` gives it; from inside a station, moved out to the nearer side of it. */
+function makeOutside(city: City, info: EdgeInfo, s: number, dir: 1 | -1): Viewpoint {
+  const p = insideAt(city, info, s);
+  if (p) {
+    const ends = [p.from - OUTSIDE, p.to + OUTSIDE].filter((x) => x >= 0 && x <= info.len).sort((a, b) => Math.abs(a - s) - Math.abs(b - s));
+    if (ends.length) s = ends[0];
+  }
+  return make(city, info, s, dir);
+}
+
 /** Viewpoint on `info` at chainage s, facing along (dir 1) or against (dir -1) the edge. */
 function make(city: City, info: EdgeInfo, s: number, dir: 1 | -1): Viewpoint {
   const ss = s < 0 ? 0 : s > info.len ? info.len : s;
@@ -95,7 +111,7 @@ function nearest(ctx: Ctx, p: Vec2, maxDist: number, accept?: (e: GEdge) => bool
 export function viewpointAt(city: City, p: Vec2, maxDist: number = SNAP_DIST): Viewpoint | null {
   const ctx = ctxOf(city);
   const h = nearest(ctx, p, maxDist);
-  return h ? make(city, h.info, h.s, 1) : null;
+  return h ? makeOutside(city, h.info, h.s, 1) : null;
 }
 
 function frontMid(pl: Plot): Vec2 {
@@ -110,7 +126,7 @@ export function viewpointFacing(city: City, plot: Plot): Viewpoint | null {
   const m = frontMid(plot);
   const h = nearest(ctx, m, FACING_SNAP, (e) => e.streetId === plot.streetId) ?? nearest(ctx, m, FACING_SNAP);
   if (!h) return null;
-  const vp = make(city, h.info, h.s, 1);
+  const vp = makeOutside(city, h.info, h.s, 1);
   let cx = 0, cy = 0;
   for (const q of plot.footprint) { cx += q.x; cy += q.y; }
   cx /= plot.footprint.length; cy /= plot.footprint.length;
@@ -137,7 +153,7 @@ function viewpointAtDoor(city: City, ctx: Ctx, plot: Plot): Viewpoint | null {
     for (const q of plot.footprint) { aim.x += q.x / plot.footprint.length; aim.y += q.y / plot.footprint.length; }
   }
   let vp: Viewpoint;
-  if (h) vp = make(city, h.info, h.s, 1);
+  if (h) vp = makeOutside(city, h.info, h.s, 1);
   else {
     const taken = (q: Vec2): boolean => city.plots.some((o) => o !== plot && o.type !== 'gap_site' && o.type !== 'car_park' && pointInPolygon(q, o.footprint));
     const pos = ahead(OPEN_BACK.find((m) => !taken(ahead(m))) ?? OPEN_BACK[OPEN_BACK.length - 1]);
@@ -149,18 +165,27 @@ function viewpointAtDoor(city: City, ctx: Ctx, plot: Plot): Viewpoint | null {
   return vp;
 }
 
-/** Destinations reached by walking `d` metres from chainage s of `info` in direction dir; branches at a junction onto every other edge. */
-function walk(city: City, ctx: Ctx, info: EdgeInfo, s: number, dir: 1 | -1, d: number): Viewpoint[] {
+/**
+ * Destinations reached by walking `d` metres from chainage s of `info` in direction dir; branches at a junction onto every
+ * other edge. Nobody stops inside a station: they come out on its far side, or not at all if the path ends in there.
+ */
+function walk(city: City, ctx: Ctx, info: EdgeInfo, s: number, dir: 1 | -1, d: number, left = 4): Viewpoint[] {
+  /** Where a stop at chainage x leads: there, or on out of the station it is in. */
+  const stop = (f: EdgeInfo, x: number, way: 1 | -1): Viewpoint[] => {
+    const p = insideAt(city, f, x);
+    if (!p) return [make(city, f, x, way)];
+    return left > 0 ? walk(city, ctx, f, x, way, (way > 0 ? p.to - x : x - p.from) + OUTSIDE, left - 1) : [];
+  };
   const target = s + dir * d;
-  if (target >= 0 && target <= info.len) return [make(city, info, target, dir)];
+  if (target >= 0 && target <= info.len) return stop(info, target, dir);
   const node = dir > 0 ? info.e.b : info.e.a;
   const rem = d - (dir > 0 ? info.len - s : s);
   const out: Viewpoint[] = [];
   for (const id of ctx.atNode.get(node) ?? []) {
     if (id === info.e.id) continue;
     const f = ctx.edges.get(id)!;
-    if (f.e.a === node) out.push(make(city, f, Math.min(rem, f.len), 1));
-    else out.push(make(city, f, Math.max(f.len - rem, 0), -1));
+    if (f.e.a === node) out.push(...stop(f, Math.min(rem, f.len), 1));
+    else out.push(...stop(f, Math.max(f.len - rem, 0), -1));
   }
   return out;
 }

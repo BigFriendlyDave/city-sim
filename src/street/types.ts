@@ -57,6 +57,8 @@ export interface SceneBuilding {
   centre: Centre | null;
   office: Office | null;
   /** A station's way in: where its doorway is, the word over it, and (in a scene) the ground at the door. */
+  /** Open doorways where a footpath runs through it: on wall `wall` (footprint edge), facing `out`, the drawn ground at `z`. */
+  passages?: { at: Vec2; wall: number; out: Vec2; z: number }[];
   entrance: { at: Vec2; label: 'SUBWAY' | 'RAILWAY'; z?: number } | null;
 }
 /**

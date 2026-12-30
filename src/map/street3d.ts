@@ -40,6 +40,8 @@ const UV_ORIGIN = 64;
 /** Material groups of a building's mesh. */
 const WALL = 0, ROOF = 1, DOORWAY = 2, SURROUND = 3, PLAIN = 4, STEP = 5, LOADING = 6, DOOR = 7;
 /** A station's way in: the widest it is on its own building and on a host's front. */
+/** The width of an open doorway where a footpath runs through a station. */
+const PASSAGE_W = 2.4;
 const ENTRANCE_W = 4.4, HOST_ENTRANCE_W = 3.2;
 
 function buildingMesh(THREE: Three, kit: Kit, hold: Hold, bd: SceneBuilding): ThreeNs.Mesh[] {
@@ -73,10 +75,11 @@ function buildingMesh(THREE: Three, kit: Kit, hold: Hold, bd: SceneBuilding): Th
     }
     way = { at: bd.entrance.at, t, half: Math.max(half, 0.8) };
   }
+  const passages = bd.passages ?? [];
   // the ground at the door: the doorway stands on it, however high the plinth
   const sill = bd.entrance?.z ?? top0;
   // a house door where the station now is has gone into it
-  const doors = bd.doors.filter((d) => !way || Math.abs(along(d.at) - way.t) > doorW);
+  const doors = bd.doors.filter((d) => (!way || Math.abs(along(d.at) - way.t) > doorW) && !passages.some((p) => p.wall === 0 && Math.abs(along(d.at) - along(p.at)) < doorW / 2 + PASSAGE_W / 2));
   /** What stands in front of the ground floor: how far along the front, and how high. */
   const hiding = doors.map((d) => ({ from: along(d.at) - doorW / 2, to: along(d.at) + doorW / 2, top: top0 + doorH }));
   if (way) hiding.push({ from: way.t - way.half, to: way.t + way.half, top: sill + DOOR_H + 0.2 });
@@ -109,8 +112,10 @@ function buildingMesh(THREE: Three, kit: Kit, hold: Hold, bd: SceneBuilding): Th
     };
     blank(0, 1, foot, top0);
     // the ground floor in runs: windows, or plain wall behind a shop front or where one would peep out from behind a door
-    const hidden = (k: number): boolean => i === 0 && (bd.shop !== null || hiding.some((h) =>
-      h.from < ((k + WINDOW.u1) * len) / count && h.to > ((k + WINDOW.u0) * len) / count && h.top > top0 + WINDOW.v0 * storeyH));
+    const ways = passages.filter((w) => w.wall === i).map((w) => { const t = Math.hypot(w.at.x - p.x, w.at.y - p.y); return { from: t - PASSAGE_W / 2, to: t + PASSAGE_W / 2, top: w.z + DOOR_H + 0.2 }; });
+    const behind = (h: { from: number; to: number; top: number }, k: number): boolean =>
+      h.from < ((k + WINDOW.u1) * len) / count && h.to > ((k + WINDOW.u0) * len) / count && h.top > top0 + WINDOW.v0 * storeyH;
+    const hidden = (k: number): boolean => ways.some((h) => behind(h, k)) || (i === 0 && (bd.shop !== null || hiding.some((h) => behind(h, k))));
     let k0 = 0;
     for (let k = 1; k <= count; k++) {
       if (k < count && hidden(k) === hidden(k0)) continue;
@@ -155,11 +160,11 @@ function buildingMesh(THREE: Three, kit: Kit, hold: Hold, bd: SceneBuilding): Th
     for (let i = 0; i < n; i++) face([at(F[i], eaves), at(F[(i + 1) % n], eaves), apex]);
   }
 
-  /** An upright panel on the front, `half` wide each side of `at`, from y0 to y1, `proud` of the wall, in group g. */
-  const panel = (to: Builder, g: number, at: Vec2, half: number, y0: number, y1: number, proud: number): void => {
+  /** An upright panel on the front, or on the wall that faces `out`: `half` wide each side of `at`, from y0 to y1, `proud` of the wall, in group g. */
+  const panel = (to: Builder, g: number, at: Vec2, half: number, y0: number, y1: number, proud: number, out: Vec2 = front): void => {
     // left to right as seen from outside: along the viewer's right, (front.y, -front.x) in map coordinates
-    const ux = front.y * half, uy = -front.x * half;
-    const ox = front.x * proud, oy = front.y * proud;
+    const ux = out.y * half, uy = -out.x * half;
+    const ox = out.x * proud, oy = out.y * proud;
     to.quad(g, to.vert(at.x - ux + ox, at.y - uy + oy, y0, 0, 0), to.vert(at.x + ux + ox, at.y + uy + oy, y0, 1, 0),
       to.vert(at.x + ux + ox, at.y + uy + oy, y1, 1, 1), to.vert(at.x - ux + ox, at.y - uy + oy, y1, 0, 1));
   };
@@ -168,6 +173,10 @@ function buildingMesh(THREE: Three, kit: Kit, hold: Hold, bd: SceneBuilding): Th
     // ground, so nothing floats (what is below the ground is hidden by it)
     panel(b, SURROUND, way.at, way.half, bd.base, sill + DOOR_H + 0.2, 0.04);
     panel(b, DOORWAY, way.at, way.half * 0.7, bd.base, sill + DOOR_H, 0.05);
+  }
+  for (const w of passages) {
+    panel(b, SURROUND, w.at, PASSAGE_W / 2, bd.base, w.z + DOOR_H + 0.2, 0.04, w.out);
+    panel(b, DOORWAY, w.at, PASSAGE_W / 2 - 0.2, bd.base, w.z + DOOR_H, 0.05, w.out);
   }
   if (bd.shop) {
     // its own door is in its front; the one to the flats is at street level
