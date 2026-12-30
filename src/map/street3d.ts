@@ -4,7 +4,7 @@ import type * as ThreeNs from 'three';
 import { projectToPolyline } from '../core/geom';
 import type { Vec2 } from '../core/geom';
 import { DOOR_W, frontNormal, loadingWidth } from '../street/looks';
-import { PAVEMENT_LIFT, ROAD_LIFT } from '../street/scene';
+import { PAVEMENT_LIFT, ROAD_LIFT, TRAM_REACH } from '../street/scene';
 import type { Scene, SceneCar, SceneBuilding, SceneFence, SceneTree } from '../street/types';
 import { offsetLine } from '../street/offset';
 import { carMeshes, furnitureMeshes } from './furniture3d';
@@ -12,6 +12,7 @@ import { Builder, carriageways, centreLine, crossingGaps, lerp, mid, ribbon, unj
 import type { Square } from './roads3d';
 import { makeKit, PLAIN_V, SIGN_ASPECT, WINDOW } from './textures';
 import type { Hold, Kit } from './textures';
+import { trackMeshes } from './tracks3d';
 import { shopMeshes } from './shops3d';
 
 export type Three = typeof ThreeNs;
@@ -369,8 +370,10 @@ function fenceMeshes(THREE: Three, kit: Kit, fences: SceneFence[], origin: Vec2)
 
 /** A surface station's marker is a canopy this high (m) on posts: its node is on the track, and is walked through. */
 const CANOPY_AT = 3.2, CANOPY_POST = 0.2;
+/** No centre line is painted within this of the middle of a tram street (m). */
+const TRAM_MIDDLE = 0.7;
 /** Half the drawn width (m) of a railway or tram line. */
-const HALF_LINE = { rail: 1.2, tram: 0.7 } as const;
+const HALF_LINE = { rail: 1.2, tram: TRAM_REACH } as const;
 
 /**
  * A station canopy's heading (along its track, from +x towards +y) and its posts, in its own axes. Each corner's post
@@ -490,7 +493,7 @@ export function sceneToObject(THREE: Three, scene: Scene, kit?: Kit, on: string 
       if (r.cls === 'main') {
         const crossed = r.bridge ? undefined : unjoined(scene.roads, r);
         // no line under a tram track down the middle of the road
-        const tracked = (p: Vec2, within = 0): boolean => trams.some((l) => projectToPolyline(l.pts, p).dist < HALF_LINE.tram + within);
+        const tracked = (p: Vec2, within = 0): boolean => trams.some((l) => projectToPolyline(l.pts, p).dist < TRAM_MIDDLE + within);
         centreLine(lines, r, sq, crossingGaps(scene.roads, r), (p, within) => tracked(p, within) || (crossed?.(p, within) ?? false));
       }
     }
@@ -506,14 +509,8 @@ export function sceneToObject(THREE: Three, scene: Scene, kit?: Kit, on: string 
   }
 
   // rail and tram lines
-  for (const kind of ['rail', 'tram'] as const) {
-    const b = new Builder();
-    for (const l of scene.lines) if (l.kind === kind) ribbon(b, 0, l.pts, sq, -HALF_LINE[kind], l.z, HALF_LINE[kind], l.z, 0.14);
-    if (b.empty) continue;
-    const m = new THREE.Mesh(b.build(THREE), mats.plain(kind === 'rail' ? '#6b5a4a' : '#7a7d82', { offset: 2 }));
-    m.userData = { kind: 'line', line: kind };
-    root.add(m);
-  }
+  const tracks = trackMeshes(THREE, mats, scene, sq);
+  if (tracks.length) root.add(...tracks);
 
   // buildings
   for (const bd of scene.buildings) for (const m of buildingMesh(THREE, mats, hold, bd)) root.add(m);

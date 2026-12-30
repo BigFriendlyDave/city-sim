@@ -109,7 +109,12 @@ export interface SceneRoad {
   /** Where it runs on as another road at its first or last point: the mitre the two share (see offset.ts). */
   ends?: Ends;
 }
-export interface SceneLine { kind: 'rail' | 'tram'; pts: Vec2[]; z: number[] }
+/**
+ * A railway or a tram street's pair of tracks. `z` is per point, the height its bed or the road there is drawn from, and
+ * `sides` the same `RAIL_FOOT` or `TRAM_REACH` metres to the left (+normal) and right. `from` is how far along the whole
+ * line it starts.
+ */
+export interface SceneLine { kind: 'rail' | 'tram'; pts: Vec2[]; z: number[]; sides?: { left: number[]; right: number[] }; from?: number }
 /** `entrance`: an underground station's marker at its door; the building there is what is drawn. */
 export interface SceneMarker { kind: 'station' | 'tram_stop' | 'bus_stop' | 'street_sign'; at: Vec2; z: number; text: string; entrance?: true }
 export interface SceneWater { id: string /* the WaterBody id */; polygon: Vec2[] /* clipped to the scene square */; level: number }

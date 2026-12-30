@@ -1,0 +1,165 @@
+// The railway (stones, sleepers, rails, and boards where a footpath crosses) and the tram tracks set in the streets.
+import type * as ThreeNs from 'three';
+import { projectToPolyline } from '../core/geom';
+import type { Vec2 } from '../core/geom';
+import { RAIL_BED, RAIL_FOOT, ROAD_LIFT, TRAM_REACH, TRAM_TRACK } from '../street/scene';
+import type { Scene, SceneLine } from '../street/types';
+import { Builder, ribbon } from './roads3d';
+import type { Square } from './roads3d';
+import type { Three } from './street3d';
+import type { Kit } from './textures';
+
+/** From the middle of a track to the middle of each rail, and a rail's width (m). */
+const RAIL_AT = 0.7525, RAIL_W = 0.07;
+/** The tops of the stones, the sleepers, the rails and a crossing's boards above the line's own height (m). */
+const BED_TOP = 0.16, SLEEPER_TOP = 0.2, RAIL_TOP = 0.34, BOARD_TOP = 0.325;
+const SLEEPER_GAP = 0.65, SLEEPER_LONG = 2.5, SLEEPER_WIDE = 0.25;
+/** Sleepers further than this from the middle of the scene are not told from the stones (m). */
+const SLEEPERS_TO = 150;
+/** A crossing's boards reach this far to each side, and its ramps down to the path further still (m). */
+const BOARDS = 1.5, RAMP = 2.9, PLANK = 0.24, SPLIT = 0.02;
+/** However slantwise a path crosses, its boards are no longer than this along the track (m). */
+const LONGEST = 7;
+/** A tram track's paving, half its width; its rails, and the groove beside each (m). */
+const SETTS = 1, TRAM_RAIL = 0.06, GROOVE = 0.05;
+const TRAM_LIFT = ROAD_LIFT + 0.02;
+
+const share = (a: number[], b: number[], t: number): number[] => a.map((z, i) => z + (b[i] - z) * t);
+
+/** Whether a point of a railway line is under or in the deck of a road bridge, which it then does not go through. */
+function decked(scene: Scene, l: SceneLine): ((p: Vec2, within?: number) => boolean) | undefined {
+  const decks = scene.roads.filter((r) => r.bridge && r.cls !== 'footpath' && l.pts.some((p, i) => projectToPolyline(r.pts, p).dist < r.width / 2 + r.pavement + 6 && r.z[0] > l.z[i] - 0.6));
+  if (!decks.length) return undefined;
+  return (p, within = 0) => decks.some((r) => projectToPolyline(r.pts, p).dist < r.width / 2 + r.pavement + within);
+}
+
+interface Crossing { at: Vec2; dir: Vec2; z: number; half: number; sides: [number, number] }
+/** Where footpaths cross a railway line or end on it. */
+export function crossings(scene: Pick<Scene, 'roads' | 'lines'>, l: SceneLine): Crossing[] {
+  const out: Crossing[] = [];
+  const add = (at: Vec2, i: number, t: number, path: Vec2, width: number): void => {
+    const a = l.pts[i - 1], b = l.pts[i], len = Math.hypot(b.x - a.x, b.y - a.y) || 1, dir = { x: (b.x - a.x) / len, y: (b.y - a.y) / len };
+    const sin = Math.abs(dir.x * path.y - dir.y * path.x) / (Math.hypot(path.x, path.y) || 1);
+    const half = Math.min(LONGEST, width / Math.max(sin, 0.2)) / 2;
+    const old = out.find((c) => Math.hypot(c.at.x - at.x, c.at.y - at.y) < c.half + half);
+    if (old) { old.half = Math.max(old.half, half); return; }
+    const z = (list: number[]): number => list[i - 1] + (list[i] - list[i - 1]) * t;
+    out.push({ at, dir, z: z(l.z), half, sides: l.sides ? [z(l.sides.left), z(l.sides.right)] : [z(l.z), z(l.z)] });
+  };
+  for (const r of scene.roads) {
+    if (r.cls !== 'footpath' || r.bridge) continue;
+    for (let j = 1; j < r.pts.length; j++) {
+      const p = r.pts[j - 1], q = r.pts[j], wx = q.x - p.x, wy = q.y - p.y;
+      const w = Math.hypot(wx, wy);
+      if (w < 1e-6) continue;
+      // a path that ends on the line, or a hair short of it, still reaches it
+      const slack = 0.3 / w;
+      for (let i = 1; i < l.pts.length; i++) {
+        const a = l.pts[i - 1], b = l.pts[i], rx = b.x - a.x, ry = b.y - a.y, k = rx * wy - ry * wx;
+        if (Math.abs(k) < 1e-9) continue;
+        const t = ((p.x - a.x) * wy - (p.y - a.y) * wx) / k, u = ((p.x - a.x) * ry - (p.y - a.y) * rx) / k;
+        if (t < -1e-6 || t > 1 + 1e-6 || u < -slack || u > 1 + slack) continue;
+        add({ x: a.x + rx * t, y: a.y + ry * t }, i, t, { x: wx, y: wy }, r.width);
+      }
+    }
+  }
+  return out;
+}
+
+export function trackMeshes(THREE: Three, kit: Kit, scene: Scene, sq: Square): ThreeNs.Mesh[] {
+  const stones = new Builder(), sleepers = new Builder(), steel = new Builder(), rust = new Builder(), boards = new Builder(), ramps = new Builder();
+  const setts = new Builder(), groove = new Builder();
+  const drawn = new Set<string>();
+  for (const l of scene.lines) {
+    const sides = l.sides ?? { left: l.z, right: l.z };
+    if (l.kind === 'tram') {
+      for (const pts of undrawn(l, sides, drawn)) for (const s of [1, -1]) {
+        const far = s > 0 ? pts.left : pts.right;
+        const at = (off: number): number[] => share(pts.z, far, off / TRAM_REACH);
+        const strip = (b: Builder, from: number, to: number, lift: number): void => {
+          if (s > 0) ribbon(b, 0, pts.pts, sq, from, at(from), to, at(to), lift);
+          else ribbon(b, 0, pts.pts, sq, -to, at(to), -from, at(from), lift);
+        };
+        strip(setts, TRAM_TRACK - SETTS, TRAM_TRACK + SETTS, TRAM_LIFT);
+        for (const rail of [TRAM_TRACK - RAIL_AT + 0.033, TRAM_TRACK + RAIL_AT - 0.033]) {
+          strip(steel, rail - TRAM_RAIL / 2, rail + TRAM_RAIL / 2, TRAM_LIFT + 0.012);
+          // the wheel's flange runs on the inside of the rail
+          const in0 = rail < TRAM_TRACK ? rail + TRAM_RAIL / 2 : rail - TRAM_RAIL / 2 - GROOVE;
+          strip(groove, in0, in0 + GROOVE, TRAM_LIFT + 0.012);
+        }
+      }
+      continue;
+    }
+    const cut = decked(scene, l);
+    ribbon(stones, 0, l.pts, sq, -RAIL_BED, l.z, RAIL_BED, l.z, BED_TOP, cut);
+    // the shoulders run down to the ground, a little into it
+    const down = (z: number[]): number[] => z.map((h) => h - BED_TOP - 0.1);
+    ribbon(stones, 0, l.pts, sq, RAIL_BED, l.z, RAIL_FOOT, down(sides.left), BED_TOP, cut);
+    ribbon(stones, 0, l.pts, sq, -RAIL_FOOT, down(sides.right), -RAIL_BED, l.z, BED_TOP, cut);
+    for (const s of [1, -1]) {
+      const a = s * RAIL_AT - RAIL_W / 2, b = a + RAIL_W;
+      ribbon(steel, 0, l.pts, sq, a, l.z, b, l.z, RAIL_TOP, cut);
+      for (const x of [a, b]) ribbon(rust, 0, l.pts, sq, x, l.z, x, l.z, BED_TOP, cut, RAIL_TOP - BED_TOP);
+    }
+    let s0 = l.from ?? 0;
+    for (let i = 1; i < l.pts.length; i++) {
+      const a = l.pts[i - 1], b = l.pts[i], len = Math.hypot(b.x - a.x, b.y - a.y), start = s0;
+      s0 += len;
+      if (len < 1e-6) continue;
+      const dx = (b.x - a.x) / len, dy = (b.y - a.y) / len;
+      for (let k = Math.ceil(start / SLEEPER_GAP); k * SLEEPER_GAP < s0; k++) {
+        const t = k * SLEEPER_GAP - start, p = { x: a.x + dx * t, y: a.y + dy * t };
+        if (Math.hypot(p.x - scene.centre.x, p.y - scene.centre.y) > SLEEPERS_TO || cut?.(p, SLEEPER_WIDE)) continue;
+        const z = l.z[i - 1] + ((l.z[i] - l.z[i - 1]) * t) / len;
+        const v = (f: number, r: number, h: number): number => sleepers.vert(p.x + (dx * f * SLEEPER_WIDE - dy * r * SLEEPER_LONG) / 2, p.y + (dy * f * SLEEPER_WIDE + dx * r * SLEEPER_LONG) / 2, z + h);
+        sleepers.quad(0, v(-1, -1, SLEEPER_TOP), v(1, -1, SLEEPER_TOP), v(1, 1, SLEEPER_TOP), v(-1, 1, SLEEPER_TOP));
+        for (const f of [1, -1]) sleepers.quad(0, v(f, -1, BED_TOP), v(f, 1, BED_TOP), v(f, 1, SLEEPER_TOP), v(f, -1, SLEEPER_TOP));
+      }
+    }
+    for (const c of crossings(scene, l)) {
+      if (cut?.(c.at)) continue;
+      const strip = (b: Builder, o0: number, z0: number, o1: number, z1: number): void => {
+        const v = (f: number, off: number, z: number): number => { const x = c.at.x + c.dir.x * f * c.half - c.dir.y * off, y = c.at.y + c.dir.y * f * c.half + c.dir.x * off; return b.vert(x, y, z, f * c.half, off); };
+        b.quad(0, v(-1, o0, z0), v(1, o0, z0), v(1, o1, z1), v(-1, o1, z1));
+        // its ends go down into the stones
+        for (const f of [-1, 1]) b.quad(0, v(f, o0, Math.min(z0, c.z)), v(f, o1, Math.min(z1, c.z)), v(f, o1, z1), v(f, o0, z0));
+      };
+      const top = c.z + BOARD_TOP, outer = RAIL_AT + RAIL_W / 2, inner = RAIL_AT - RAIL_W;
+      for (const [from, to] of [[-inner, inner], [outer, BOARDS], [-BOARDS, -outer]]) {
+        const n = Math.max(1, Math.round((to - from) / PLANK)), w = (to - from) / n;
+        for (let k = 0; k < n; k++) strip(boards, from + k * w + SPLIT / 2, top, from + (k + 1) * w - SPLIT / 2, top);
+      }
+      strip(ramps, BOARDS, top, RAMP, c.sides[0] + ROAD_LIFT);
+      strip(ramps, -RAMP, c.sides[1] + ROAD_LIFT, -BOARDS, top);
+    }
+  }
+  const out: ThreeNs.Mesh[] = [];
+  for (const [b, line, part, material] of [
+    [stones, 'rail', 'stones', kit.plain('#8f877b', { surface: 'gravel' })], [sleepers, 'rail', 'sleepers', kit.plain('#5a4c40')],
+    [steel, 'rail', 'rails', kit.plain('#b4b8ba', { offset: 5 })], [rust, 'rail', 'rail_sides', kit.plain('#63483a')], [boards, 'rail', 'boards', kit.plain('#77695a')], [ramps, 'rail', 'ramps', kit.plain('#b9ad94', { surface: 'gravel' })],
+    [setts, 'tram', 'setts', kit.plain('#66635f', { offset: 3, surface: 'paving' })], [groove, 'tram', 'grooves', kit.plain('#1d1e20', { offset: 5 })],
+  ] as const) {
+    if (b.empty) continue;
+    const m = new THREE.Mesh(b.build(THREE), material);
+    m.userData = { kind: 'line', line, part };
+    out.push(m);
+  }
+  return out;
+}
+
+interface Run { pts: Vec2[]; z: number[]; left: number[]; right: number[] }
+/** The parts of a tram line that no route before it runs along, either way: streets shared by routes have one pair of tracks. */
+function undrawn(l: SceneLine, sides: { left: number[]; right: number[] }, drawn: Set<string>): Run[] {
+  const out: Run[] = [];
+  const name = (p: Vec2): string => `${Math.round(p.x * 100)},${Math.round(p.y * 100)}`;
+  let run: Run | null = null;
+  for (let i = 1; i < l.pts.length; i++) {
+    const a = name(l.pts[i - 1]), b = name(l.pts[i]), key = a < b ? `${a}|${b}` : `${b}|${a}`;
+    if (drawn.has(key)) { run = null; continue; }
+    drawn.add(key);
+    const push = (r: Run, k: number): void => { r.pts.push(l.pts[k]); r.z.push(l.z[k]); r.left.push(sides.left[k]); r.right.push(sides.right[k]); };
+    if (!run) { run = { pts: [], z: [], left: [], right: [] }; out.push(run); push(run, i - 1); }
+    push(run, i);
+  }
+  return out;
+}

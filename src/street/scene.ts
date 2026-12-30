@@ -1,4 +1,4 @@
-import { bbox, dist, pointInPolygon, projectToPolyline } from '../core/geom';
+import { bbox, dist, pointAtChainage, pointInPolygon, projectToPolyline } from '../core/geom';
 import type { BBox, Vec2 } from '../core/geom';
 import { SpatialGrid } from '../core/spatial';
 import { heightAt } from '../gen/terrain';
@@ -39,8 +39,13 @@ const WAY_CLEAR = 0.8;
 /** How far above its heights a carriageway and a pavement are drawn (m), and the least either may stand above the ground. */
 export const ROAD_LIFT = 0.1, PAVEMENT_LIFT = ROAD_LIFT + 0.12;
 const CLEARANCE = 0.05;
-/** Half the width of a tram track. */
-const HALF_TRAM = 0.7;
+/** From the middle of the railway to the edge of its bed's flat top and to its foot (m). */
+export const RAIL_BED = 1.6, RAIL_FOOT = 2.3;
+/** From the middle of the street to the middle of each tram track, and to its outer rail (m). */
+export const TRAM_TRACK = 1.5, TRAM_REACH = TRAM_TRACK + 0.72;
+/** Trams take a corner in a curve that starts this far before it (m), where the street turns more than this (its cosine). */
+const TRAM_CURVE = 8, TRAM_TURN = 0.966;
+const ARC = 0.5523;
 /** Pavement width per side by road class (m). */
 const PAVEMENT: Record<RoadClass, number> = { motorway: 0, main: 2.5, local: 2, lane: 1.2, footpath: 0 };
 
@@ -227,6 +232,24 @@ function clipToBox(poly: Vec2[], b: BBox): Vec2[] {
     }
     if (!out.length) break;
   }
+  return out;
+}
+
+/** `pts` with its sharp corners rounded off. */
+function rounded(pts: Vec2[]): Vec2[] {
+  const out: Vec2[] = [pts[0]];
+  for (let i = 1; i + 1 < pts.length; i++) {
+    const a = pts[i - 1], v = pts[i], b = pts[i + 1], l = dist(a, v), m = dist(v, b);
+    if (l < 1e-6 || m < 1e-6 || ((v.x - a.x) * (b.x - v.x) + (v.y - a.y) * (b.y - v.y)) / (l * m) > TRAM_TURN) { out.push(v); continue; }
+    const t = Math.min(TRAM_CURVE, l / 2, m / 2);
+    const p = { x: v.x + ((a.x - v.x) * t) / l, y: v.y + ((a.y - v.y) * t) / l }, q = { x: v.x + ((b.x - v.x) * t) / m, y: v.y + ((b.y - v.y) * t) / m };
+    // as near as makes no matter to part of a circle
+    for (let k = 0; k <= 12; k++) {
+      const u = k / 12, w = 1 - u, f = w * w * w + 3 * w * w * u * (1 - ARC), g = u * u * u + 3 * w * u * u * (1 - ARC), h = 3 * w * u * ARC;
+      out.push({ x: f * p.x + h * v.x + g * q.x, y: f * p.y + h * v.y + g * q.y });
+    }
+  }
+  out.push(pts[pts.length - 1]);
   return out;
 }
 
@@ -553,6 +576,7 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
 
   // roads and street signs
   const roads: SceneRoad[] = [];
+  const profiles: { e: GEdge; profile: Profile; box: BBox }[] = [];
   const lamps: SceneLamp[] = [];
   const cars: SceneCar[] = [];
   const benches: SceneThing[] = [];
@@ -566,6 +590,7 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     const ends = ctx.ends.get(e.id);
     const profile = profileOf(city, e, grid, surface, ends);
     if (ends) join(city, ctx, e, profile, surface);
+    if (e.cls !== 'footpath') profiles.push({ e, profile, box: eb });
     roads.push({ ...profile, width: e.width, pavement: PAVEMENT[e.cls], cls: e.cls, bridge: e.bridge, name, ...(ends ? { ends } : {}) });
     const placed = furnitureOf(ctx.world, e);
     for (const l of placed.lamps) {
@@ -600,19 +625,43 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     const dk = e.bridge ? deckHeight(city, e.pts) : 0;
     for (const run of clipRuns(e.pts, c, radius)) {
       const pts = e.bridge ? run : resample(run, grid, ROAD_STEP);
-      lines.push({ kind: 'rail', pts, z: pts.map((p) => (e.bridge ? dk : surface(p))) });
+      const flat = pts.map((p) => (e.bridge ? dk : surface(p)));
+      const beside = (off: number): number[] => (e.bridge ? flat : edgeHeights(pts, flat, off, surface));
+      const bed = [beside(RAIL_BED), beside(-RAIL_BED)];
+      let from = 0;
+      for (let i = 1; e.pts[i - 1] !== run[0]; i++) from += dist(e.pts[i - 1], e.pts[i]);
+      // level across, on the higher side's ground
+      lines.push({ kind: 'rail', pts, z: flat.map((h, i) => Math.max(h, bed[0][i], bed[1][i])), sides: { left: beside(RAIL_FOOT), right: beside(-RAIL_FOOT) }, from });
     }
   }
   const transit = city.transit;
   if (transit) {
+    /** The road that a point of a tram line is on: the one whose middle is nearest. */
+    const roadAt = (p: Vec2): { e: GEdge; profile: Profile } | null => {
+      let best: { e: GEdge; profile: Profile } | null = null, near = Infinity;
+      for (const { e, profile, box: b } of profiles) {
+        const half = e.width / 2;
+        if (p.x < b.minX - half || p.x > b.maxX + half || p.y < b.minY - half || p.y > b.maxY + half) continue;
+        const d = projectToPolyline(profile.pts, p).dist;
+        if (d < near && d <= half) { near = d; best = { e, profile }; }
+      }
+      return best;
+    };
+    /** The height that the road there is drawn from at p, or the ground's if there is none. */
+    const onRoad = (on: ReturnType<typeof roadAt>, p: Vec2): number => {
+      if (!on) return surface(p);
+      const pr = projectToPolyline(on.profile.pts, p), { pt, dir } = pointAtChainage(on.profile.pts, pr.s);
+      const off = dir.x * (p.y - pt.y) - dir.y * (p.x - pt.x) >= 0 ? pr.dist : -pr.dist;
+      return heightOn(on.e, on.profile, p, Math.max(-on.e.width / 2, Math.min(on.e.width / 2, off))) - ROAD_LIFT;
+    };
     for (const r of transit.routes) {
       if (r.mode !== 'tram') continue;
-      for (const run of clipRuns(r.track, c, radius)) {
+      for (const run of clipRuns(rounded(r.track), c, radius)) {
         const pts = resample(run, grid, ROAD_STEP);
-        // the track lies on a road that follows the ground across it: take the higher rail's ground
-        const zs = pts.map((p) => surface(p));
-        const left = edgeHeights(pts, zs, HALF_TRAM, surface), right = edgeHeights(pts, zs, -HALF_TRAM, surface);
-        lines.push({ kind: 'tram', pts, z: zs.map((h, i) => Math.max(h, left[i], right[i])) });
+        const on = pts.map(roadAt);
+        /** The heights `off` metres to the side, each on the road that the middle is on there. */
+        const beside = (off: number): number[] => offsetRoad(pts, off).into.map((p, i) => onRoad(on[i], p));
+        lines.push({ kind: 'tram', pts, z: beside(0), sides: { left: beside(TRAM_REACH), right: beside(-TRAM_REACH) } });
       }
     }
   }
