@@ -26,9 +26,16 @@ const TRAM_LIFT = ROAD_LIFT + 0.02;
 
 const share = (a: number[], b: number[], t: number): number[] => a.map((z, i) => z + (b[i] - z) * t);
 
-/** Whether a point of a railway line is under or in the deck of a road bridge, which it then does not go through. */
+/** The least there must be between the railway and a road bridge over it for a train to go through (m). */
+const THROUGH = 4;
+/** Whether a point of a railway line is inside a road bridge that it does not dip under: it is hidden in there. */
 function decked(scene: Scene, l: SceneLine): ((p: Vec2, within?: number) => boolean) | undefined {
-  const decks = scene.roads.filter((r) => r.bridge && r.cls !== 'footpath' && l.pts.some((p, i) => projectToPolyline(r.pts, p).dist < r.width / 2 + r.pavement + 6 && r.z[0] > l.z[i] - 0.6));
+  const decks = scene.roads.filter((r) => {
+    if (!r.bridge || r.cls === 'footpath') return false;
+    /** The deck's height at p. */
+    const at = (p: Vec2): number => r.z[r.pts.reduce((best, q, i) => (Math.hypot(q.x - p.x, q.y - p.y) < Math.hypot(r.pts[best].x - p.x, r.pts[best].y - p.y) ? i : best), 0)];
+    return l.pts.some((p, i) => projectToPolyline(r.pts, p).dist < r.width / 2 + r.pavement + 6 && at(p) > l.z[i] - 1 && at(p) < l.z[i] + THROUGH);
+  });
   if (!decks.length) return undefined;
   return (p, within = 0) => decks.some((r) => projectToPolyline(r.pts, p).dist < r.width / 2 + r.pavement + within);
 }

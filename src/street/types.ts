@@ -99,7 +99,7 @@ export interface Office {
  */
 export interface SceneSteps { at: Vec2; z: number; width: number; count: number; rise: number; tread: number }
 /**
- * `z` is per point: ground, or the deck height on a bridge. `edgeZ` is the drawn ground at both edges of the carriageway
+ * `z` is per point: ground, or the deck of a bridge. `edgeZ` is the drawn ground at both edges of the carriageway
  * (null on a bridge) and `kerbZ` at the pavement's outer edge (null on a bridge or without a pavement). Left is +normal.
  */
 export interface SceneRoad {
@@ -114,7 +114,7 @@ export interface SceneRoad {
  * `sides` the same `RAIL_FOOT` or `TRAM_REACH` metres to the left (+normal) and right. `from` is how far along the whole
  * line it starts.
  */
-export interface SceneLine { kind: 'rail' | 'tram'; pts: Vec2[]; z: number[]; sides?: { left: number[]; right: number[] }; from?: number }
+export interface SceneLine { kind: 'rail' | 'tram'; pts: Vec2[]; z: number[]; sides?: { left: number[]; right: number[] }; from?: number; bridge?: true }
 /** `entrance`: an underground station's marker at its door; the building there is what is drawn. */
 export interface SceneMarker { kind: 'station' | 'tram_stop' | 'bus_stop' | 'street_sign'; at: Vec2; z: number; text: string; entrance?: true }
 export interface SceneWater { id: string /* the WaterBody id */; polygon: Vec2[] /* clipped to the scene square */; level: number }
@@ -135,7 +135,8 @@ export interface Scene {
   centre: Vec2;
   radius: number;
   /** Ground heights on a square grid, row-major (y rows): z[j * n + i] is at (x0 + i * step, y0 + j * step). */
-  ground: { x0: number; y0: number; step: number; n: number; z: Float32Array };
+  /** `fine`: the cells drawn instead by a finer grid of their own, because a railway cutting goes through them. */
+  ground: { x0: number; y0: number; step: number; n: number; z: Float32Array; fine?: { i: number; j: number; z: Float32Array }[] };
   buildings: SceneBuilding[];
   roads: SceneRoad[];
   lines: SceneLine[];

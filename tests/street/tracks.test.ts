@@ -1,12 +1,21 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import * as THREE from 'three';
+import type { Vec2 } from '../../src/core/geom';
 import { dist, pointAtChainage, polylineLength, projectToPolyline } from '../../src/core/geom';
 import { generateCity } from '../../src/gen/city';
 import { sceneToObject } from '../../src/map/street3d';
+import { FINE, cutAt, dipAt, dipsOf } from '../../src/street/cuttings';
 import { crossings } from '../../src/map/tracks3d';
 import type { City } from '../../src/model/types';
-import { ROAD_LIFT, buildScene } from '../../src/street/scene';
-import type { Scene } from '../../src/street/types';
+import { buildScene } from '../../src/street/scene';
+import type { Scene, SceneRoad } from '../../src/street/types';
+
+/** A bridge's height at p. */
+const deckHeightAt = (r: SceneRoad, p: Vec2): number => {
+  let { s } = projectToPolyline(r.pts, p), i = 0;
+  while (i + 2 < r.pts.length && s > dist(r.pts[i], r.pts[i + 1])) { s -= dist(r.pts[i], r.pts[i + 1]); i++; }
+  return r.z[i] + (r.z[i + 1] - r.z[i]) * Math.min(1, s / dist(r.pts[i], r.pts[i + 1]));
+};
 
 let city: City;
 const trams: Scene[] = [], rails: Scene[] = [];
@@ -41,7 +50,7 @@ describe('tram tracks', () => {
         expect(on.length).toBeGreaterThan(0);
         n++;
         const decks = on.filter((r) => r.bridge && projectToPolyline(r.pts, p).dist < 0.01 && r.pts.every((q) => dist(q, p) > 1));
-        if (decks.length) { onBridge++; expect(l.z[i]).toBeCloseTo(decks[0].z[0], 6); expect(l.sides!.left[i]).toBeCloseTo(l.z[i], 6); expect(l.sides!.right[i]).toBeCloseTo(l.z[i], 6); }
+        if (decks.length) { onBridge++; expect(l.z[i]).toBeCloseTo(deckHeightAt(decks[0], p), 1); expect(l.sides!.left[i]).toBeCloseTo(l.z[i], 0); expect(l.sides!.right[i]).toBeCloseTo(l.z[i], 0); }
       });
     }
     expect(n).toBeGreaterThan(200);
@@ -94,7 +103,8 @@ describe('the railway', () => {
     expect(c.map((x) => [x.at.x, x.z, x.half])).toEqual([[10, 2.2, 1.5], [30, 2.6, 1.5]]);
   });
 
-  it('does not run across a road bridge', () => {
+  it('dips under a road bridge, or is hidden inside it', () => {
+    let through = 0;
     let checked = 0;
     for (const e of city.roads.edges.filter((r) => r.bridge && r.cls === 'main')) {
       const m = pointAtChainage(e.pts, polylineLength(e.pts) / 2).pt;
@@ -102,12 +112,46 @@ describe('the railway', () => {
       const s = buildScene(city, { pos: m }, 60), rail = part(sceneToObject(THREE, { ...s, lines: s.lines.filter((l) => l.kind === 'rail') }), 'rails');
       if (!rail) continue;
       checked++;
-      const deck = s.roads.find((r) => r.pts === e.pts)!, p = rail.geometry.getAttribute('position');
+      let under = false;
+      const deck = s.roads.find((r) => r.bridge && r.pts[0] === e.pts[0] && r.pts[r.pts.length - 1] === e.pts[e.pts.length - 1])!, p = rail.geometry.getAttribute('position');
       for (let i = 0; i < p.count; i++) {
-        if (projectToPolyline(deck.pts, { x: p.getX(i), y: p.getZ(i) }).dist < e.width / 2) expect(p.getY(i)).toBeLessThan(deck.z[0] + ROAD_LIFT);
+        const q = { x: p.getX(i), y: p.getZ(i) };
+        if (projectToPolyline(deck.pts, q).dist >= e.width / 2) continue;
+        under = true;
+        expect(p.getY(i)).toBeLessThan(deckHeightAt(deck, q) - 4);
       }
-      if (checked >= 8) break;
+      if (under) through++;
+      if (checked >= 14) break;
     }
     expect(checked).toBeGreaterThan(3);
+    expect(through).toBeGreaterThan(5);
+  });
+
+  it('has cuttings clear of buildings and streets, level at stations and crossings, with no gaps at their edges', () => {
+    let dips = 0, cells = 0;
+    for (const [id, list] of dipsOf(city)) {
+      const e = city.rail.edges.find((r) => r.id === id)!, len = polylineLength(e.pts);
+      expect(dipAt(city, e, 0)).toBeLessThan(0.01);
+      expect(dipAt(city, e, len)).toBeLessThan(0.01);
+      for (const d of list) {
+        dips++;
+        expect(d.deep).toBeLessThan(9);
+        const at = pointAtChainage(e.pts, (d.from + d.to) / 2).pt, s = buildScene(city, { pos: at }, 150);
+        for (const b of s.buildings) for (const q of b.footprint) expect(cutAt(city, q)).toBeLessThan(0.01);
+        for (const r of s.roads) if (!r.bridge) for (const q of r.pts) expect(cutAt(city, q), r.cls).toBeLessThan(0.01);
+        // a finer cell beside a plain one has its heights along their shared side
+        const { z, n, fine } = s.ground, w = FINE + 1, has = new Set(fine!.map((f) => f.j * n + f.i));
+        for (const f of fine!) {
+          cells++;
+          for (const [di, dj, k] of [[-1, 0, (t: number) => t * w], [1, 0, (t: number) => t * w + FINE], [0, -1, (t: number) => t], [0, 1, (t: number) => FINE * w + t]] as const) {
+            if (f.i + di < 0 || f.j + dj < 0 || f.i + di > n - 2 || f.j + dj > n - 2 || has.has((f.j + dj) * n + f.i + di)) continue;
+            const a = (f.j + (dj > 0 ? 1 : 0)) * n + f.i + (di > 0 ? 1 : 0), b = a + (di ? n : 1);
+            for (let t = 0; t <= FINE; t++) expect(f.z[k(t)]).toBeCloseTo(z[a] + ((z[b] - z[a]) * t) / FINE, 3);
+          }
+        }
+      }
+    }
+    expect(dips).toBeGreaterThan(20);
+    expect(cells).toBeGreaterThan(200);
   });
 });

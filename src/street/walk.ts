@@ -4,7 +4,7 @@ import { datan2, dcos, dsin } from '../core/dmath';
 import { SpatialGrid } from '../core/spatial';
 import { heightAt } from '../gen/terrain';
 import type { City, GEdge, Plot } from '../model/types';
-import { deckHeight } from './deck';
+import { deckAt } from './deck';
 import { passagesOf, type Inside } from './passages';
 import type { PlaceLabel, Step, Viewpoint } from './types';
 
@@ -62,8 +62,8 @@ function ctxOf(city: City): Ctx {
   return c;
 }
 
-function deckZ(city: City, e: GEdge, pos: Vec2): number {
-  if (e.bridge) return deckHeight(city, e.pts) + EYE_HEIGHT;
+function deckZ(city: City, e: GEdge, pos: Vec2, s: number): number {
+  if (e.bridge) return deckAt(city, e.pts, s) + EYE_HEIGHT;
   return heightAt(city.terrain, pos.x, pos.y) + EYE_HEIGHT;
 }
 
@@ -84,7 +84,7 @@ function makeOutside(city: City, info: EdgeInfo, s: number, dir: 1 | -1): Viewpo
 function make(city: City, info: EdgeInfo, s: number, dir: 1 | -1): Viewpoint {
   const ss = s < 0 ? 0 : s > info.len ? info.len : s;
   const { pt, dir: d } = pointAtChainage(info.e.pts, ss);
-  return { pos: pt, z: deckZ(city, info.e, pt), edgeId: info.e.id, s: ss, heading: datan2(d.y * dir, d.x * dir) };
+  return { pos: pt, z: deckZ(city, info.e, pt, ss), edgeId: info.e.id, s: ss, heading: datan2(d.y * dir, d.x * dir) };
 }
 
 interface Hit { info: EdgeInfo; s: number; d2: number }

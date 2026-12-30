@@ -293,7 +293,7 @@ describe('kerbs in the city', () => {
           const at = projectToPolyline(r.pts, p);
           if (r.width / 2 - at.dist <= deep) continue;
           // a bridge passes over (or under) what is at another height
-          const z = r.bridge ? r.z[0] : mesh(s, p) ?? pos.getY(i);
+          const z = r.bridge ? r.z[r.pts.reduce((k, q, j) => (dist(q, p) < dist(r.pts[k], p) ? j : k), 0)] : mesh(s, p) ?? pos.getY(i);
           if (Math.abs(z - pos.getY(i)) > 1) continue;
           deep = r.width / 2 - at.dist;
         }

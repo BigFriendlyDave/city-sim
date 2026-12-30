@@ -1,0 +1,216 @@
+import { bbox, dist, pointAtChainage, pointInPolygon, projectToPolyline } from '../core/geom';
+import type { BBox, Vec2 } from '../core/geom';
+import { SpatialGrid } from '../core/spatial';
+import type { City, GEdge, Plot, RailEdge } from '../model/types';
+import { deckAt } from './deck';
+import { GROUND_STEP, corner, inCell, uncut } from './ground';
+
+// Where a road bridge crosses the railway the city has both on the ground. Where there is room the railway dips under
+// the bridge in a cutting; where there is not it stays hidden inside the bridge. Worked out from the city, stored nowhere.
+
+/** From the railway to the road over it (m): a train, its wires, and the bridge's own depth. */
+const HEADROOM = 5.2;
+/** The slope down to the track and back takes this long at the most, and there is no cutting for less than the least (m). */
+const RAMP_MOST = 110, RAMP_LEAST = 45;
+/** The cutting's floor, from the middle of the track to where its banks start, and how far under the track it is (m). */
+const FLOOR = 2.9, UNDER = 0.15;
+/** Metres out for each metre up a bank: the gentlest that there is room for. */
+const BANKS = [1.3, 0.8, 0.35];
+/** The railway is back on the ground this far from a station's middle, a level crossing and water (m). */
+const STATION = 45, CROSSING = 8, WATER = 15;
+/** What a bank keeps from buildings, from roads and from another railway (m). */
+const WALL = 1, KERB = 0.5, TRACK = 3;
+/** No cutting where the hillside above it rises further than this over the track (m). */
+const RISE = 2.5;
+const STEP = 5, CELL = 100;
+/** A cell of the ground is cut into this many squares each way. */
+export const FINE = 8;
+
+/** One dip of a railway edge: level between `from` and `to` metres along it, `deep` below the ground, back up over `up`/`down`. */
+interface Dip { from: number; to: number; deep: number; up: number; down: number; bank: number }
+interface Piece { a: Vec2; b: Vec2; za: number; zb: number; bank: number }
+interface Cuttings { dips: Map<number, Dip[]>; pieces: Map<number, Piece[]>; fine: Map<number, Float32Array | null> }
+const cache = new WeakMap<City, Cuttings>();
+
+const reach: Record<GEdge['cls'], number> = { motorway: 0, main: 2.5, local: 2, lane: 1.2, footpath: 0 };
+const key = (i: number, j: number): number => i * 1e6 + j;
+const ease = (t: number): number => (t <= 0 ? 1 : t >= 1 ? 0 : 1 - t * t * (3 - 2 * t));
+const depthOf = (d: Dip, s: number): number => d.deep * (s < d.from ? ease((d.from - s) / d.up) : ease((s - d.to) / d.down));
+const grow = (b: BBox, r: number): BBox => ({ minX: b.minX - r, minY: b.minY - r, maxX: b.maxX + r, maxY: b.maxY + r });
+
+/** Where segments a→b and p→q cross, as shares of each. */
+function meet(a: Vec2, b: Vec2, p: Vec2, q: Vec2): [number, number] | null {
+  const rx = b.x - a.x, ry = b.y - a.y, wx = q.x - p.x, wy = q.y - p.y, k = rx * wy - ry * wx;
+  if (k === 0) return null;
+  const t = ((p.x - a.x) * wy - (p.y - a.y) * wx) / k, u = ((p.x - a.x) * ry - (p.y - a.y) * rx) / k;
+  return t >= 0 && t <= 1 && u >= 0 && u <= 1 ? [t, u] : null;
+}
+
+function cuttingsOf(city: City): Cuttings {
+  let c = cache.get(city);
+  if (c) return c;
+  c = { dips: new Map(), pieces: new Map(), fine: new Map() };
+  cache.set(city, c);
+  const roads = new SpatialGrid<GEdge>(city.size, CELL), plots = new SpatialGrid<Plot>(city.size, CELL), rail = new SpatialGrid<RailEdge>(city.size, CELL);
+  for (const e of city.roads.edges) roads.insert(e, bbox(e.pts));
+  for (const p of city.plots) if (p.type !== 'gap_site' && p.type !== 'car_park') plots.insert(p, bbox(p.footprint));
+  for (const e of city.rail.edges) if (!e.tunnel) rail.insert(e, bbox(e.pts));
+  const node = new Map(city.rail.nodes.map((n) => [n.id, n]));
+  for (const e of [...city.rail.edges].sort((a, b) => a.id - b.id)) {
+    if (e.tunnel || e.bridge) continue;
+    const over: { s: number; road: GEdge; at: number; half: number }[] = [];
+    let len = 0;
+    /** Where the railway has to be on the ground: no dip reaches further than these. */
+    const level: number[] = [];
+    for (let i = 1; i < e.pts.length; i++) {
+      const a = e.pts[i - 1], b = e.pts[i], l = dist(a, b);
+      for (const r of [...roads.query(grow(bbox([a, b]), 1))].sort((p, q) => p.id - q.id)) {
+        let along = 0;
+        for (let j = 1; j < r.pts.length; j++) {
+          const p = r.pts[j - 1], q = r.pts[j], m = dist(p, q), hit = meet(a, b, p, q);
+          if (hit) {
+            const s = len + hit[0] * l, sin = Math.abs((b.x - a.x) * (q.y - p.y) - (b.y - a.y) * (q.x - p.x)) / (l * m);
+            if (r.bridge) over.push({ s, road: r, at: along + hit[1] * m, half: (r.width / 2 + reach[r.cls] + 1) / Math.max(sin, 0.3) });
+            else level.push(s);
+          }
+          along += m;
+        }
+      }
+      len += l;
+    }
+    if (!over.length) continue;
+    const ends = [node.get(e.a)?.station ? STATION : 0, node.get(e.b)?.station ? STATION : 0];
+    for (let s = 0; s <= len; s += STEP) {
+      const p = pointAtChainage(e.pts, s).pt;
+      if (city.water.some((w) => pointInPolygon(p, w.polygon))) level.push(s - WATER + CROSSING, s + WATER - CROSSING);
+    }
+    const dips: Dip[] = [];
+    for (const o of over) {
+      const from = o.s - o.half, to = o.s + o.half;
+      let lo = ends[0], hi = len - ends[1];
+      for (const s of level) if (s <= o.s) lo = Math.max(lo, s + CROSSING); else hi = Math.min(hi, s - CROSSING);
+      const up = Math.min(RAMP_MOST, from - lo), down = Math.min(RAMP_MOST, hi - to);
+      if (up < RAMP_LEAST || down < RAMP_LEAST) continue;
+      let high = -Infinity;
+      for (let k = 0; k <= 8; k++) high = Math.max(high, bedAt(city, e, from + ((to - from) * k) / 8));
+      let under = Infinity;
+      for (let k = -2; k <= 2; k++) under = Math.min(under, deckAt(city, o.road.pts, o.at + k * 2));
+      const deep = high - under + HEADROOM;
+      if (deep <= 0.1) continue;
+      for (const bank of BANKS) {
+        const dip: Dip = { from, to, deep, up, down, bank };
+        if (!clear(city, e, dip, roads, plots, rail)) continue;
+        dips.push(dip);
+        break;
+      }
+    }
+    if (!dips.length) continue;
+    c.dips.set(e.id, dips);
+    pieces(city, c, e, dips);
+  }
+  return c;
+}
+
+/** Whether a dip's banks stay clear of everything beside the railway. */
+function clear(city: City, e: RailEdge, d: Dip, roads: SpatialGrid<GEdge>, plots: SpatialGrid<Plot>, rail: SpatialGrid<RailEdge>): boolean {
+  for (let s = d.from - d.up; s <= d.to + d.down; s += STEP) {
+    const deep = depthOf(d, s);
+    if (deep < 0.05) continue;
+    const { pt: p, dir } = pointAtChainage(e.pts, s), bed = bedAt(city, e, s);
+    // on a hillside the upper bank goes further up
+    let rise = 0;
+    for (const k of [1, -1]) for (const m of [1, 1.5]) {
+      const off = k * m * (FLOOR + deep * d.bank);
+      rise = Math.max(rise, uncut(city, { x: p.x - dir.y * off, y: p.y + dir.x * off }) - bed);
+    }
+    if (rise > RISE) return false;
+    const wide = FLOOR + (deep + rise) * d.bank, near = grow(bbox([p]), wide + 20);
+    for (const q of plots.query(near)) if (pointInPolygon(p, q.footprint) || projectToPolyline([...q.footprint, q.footprint[0]], p).dist < wide + WALL) return false;
+    for (const r of roads.query(near)) if (!r.bridge && projectToPolyline(r.pts, p).dist < r.width / 2 + reach[r.cls] + wide + KERB) return false;
+    for (const o of rail.query(near)) if (o !== e && projectToPolyline(o.pts, p).dist < wide + TRACK) return false;
+    for (const w of city.water) {
+      if (pointInPolygon(p, w.polygon) || projectToPolyline([...w.polygon, w.polygon[0]], p).dist < wide + GROUND_STEP * 1.5) return false;
+    }
+  }
+  return true;
+}
+
+/** Half the flat top of the railway's bed (m): it is level across, on the higher side's ground. */
+export const RAIL_BED = 1.6;
+/** The height the railway's bed is on, before any dip, `s` metres along. */
+function bedAt(city: City, e: RailEdge, s: number): number {
+  const { pt, dir } = pointAtChainage(e.pts, s);
+  let z = uncut(city, pt);
+  for (const k of [RAIL_BED, -RAIL_BED]) z = Math.max(z, uncut(city, { x: pt.x - dir.y * k, y: pt.y + dir.x * k }));
+  return z;
+}
+
+function pieces(city: City, c: Cuttings, e: RailEdge, dips: Dip[]): void {
+  for (const d of dips) {
+    let a: { p: Vec2; z: number } | null = null;
+    const n = Math.ceil((d.to + d.down - d.from + d.up) / STEP);
+    for (let k = 0; k <= n; k++) {
+      const s = d.from - d.up + ((d.to + d.down - d.from + d.up) * k) / n, p = pointAtChainage(e.pts, s).pt;
+      const b = { p, z: bedAt(city, e, s) - depthOf(d, s) - UNDER };
+      if (a) {
+        const piece: Piece = { a: a.p, b: p, za: a.z, zb: b.z, bank: d.bank };
+        const box = grow(bbox([a.p, p]), FLOOR + (d.deep + 2 * RISE) * d.bank);
+        for (let i = Math.floor(box.minX / GROUND_STEP); i <= Math.floor(box.maxX / GROUND_STEP); i++) {
+          for (let j = Math.floor(box.minY / GROUND_STEP); j <= Math.floor(box.maxY / GROUND_STEP); j++) {
+            const l = c.pieces.get(key(i, j));
+            if (l) l.push(piece); else c.pieces.set(key(i, j), [piece]);
+          }
+        }
+      }
+      a = b;
+    }
+  }
+}
+
+/** `z`, or lower where a cutting is at p. */
+function carved(list: Piece[], p: Vec2, z: number): number {
+  for (const { a, b, za, zb, bank } of list) {
+    const dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy || 1;
+    const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2));
+    const h = za + (zb - za) * t + Math.max(0, dist(p, { x: a.x + dx * t, y: a.y + dy * t }) - FLOOR) / bank;
+    if (h < z) z = h;
+  }
+  return z;
+}
+
+/** The drawn ground at p, cuttings and all: the same from any viewpoint. */
+export function surfaceAt(city: City, p: Vec2): number {
+  const z = uncut(city, p), list = cuttingsOf(city).pieces.get(key(Math.floor(p.x / GROUND_STEP), Math.floor(p.y / GROUND_STEP)));
+  return list ? carved(list, p, z) : z;
+}
+/** How far the ground at p has been cut down (m). */
+export const cutAt = (city: City, p: Vec2): number => uncut(city, p) - surfaceAt(city, p);
+
+/** The heights of a cell of the world's ground grid that a cutting goes through, (FINE + 1) each way in rows; else null. */
+export function fineCell(city: City, i: number, j: number): Float32Array | null {
+  const c = cuttingsOf(city), k = key(i, j), list = c.pieces.get(k);
+  if (!list) return null;
+  let out = c.fine.get(k);
+  if (out !== undefined) return out;
+  const z = new Float32Array((FINE + 1) * (FINE + 1));
+  const z00 = corner(city, i, j), z10 = corner(city, i + 1, j), z01 = corner(city, i, j + 1), z11 = corner(city, i + 1, j + 1);
+  let cut = false;
+  for (let v = 0; v <= FINE; v++) for (let u = 0; u <= FINE; u++) {
+    const flat = inCell(u / FINE, v / FINE, z00, z10, z01, z11);
+    const h = carved(list, { x: (i + u / FINE) * GROUND_STEP, y: (j + v / FINE) * GROUND_STEP }, flat);
+    if (h < flat) cut = true;
+    z[v * (FINE + 1) + u] = h;
+  }
+  out = cut ? z : null;
+  c.fine.set(k, out);
+  return out;
+}
+
+/** How far a railway edge has dipped below the ground `s` metres along it (m). */
+export function dipAt(city: City, e: RailEdge, s: number): number {
+  let deep = 0;
+  for (const d of cuttingsOf(city).dips.get(e.id) ?? []) deep = Math.max(deep, depthOf(d, s));
+  return deep;
+}
+/** The crossings that have a cutting, for checks: by railway edge. */
+export const dipsOf = (city: City): ReadonlyMap<number, readonly Dip[]> => cuttingsOf(city).dips;

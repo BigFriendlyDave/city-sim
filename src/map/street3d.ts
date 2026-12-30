@@ -12,6 +12,7 @@ import { Builder, carriageways, centreLine, crossingGaps, lerp, mid, ribbon, unj
 import type { Square } from './roads3d';
 import { makeKit, PLAIN_V, SIGN_ASPECT, WINDOW } from './textures';
 import type { Hold, Kit } from './textures';
+import { bridgeMeshes } from './bridges3d';
 import { trackMeshes } from './tracks3d';
 import { shopMeshes } from './shops3d';
 
@@ -428,12 +429,19 @@ export function sceneToObject(THREE: Three, scene: Scene, kit?: Kit, on: string 
 
   // ground
   {
-    const { x0, y0, step, n, z } = scene.ground;
-    const b = new Builder();
+    const { x0, y0, step, n, z, fine = [] } = scene.ground;
+    const b = new Builder(), finer = new Set(fine.map((f) => f.j * n + f.i));
     for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) b.vert(x0 + i * step, y0 + j * step, z[j * n + i], x0 + i * step - origin.x, y0 + j * step - origin.y);
     for (let j = 0; j + 1 < n; j++) for (let i = 0; i + 1 < n; i++) {
       const a = j * n + i;
-      b.quad(0, a, a + 1, a + n + 1, a + n);
+      if (!finer.has(a)) b.quad(0, a, a + 1, a + n + 1, a + n);
+    }
+    for (const f of fine) {
+      const w = Math.round(Math.sqrt(f.z.length)), ids = [...f.z].map((h, k) => {
+        const x = x0 + (f.i + (k % w) / (w - 1)) * step, y = y0 + (f.j + Math.floor(k / w) / (w - 1)) * step;
+        return b.vert(x, y, h, x - origin.x, y - origin.y);
+      });
+      for (let v = 0; v + 1 < w; v++) for (let u = 0; u + 1 < w; u++) { const a = v * w + u; b.quad(0, ids[a], ids[a + 1], ids[a + w + 1], ids[a + w]); }
     }
     const m = new THREE.Mesh(b.build(THREE), mats.plain('#62804a', { surface: 'grass' }));
     m.userData = { kind: 'ground' };
@@ -509,7 +517,7 @@ export function sceneToObject(THREE: Three, scene: Scene, kit?: Kit, on: string 
   }
 
   // rail and tram lines
-  const tracks = trackMeshes(THREE, mats, scene, sq);
+  const tracks = [...trackMeshes(THREE, mats, scene, sq), ...bridgeMeshes(THREE, mats, scene, sq)];
   if (tracks.length) root.add(...tracks);
 
   // buildings

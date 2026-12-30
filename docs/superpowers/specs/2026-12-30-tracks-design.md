@@ -14,3 +14,8 @@ when a scene is drawn. Chosen: 2. The city, its version, journeys and cases do n
 3. A platform and name board at each surface station; poles and overhead wires for the trams.
 
 Not included: trains and trams themselves, a second railway track, any change to the map. Speed is checked at each step.
+
+**As built, step 2.** `src/street/deck.ts`: a deck runs from the ground at one end to the ground at the other, arched over
+water and ground in between (it was flat at its higher end, with a step of up to 8 m at the other). `src/street/cuttings.ts`:
+27 of the 39 crossings in the reference city get a cutting; the rest are too near a station, a street or a junction, and
+the railway is hidden inside the bridge there. `src/street/ground.ts` holds the plain ground both are worked out from.

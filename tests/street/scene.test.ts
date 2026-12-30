@@ -195,7 +195,8 @@ describe('buildScene (seed 1 at 15000)', () => {
       for (let i = 0; i < r.pts.length; i++) {
         for (const w of s.water) if (pointInPolygon(r.pts[i], w.polygon)) { expect(r.z[i]).toBeGreaterThan(w.level); checked++; }
       }
-      expect(new Set(r.z).size).toBe(1);
+      // no steeper than a street
+      for (let i = 1; i < r.pts.length; i++) expect(Math.abs(r.z[i] - r.z[i - 1])).toBeLessThanOrEqual(0.25 * Math.hypot(r.pts[i].x - r.pts[i - 1].x, r.pts[i].y - r.pts[i - 1].y) + 1e-6);
     }
     expect(extra.length + all.length).toBeGreaterThan(0);
     console.log(`bridge points above water checked: ${checked}`);

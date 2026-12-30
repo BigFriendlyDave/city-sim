@@ -4,7 +4,7 @@ import type { Vec2 } from '../../src/core/geom';
 import { generateCity } from '../../src/gen/city';
 import { heightAt } from '../../src/gen/terrain';
 import type { City } from '../../src/model/types';
-import { deckHeight } from '../../src/street/deck';
+import { deckAt } from '../../src/street/deck';
 import { buildScene } from '../../src/street/scene';
 import type { Scene, Viewpoint } from '../../src/street/types';
 import { EYE_HEIGHT, labelPlots, placeLabel, viewpointAt, viewpointFacing } from '../../src/street/walk';
@@ -43,6 +43,11 @@ function bilinear(s: Scene, p: Vec2): number | null {
   if (fx < 0 || fy < 0 || fx > n - 1 || fy > n - 1) return null;
   const i = Math.min(n - 2, Math.floor(fx)), j = Math.min(n - 2, Math.floor(fy));
   const u = fx - i, v = fy - j;
+  const fine = s.ground.fine?.find((f) => f.i === i && f.j === j);
+  if (fine) {
+    const w = Math.sqrt(fine.z.length) - 1, a = Math.min(w - 1, Math.floor(u * w)), b = Math.min(w - 1, Math.floor(v * w)), k = b * (w + 1) + a;
+    return Math.min(fine.z[k], fine.z[k + 1], fine.z[k + w + 1], fine.z[k + w + 2]);
+  }
   return z[j * n + i] * (1 - u) * (1 - v) + z[j * n + i + 1] * u * (1 - v) + z[(j + 1) * n + i] * (1 - u) * v + z[(j + 1) * n + i + 1] * u * v;
 }
 
@@ -92,15 +97,17 @@ describe('bridge decks clear the water', () => {
       let checked = 0;
       cs.bridgeVps.forEach((v, k) => {
         const e = cs.city.roads.edges.find((q) => q.id === v.edgeId)!;
-        expect(v.z).toBeCloseTo(deckHeight(cs.city, e.pts) + EYE_HEIGHT, 6);
+        expect(v.z).toBeCloseTo(deckAt(cs.city, e.pts, v.s) + EYE_HEIGHT, 6);
         const s = cs.scenes[k];
-        const road = s.roads.find((r) => r.pts === e.pts)!;
-        expect(road.z[0]).toBeCloseTo(v.z - EYE_HEIGHT, 6);
+        const road = s.roads.find((r) => r.bridge && r.pts[0] === e.pts[0] && r.pts[r.pts.length - 1] === e.pts[e.pts.length - 1])!;
+        expect(road.z[0]).toBeCloseTo(deckAt(cs.city, e.pts, 0), 6);
+        // over the banks it is still climbing
+        const least = (pts: Vec2[], p: Vec2): number => (Math.min(Math.hypot(p.x - pts[0].x, p.y - pts[0].y), Math.hypot(p.x - pts[pts.length - 1].x, p.y - pts[pts.length - 1].y)) < 12 ? 0 : 1);
         for (const r of s.roads) if (r.bridge) r.pts.forEach((p, i) => {
-          for (const w of s.water) if (pointInPolygon(p, w.polygon)) { expect(r.z[i]).toBeGreaterThanOrEqual(w.level + 1.0); checked++; }
+          for (const w of s.water) if (pointInPolygon(p, w.polygon)) { expect(r.z[i]).toBeGreaterThan(w.level + least(r.pts, p)); checked++; }
         });
         for (const l of s.lines) if (l.kind === 'rail') l.pts.forEach((p, i) => {
-          for (const w of s.water) if (pointInPolygon(p, w.polygon)) { expect(l.z[i]).toBeGreaterThanOrEqual(w.level + 1.0 - 1e-6); checked++; }
+          for (const w of s.water) if (pointInPolygon(p, w.polygon)) { expect(l.z[i]).toBeGreaterThan(w.level + least(l.pts, p) - 1e-6); checked++; }
         });
       });
       console.log(`${cs.name}: ${cs.bridgeVps.length} bridges, ${checked} deck points over water checked`);

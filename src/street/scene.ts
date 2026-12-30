@@ -3,7 +3,9 @@ import type { BBox, Vec2 } from '../core/geom';
 import { SpatialGrid } from '../core/spatial';
 import { heightAt } from '../gen/terrain';
 import type { City, GEdge, Plot, RailEdge, RailNode, RoadClass, TransitMode, WaterBody } from '../model/types';
-import { CUT_BELOW_BANK, deckHeight, waterInfo } from './deck';
+import { RAIL_BED, cutAt, dipAt, fineCell, surfaceAt } from './cuttings';
+import { CUT_BELOW_BANK, deckAt, waterInfo } from './deck';
+import { GROUND_STEP, ground, overCell, uncut } from './ground';
 import { furnitureOf } from './furniture';
 import { fences, trees } from './greenery';
 import type { World } from './greenery';
@@ -19,7 +21,6 @@ import { passagesOf } from './passages';
 import { dcos, dsin } from '../core/dmath';
 
 export const SCENE_RADIUS = 250;
-const GROUND_STEP = 10;
 /** A step arrow lies this far above the ground. */
 const ARROW_LIFT = 0.12;
 const CELL = 100;
@@ -39,8 +40,9 @@ const WAY_CLEAR = 0.8;
 /** How far above its heights a carriageway and a pavement are drawn (m), and the least either may stand above the ground. */
 export const ROAD_LIFT = 0.1, PAVEMENT_LIFT = ROAD_LIFT + 0.12;
 const CLEARANCE = 0.05;
-/** From the middle of the railway to the edge of its bed's flat top and to its foot (m). */
-export const RAIL_BED = 1.6, RAIL_FOOT = 2.3;
+export { RAIL_BED };
+/** From the middle of the railway to its bed's foot (m). */
+export const RAIL_FOOT = 2.3;
 /** From the middle of the street to the middle of each tram track, and to its outer rail (m). */
 export const TRAM_TRACK = 1.5, TRAM_REACH = TRAM_TRACK + 0.72;
 /** Trams take a corner in a curve that starts this far before it (m), where the street turns more than this (its cosine). */
@@ -170,7 +172,6 @@ export const worldOf = (city: City): World => ctxOf(city).world;
 /** On a slope that needs a taller footing than this (m), an awning would hang too low at one end or too high at the other. */
 const AWNING_STEEP = 0.5;
 
-const ground = (city: City, p: Vec2): number => heightAt(city.terrain, p.x, p.y);
 const overlaps = (a: BBox, b: BBox): boolean => a.minX <= b.maxX && a.maxX >= b.minX && a.minY <= b.maxY && a.maxY >= b.minY;
 const centroid = (f: Vec2[]): Vec2 => {
   let x = 0, y = 0;
@@ -210,6 +211,12 @@ function resample(pts: Vec2[], box: BBox, maxStep: number): Vec2[] {
     out.push(b);
   }
   return out;
+}
+
+/** How far along a line each of its points is. */
+function chainages(pts: Vec2[]): number[] {
+  let s = 0;
+  return pts.map((p, i) => (s += i ? dist(pts[i - 1], p) : 0));
 }
 
 /** Sutherland-Hodgman: a polygon (convex or not) clipped to an axis-aligned box. */
@@ -277,36 +284,6 @@ function drawnHeight(city: City, g: Scene['ground'], p: Vec2): number {
   const u = fx - i, v = fy - j;
   const z00 = z[j * n + i], z10 = z[j * n + i + 1], z01 = z[(j + 1) * n + i], z11 = z[(j + 1) * n + i + 1];
   return overCell(h, u, v, z00, z10, z01, z11);
-}
-
-/** `h`, or higher where a ground cell with these corners is drawn above it at (u, v). */
-function overCell(h: number, u: number, v: number, z00: number, z10: number, z01: number, z11: number): number {
-  const bil = z00 + u * (z10 - z00) + v * (z01 - z00) + u * v * (z11 - z10 - z01 + z00);
-  const tri = u >= v ? z00 + u * (z10 - z00) + v * (z11 - z10) : z00 + u * (z11 - z01) + v * (z01 - z00);
-  if (bil > h) h = bil;
-  if (tri > h) h = tri;
-  return h;
-}
-
-/** The world grid's ground heights as the mesh stores them, kept as they are asked for. */
-const corners = new WeakMap<City, Map<number, number>>();
-function corner(city: City, known: Map<number, number>, i: number, j: number): number {
-  const key = i * 1e6 + j;
-  let z = known.get(key);
-  if (z === undefined) { z = Math.fround(heightAt(city.terrain, i * GROUND_STEP, j * GROUND_STEP)); known.set(key, z); }
-  return z;
-}
-
-/**
- * The drawn ground at p, from the one cell of the world grid around it, as every scene's ground mesh has it (water cuts
- * apart): the same from any viewpoint, also beyond a scene's own grid.
- */
-function surfaceAt(city: City, p: Vec2): number {
-  let known = corners.get(city);
-  if (!known) { known = new Map(); corners.set(city, known); }
-  const fx = p.x / GROUND_STEP, fy = p.y / GROUND_STEP;
-  const i = Math.floor(fx), j = Math.floor(fy);
-  return overCell(ground(city, p), fx - i, fy - j, corner(city, known, i, j), corner(city, known, i + 1, j), corner(city, known, i, j + 1), corner(city, known, i + 1, j + 1));
 }
 
 /** Distance from the segment a→b to the rectangle |u| ≤ half, 0 ≤ v ≤ depth, in the rectangle's own axes. */
@@ -425,9 +402,8 @@ type Profile = Pick<SceneRoad, 'pts' | 'z' | 'edgeZ' | 'kerbZ'>;
 
 /** A road's points, with one at least every ROAD_STEP inside `grid`, and its heights: centre, edges and kerbs. */
 function profileOf(city: City, e: GEdge, grid: BBox, surface: (p: Vec2) => number, ends?: Ends): Profile {
-  const pts = e.bridge ? e.pts : resample(e.pts, grid, ROAD_STEP);
-  const dk = e.bridge ? deckHeight(city, e.pts) : 0;
-  const z = pts.map((p) => (e.bridge ? dk : surface(p)));
+  const pts = resample(e.pts, grid, ROAD_STEP);
+  const z = e.bridge ? chainages(pts).map((s) => deckAt(city, e.pts, s)) : pts.map((p) => surface(p));
   const pavement = PAVEMENT[e.cls];
   const sides = (off: number): { left: number[]; right: number[] } => ({ left: edgeHeights(pts, z, off, surface, ends), right: edgeHeights(pts, z, -off, surface, ends) });
   const half = e.width / 2, out = half + pavement;
@@ -554,6 +530,13 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     }
   }
 
+  // the cells a cutting goes through are drawn finer
+  const fine: Scene['ground']['fine'] = [];
+  for (let j = 0; j + 1 < n; j++) for (let i = 0; i + 1 < n; i++) {
+    const cell = fineCell(city, x0 / GROUND_STEP + i, y0 / GROUND_STEP + j);
+    if (cell) fine.push({ i, j, z: cell });
+  }
+
   const surface = (p: Vec2): number => surfaceAt(city, p);
 
   // buildings
@@ -622,16 +605,19 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
   const lines: SceneLine[] = [];
   for (const e of [...ctx.rail.query(box)].sort((a, b) => a.id - b.id)) {
     if (e.tunnel || !overlaps(boxOf(e.pts), box)) continue;
-    const dk = e.bridge ? deckHeight(city, e.pts) : 0;
     for (const run of clipRuns(e.pts, c, radius)) {
-      const pts = e.bridge ? run : resample(run, grid, ROAD_STEP);
-      const flat = pts.map((p) => (e.bridge ? dk : surface(p)));
-      const beside = (off: number): number[] => (e.bridge ? flat : edgeHeights(pts, flat, off, surface));
-      const bed = [beside(RAIL_BED), beside(-RAIL_BED)];
+      const pts = resample(run, grid, ROAD_STEP);
       let from = 0;
       for (let i = 1; e.pts[i - 1] !== run[0]; i++) from += dist(e.pts[i - 1], e.pts[i]);
+      const along = chainages(pts).map((s) => from + s);
+      const flat = pts.map((p, i) => (e.bridge ? deckAt(city, e.pts, along[i]) : uncut(city, p)));
+      const beside = (off: number): number[] => (e.bridge ? flat : edgeHeights(pts, flat, off, (p) => uncut(city, p)));
+      /** The ground at the foot of its bed, down in a cutting too. */
+      const foot = (off: number): number[] => (e.bridge ? flat : edgeHeights(pts, flat, off, surface));
+      const bed = [beside(RAIL_BED), beside(-RAIL_BED)];
+      const dip = along.map((s) => dipAt(city, e, s));
       // level across, on the higher side's ground
-      lines.push({ kind: 'rail', pts, z: flat.map((h, i) => Math.max(h, bed[0][i], bed[1][i])), sides: { left: beside(RAIL_FOOT), right: beside(-RAIL_FOOT) }, from });
+      lines.push({ kind: 'rail', pts, z: flat.map((h, i) => Math.max(h, bed[0][i], bed[1][i]) - dip[i]), sides: { left: foot(RAIL_FOOT), right: foot(-RAIL_FOOT) }, from, ...(e.bridge ? { bridge: true as const } : {}) });
     }
   }
   const transit = city.transit;
@@ -689,5 +675,5 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     }
   }
 
-  return { centre: { x: c.x, y: c.y }, radius, ground: { x0, y0, step: GROUND_STEP, n, z }, buildings, roads, lines, water, markers, trees: trees(ctx.world, c, radius), fences: runs, lamps, cars, benches, bins };
+  return { centre: { x: c.x, y: c.y }, radius, ground: { x0, y0, step: GROUND_STEP, n, z, fine }, buildings, roads, lines, water, markers, trees: trees(ctx.world, c, radius).filter((t) => cutAt(city, t.at) < 0.3), fences: runs, lamps, cars, benches, bins };
 }
