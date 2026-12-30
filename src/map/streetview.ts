@@ -232,7 +232,7 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
       tick = window.setTimeout(() => {
         if (closed) return;
         const was = trams.shown().length;
-        trams.place(tramTime(), { x: camera.position.x, y: camera.position.z });
+        trams.place(tramTime(), { x: camera.position.x, y: camera.position.z, z: camera.position.y });
         if (trams.inView(camera) || trams.shown().length !== was) schedule(); else runTrams();
       }, TRAM_LOOK);
     };
@@ -374,7 +374,7 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
       // the same size to the eye from anywhere, up to its full size
       pin.scale.setScalar(Math.min(1, camera.position.distanceTo(pin.position) / 14));
       camera.updateMatrixWorld();
-      trams.place(tramTime(), { x: camera.position.x, y: camera.position.z });
+      trams.place(tramTime(), { x: camera.position.x, y: camera.position.z, z: camera.position.y });
       renderer.render(scene3, camera);
       const where = whereabouts(city.size, cur.pos, heading);
       if (whereEl.textContent !== where) whereEl.textContent = where;
@@ -395,7 +395,7 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
       if (group) { scene3.remove(group); disposeObject(group); }
       group = next;
       scene3.add(group);
-      trams.street(sc.lines);
+      trams.street(sc);
       light.at(cur.pos.x, cur.z, cur.pos.y);
       plotIds = sc.buildings.map((b) => b.plotId);
       cars = sc.cars;

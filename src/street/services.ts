@@ -1,42 +1,59 @@
-// Where every tram is at a moment. It follows from the city and the time (in seconds, from any start) alone.
-import { dist } from '../core/geom';
+// Where every tram and train is at a moment. It follows from the city and the time (in seconds, from any start) alone.
+import { dist, projectToPolyline } from '../core/geom';
 import type { Vec2 } from '../core/geom';
-import type { City, TransitRoute } from '../model/types';
-import { TRAM_TRACK, rounded } from './scene';
+import { deriveSeed, makeRng } from '../core/rng';
+import type { City, TransitRoute, TransitStop } from '../model/types';
+import { platformOf } from './platforms';
+import { TRAM_TRACK, rounded, worldOf } from './scene';
 
-/** A tram is this many sections of this length, end to end (m). */
-export const SECTIONS = 3, SECTION = 7;
-const HALF = (SECTIONS * SECTION) / 2;
-/** It stands with its front this far short of the junction that the stop is at (m), for this long at most (s). */
-const SHORT = 2, DWELL = 15;
+/**
+ * What runs: so many sections of a length, end to end, `side` to the left of the line's middle; it waits this long at
+ * most (m, s).
+ */
+export const KIND = {
+  tram: { sections: 3, length: 7, side: TRAM_TRACK, wait: 15 },
+  rail: { sections: 3, length: 17, side: 0, wait: 25 },
+} as const;
+export type Kind = keyof typeof KIND;
+const halfOf = (k: Kind): number => (KIND[k].sections * KIND[k].length) / 2;
+/** A tram stands with its front this far short of the junction that the stop is at (m). */
+const SHORT = 2;
 /** How fast it gathers speed and brakes (m/s2). */
 const PULL = 1;
 /** It takes this long to come into being at one end of its route, and to go at the other (s). */
 const FADE = 2;
 /** Trams of two routes keep this clear of each other where they share a street or cross (m), if they can. */
 const CLEAR = 30;
+/** The railway is a single track. Trains keep their middles this far apart at every moment looked at (m), one every LOOK (s). */
+const APART = 130, LOOK = 4;
+/** If trains as often as journeys have them would meet, they run this much less often, and so on up to SELDOM (s). */
+const LESS = 300, SELDOM = 3600;
+/** So many moves are tried before a timetable is given up. */
+const STEPS = 800;
 
 /** One direction of a route: its line, the way it goes, and the places and times of its stops from its start. */
 export interface Service {
-  id: string; route: TransitRoute; way: 1 | -1; to: string;
+  id: string; kind: Kind; route: TransitRoute; way: 1 | -1; to: string;
   /** The street's middle, in this direction, and how far along it each point is. */
   pts: Vec2[]; along: number[];
   /** Per stop: where the tram's middle stands (m along), and when it comes and goes (s). */
   stops: { s: number; from: number; till: number }[];
   /** From one tram to the next, and when the first leaves (s). */
   every: number; phase: number;
+  /** A railway's track, by its pieces: the edge each is of, how far along that it starts, and whether it goes against it; null in a tunnel. */
+  track: ({ edge: number; from: number; back: boolean } | null)[] | null;
 }
-/** A tram: its middle is `s` along its line; `there` is 1, or less while it comes into being or goes. */
+/** A tram or train: its middle is `s` along its line; `there` is 1, or less while it comes into being or goes. */
 export interface Running { service: Service; id: string; s: number; there: number }
 
-const caches = new WeakMap<City, Service[]>();
+const caches = new WeakMap<City, Service[]>(), railways = new WeakMap<City, Service[]>();
 
-/** The point `s` along a line, and which way it goes there (a unit vector). */
-export function placeOn(v: { pts: Vec2[]; along: number[] }, s: number): { at: Vec2; dir: Vec2 } {
+/** The point `s` along a line, which way it goes there (a unit vector), and on which of its pieces that is. */
+export function placeOn(v: { pts: Vec2[]; along: number[] }, s: number): { at: Vec2; dir: Vec2; piece: number } {
   let lo = 0, hi = v.pts.length - 2;
   while (lo < hi) { const m = (lo + hi + 1) >> 1; if (v.along[m] <= s) lo = m; else hi = m - 1; }
   const a = v.pts[lo], b = v.pts[lo + 1], l = v.along[lo + 1] - v.along[lo] || 1, dir = { x: (b.x - a.x) / l, y: (b.y - a.y) / l }, t = s - v.along[lo];
-  return { at: { x: a.x + dir.x * t, y: a.y + dir.y * t }, dir };
+  return { at: { x: a.x + dir.x * t, y: a.y + dir.y * t }, dir, piece: lo };
 }
 
 /** How far it has gone after `t` seconds of a ride of `d` metres in `T` seconds: away, along, and gently to a stop. */
@@ -50,8 +67,45 @@ function ridden(d: number, T: number, t: number): number {
   return (top * up) / 2 + top * (t - up);
 }
 
+/** Where along its line a train's middle stands at a station: half way along the platform, if that is on its line. */
+function besidePlatform(city: City, stop: TransitStop, pts: Vec2[], along: number[], node: number): number {
+  const f = stop.railNode === undefined ? null : platformOf(worldOf(city), stop.railNode);
+  if (!f) return along[node];
+  const mid = f.pts[Math.floor(f.pts.length / 2)];
+  let best = along[node], near = 1;
+  for (let i = 1; i < pts.length; i++) {
+    if (along[i] < along[node] - 120 || along[i - 1] > along[node] + 120) continue;
+    const pr = projectToPolyline([pts[i - 1], pts[i]], mid);
+    if (pr.dist < near) { near = pr.dist; best = along[i - 1] + pr.s; }
+  }
+  return best;
+}
+
+/** A stretch of track by its ends, to the millimetre or so: edges that meet can differ in the last digit. */
+const name = (a: Vec2, b: Vec2): string => [a.x, a.y, b.x, b.y].map((n) => Math.round(n * 500)).join();
+const pieces = new WeakMap<City, Map<string, NonNullable<Service['track']>[number]>>();
+function piecesOf(city: City, pts: Vec2[]): NonNullable<Service['track']> {
+  let all = pieces.get(city);
+  if (!all) { all = allPieces(city); pieces.set(city, all); }
+  return pts.slice(1).map((p, i) => all.get(name(pts[i], p)) ?? null);
+}
+function allPieces(city: City): Map<string, NonNullable<Service['track']>[number]> {
+  const all = new Map<string, NonNullable<Service['track']>[number]>();
+  for (const e of city.rail.edges) {
+    let s = 0;
+    for (let i = 1; i < e.pts.length; i++) {
+      const a = e.pts[i - 1], b = e.pts[i], to = s + dist(a, b);
+      // a shared stretch is open if any edge along it is
+      if (!all.get(name(a, b))) { all.set(name(a, b), e.tunnel ? null : { edge: e.id, from: s, back: false }); all.set(name(b, a), e.tunnel ? null : { edge: e.id, from: to, back: true }); }
+      s = to;
+    }
+  }
+  return all;
+}
+
 function serviceOf(city: City, r: TransitRoute, way: 1 | -1): Service {
-  const pts = rounded(r.track);
+  const kind: Kind = r.mode === 'rail' ? 'rail' : 'tram', HALF = halfOf(kind);
+  const pts = kind === 'tram' ? rounded(r.track) : r.track.filter((p, i) => !i || dist(p, r.track[i - 1]) > 1e-6);
   const ids = [...r.stopIds], minutes = [...r.minutes];
   if (way < 0) { pts.reverse(); ids.reverse(); minutes.reverse(); }
   const along = [0];
@@ -68,27 +122,34 @@ function serviceOf(city: City, r: TransitRoute, way: 1 | -1): Service {
       else if (dist(pts[best], at) < 12 && along[j] - along[best] > 40) break;
     }
     i = best;
-    const s = Math.max(HALF, Math.min(total - HALF, along[best] - SHORT - HALF)), ride = k ? minutes[k - 1] * 60 : 0;
-    const wait = Math.min(DWELL, k ? ride / 4 : DWELL);
+    const beside = kind === 'rail' ? besidePlatform(city, places.get(id)!, pts, along, best) : along[best] - SHORT - HALF;
+    const s = Math.max(HALF, Math.min(total - HALF, beside)), ride = k ? minutes[k - 1] * 60 : 0;
+    const wait = Math.min(KIND[kind].wait, k ? ride / 4 : KIND[kind].wait);
     const from = k ? stops[k - 1].from + ride : 0;
 
     stops.push({ s: Math.max(s, k ? stops[k - 1].s : 0), from, till: from + wait });
   });
-  return { id: `${r.id}${way > 0 ? '>' : '<'}`, route: r, way, to: places.get(ids[ids.length - 1])!.name, pts, along, stops, every: r.headway * 60, phase: 0 };
+  return { id: `${r.id}${way > 0 ? '>' : '<'}`, kind, route: r, way, to: places.get(ids[ids.length - 1])!.name, pts, along, stops, every: r.headway * 60, phase: 0, track: kind === 'rail' ? piecesOf(city, pts) : null };
 }
 
-/** The trams of one service at a time. */
+/** The one that left `age` seconds ago. */
+function at(v: Service, age: number, n = 0): Running {
+  const end = v.stops[v.stops.length - 1].till;
+  let k = 0;
+  while (k + 1 < v.stops.length && age >= v.stops[k + 1].from) k++;
+  const here = v.stops[k], next = v.stops[k + 1];
+  const s = !next || age <= here.till ? here.s : here.s + ridden(next.s - here.s, next.from - here.till, age - here.till);
+  return { service: v, id: `${v.id}${n}`, s, there: Math.max(0, Math.min(1, age / FADE, (end - age) / FADE)) };
+}
+
+/** What runs on one service at a time. */
 export function runningOn(v: Service, t: number): Running[] {
   const out: Running[] = [], end = v.stops[v.stops.length - 1].till;
   // number n leaves at phase + n * every
   for (let n = Math.floor((t - v.phase) / v.every); ; n--) {
     const age = t - v.phase - n * v.every;
     if (age > end) break;
-    let k = 0;
-    while (k + 1 < v.stops.length && age >= v.stops[k + 1].from) k++;
-    const at = v.stops[k], next = v.stops[k + 1];
-    const s = !next || age <= at.till ? at.s : at.s + ridden(next.s - at.s, next.from - at.till, age - at.till);
-    out.push({ service: v, id: `${v.id}${n}`, s, there: Math.max(0, Math.min(1, age / FADE, (end - age) / FADE)) });
+    out.push(at(v, age, n));
   }
   return out;
 }
@@ -96,7 +157,7 @@ export function runningOn(v: Service, t: number): Running[] {
 /** Where a tram's middle is: on its own side of the street. */
 const middle = (r: Running): { at: Vec2; dir: Vec2 } => {
   const { at, dir } = placeOn(r.service, r.s);
-  return { at: { x: at.x + dir.y * TRAM_TRACK, y: at.y - dir.x * TRAM_TRACK }, dir };
+  return { at: { x: at.x + dir.y * KIND[r.service.kind].side, y: at.y - dir.x * KIND[r.service.kind].side }, dir };
 };
 
 /** Every tram service, timed so that routes keep out of each other's way. */
@@ -127,5 +188,69 @@ export function tramServices(city: City): Service[] {
       out.push(v);
     }
   }
+  return out;
+}
+
+/** Whether two services would have trains too close, by how much later the first leaves than the second (in LOOKs, below `n`). */
+function clashes(a: (Vec2 | null)[], b: (Vec2 | null)[], n: number): Uint8Array {
+  const out = new Uint8Array(n);
+  // the second's places by squares, so that each is held against its neighbours only
+  const squares = new Map<number, number[]>(), square = (x: number, y: number): number => Math.floor(x / APART) * 4096 + Math.floor(y / APART);
+  b.forEach((p, k) => { if (p) { const q = square(p.x, p.y), l = squares.get(q); if (l) l.push(k); else squares.set(q, [k]); } });
+  a.forEach((p, k) => {
+    if (p) for (const dx of [-APART, 0, APART]) for (const dy of [-APART, 0, APART]) for (const j of squares.get(square(p.x + dx, p.y + dy)) ?? []) {
+      if (dist(p, b[j]!) < APART) out[(((j - k) % n) + n) % n] = 1;
+    }
+  });
+  return out;
+}
+
+/**
+ * Every train service, timed so that no two trains meet: both ways on every line, as often as that allows. If they cannot
+ * all be fitted in, as many as can be.
+ */
+export function trainServices(city: City): Service[] {
+  let out = railways.get(city);
+  if (out) return out;
+  out = [];
+  railways.set(city, out);
+  const routes = (city.transit?.routes ?? []).filter((r) => r.mode === 'rail' && r.stopIds.length >= 2);
+  const made = routes.flatMap((r) => [serviceOf(city, r, 1), serviceOf(city, r, -1)]).filter((v) => v.track!.some((t) => t !== null));
+  if (!made.length) return out;
+  /** Each one's places in the open from its start on, one every LOOK. */
+  const paths = made.map((v) => {
+    const path: (Vec2 | null)[] = [], end = v.stops[v.stops.length - 1].till;
+    for (let t = 0; t <= end; t += LOOK) { const p = placeOn(v, at(v, t).s); path.push(v.track![p.piece] ? p.at : null); }
+    return path;
+  });
+  const often = Math.min(...made.map((v) => v.every)) / LOOK, rng = makeRng(deriveSeed(city.seed, 'trains'));
+  let best: (number | null)[] = [], every = often;
+  for (; every <= SELDOM / LOOK; every += LESS / LOOK) {
+    const n = every, pair = made.map((_, i) => made.map((_, j) => (i === j ? null : clashes(paths[i], paths[j], n))));
+    if (pair.some((l) => l.some((c) => c !== null && c.every((x) => x === 1)))) continue; // these two meet whatever they do
+    const phases = made.map(() => rng.int(0, n - 1));
+    const meets = (i: number, k: number): number => pair[i].reduce((m, c, j) => m + (c ? c[(((k - phases[j]) % n) + n) % n] : 0), 0);
+    // one that meets another moves to when it meets the fewest, over and over
+    for (let step = 0; step < STEPS && !best.length; step++) {
+      const bad = made.map((_, i) => i).filter((i) => meets(i, phases[i]) > 0);
+      if (!bad.length) { best = phases; break; }
+      const i = bad[rng.int(0, bad.length - 1)];
+      let least = Infinity, times: number[] = [];
+      for (let k = 0; k < n; k++) { const m = meets(i, k); if (m < least) { least = m; times = [k]; } else if (m === least) times.push(k); }
+      phases[i] = times[rng.int(0, times.length - 1)];
+    }
+    if (best.length) break;
+  }
+  if (!best.length) {
+    // even so they would meet: each in turn, where it can be
+    every = SELDOM / LOOK;
+    made.forEach((_, i) => {
+      const c = best.map((_, j) => clashes(paths[i], paths[j], every));
+      let k = 0;
+      while (k < every && best.some((q, j) => q !== null && c[j][(((k - q) % every) + every) % every])) k++;
+      best.push(k < every ? k : null);
+    });
+  }
+  made.forEach((v, i) => { const q = best[i]; if (q !== null) { v.every = every * LOOK; v.phase = q * LOOK; out!.push(v); } });
   return out;
 }

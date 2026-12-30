@@ -20,3 +20,8 @@ that journeys use. Trams pause at stops and show their number and where they go;
 **Left out.** Buses, which could follow the same way.
 
 **Steps.** 1. Trams. 2. Trains. 3. Speed, the full tests and a final review.
+
+**As built, steps 1 and 2.** `src/street/services.ts` says where everything is at a time; `src/map/trams3d.ts` draws it.
+Trams keep the headway of journeys. Trains cannot: on a single track with trains both ways, the shortest interval at which
+none meet is searched for in 5-minute steps (35 minutes in the reference city, 20 in smaller ones), for every line alike.
+A train fades just before a bridge that its line is hidden in. Lines wholly in tunnels have none.

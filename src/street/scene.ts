@@ -631,7 +631,7 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
       const bed = [beside(RAIL_BED), beside(-RAIL_BED)];
       const dip = along.map((s) => dipAt(city, e, s));
       // level across, on the higher side's ground
-      lines.push({ kind: 'rail', pts, z: flat.map((h, i) => Math.max(h, bed[0][i], bed[1][i]) - dip[i]), sides: { left: foot(RAIL_FOOT), right: foot(-RAIL_FOOT) }, from, ...(e.bridge ? { bridge: true as const } : {}) });
+      lines.push({ kind: 'rail', pts, z: flat.map((h, i) => Math.max(h, bed[0][i], bed[1][i]) - dip[i]), sides: { left: foot(RAIL_FOOT), right: foot(-RAIL_FOOT) }, from, route: `${e.id}`, ...(e.bridge ? { bridge: true as const } : {}) });
     }
   }
   const transit = city.transit;

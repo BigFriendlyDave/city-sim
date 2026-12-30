@@ -112,7 +112,7 @@ export interface SceneRoad {
 /**
  * A railway or a tram street's pair of tracks. `z` is per point, the height its bed or the road there is drawn from, and
  * `sides` the same `RAIL_FOOT` or `TRAM_REACH` metres to the left (+normal) and right. `from` is how far along the whole
- * line it starts.
+ * line it starts, and `route` which: a tram route's id, or a railway edge's.
  */
 export interface SceneLine { kind: 'rail' | 'tram'; pts: Vec2[]; z: number[]; sides?: { left: number[]; right: number[] }; from?: number; bridge?: true; route?: string }
 /** `post`: where its post stands on the pavement, when `at` is in the road; `entrance`: an underground station's marker at its door; the building there is what is drawn. */

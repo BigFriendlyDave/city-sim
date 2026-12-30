@@ -12,7 +12,8 @@ import type { Kit } from './textures';
 /** From the middle of a track to the middle of each rail, and a rail's width (m). */
 const RAIL_AT = 0.7525, RAIL_W = 0.07;
 /** The tops of the stones, the sleepers, the rails and a crossing's boards above the line's own height (m). */
-const BED_TOP = 0.16, SLEEPER_TOP = 0.2, RAIL_TOP = 0.34, BOARD_TOP = 0.325;
+export const RAIL_TOP = 0.34;
+const BED_TOP = 0.16, SLEEPER_TOP = 0.2, BOARD_TOP = 0.325;
 const SLEEPER_GAP = 0.65, SLEEPER_LONG = 2.5, SLEEPER_WIDE = 0.25;
 /** Sleepers further than this from the middle of the scene are not told from the stones (m). */
 const SLEEPERS_TO = 150;
@@ -29,7 +30,7 @@ const share = (a: number[], b: number[], t: number): number[] => a.map((z, i) =>
 /** The least there must be between the railway and a road bridge over it for a train to go through (m). */
 const THROUGH = 4;
 /** Whether a point of a railway line is inside a road bridge that it does not dip under: it is hidden in there. */
-function decked(scene: Scene, l: SceneLine): ((p: Vec2, within?: number) => boolean) | undefined {
+export function decked(scene: Pick<Scene, 'roads'>, l: SceneLine): ((p: Vec2, within?: number) => boolean) | undefined {
   const decks = scene.roads.filter((r) => {
     if (!r.bridge || r.cls === 'footpath') return false;
     /** The deck's height at p. */

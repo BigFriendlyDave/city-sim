@@ -2,7 +2,7 @@
 // city, never from the viewpoint, and kept for it.
 import { bbox, dist, pointAtChainage, pointInPolygon, polylineLength, projectToPolyline } from '../core/geom';
 import type { BBox, Vec2 } from '../core/geom';
-import type { City, RailEdge } from '../model/types';
+import type { City, RailEdge, WaterBody } from '../model/types';
 import { RAIL_BED, dipAt } from './cuttings';
 import type { World } from './greenery';
 import { uncut } from './ground';
@@ -21,6 +21,13 @@ const ABOVE = 0.7, BELOW = 2.5;
 const caches = new WeakMap<City, Map<number, ScenePlatform | null>>();
 const around = (p: Vec2, r: number): BBox => ({ minX: p.x - r, minY: p.y - r, maxX: p.x + r, maxY: p.y + r });
 
+const waters = new WeakMap<WaterBody, BBox>();
+function nearWater(b: WaterBody, p: Vec2): boolean {
+  let x = waters.get(b);
+  if (!x) { x = bbox(b.polygon); waters.set(b, x); }
+  return p.x > x.minX - 1 && p.x < x.maxX + 1 && p.y > x.minY - 1 && p.y < x.maxY + 1;
+}
+
 /** Whether p, a point of a platform beside edge e, has nothing there. */
 function free(w: World, e: RailEdge, p: Vec2): boolean {
   for (const q of w.plots.query(around(p, 1))) if (pointInPolygon(p, q.footprint) || projectToPolyline([...q.footprint, q.footprint[0]], p).dist < CLEAR) return false;
@@ -28,7 +35,7 @@ function free(w: World, e: RailEdge, p: Vec2): boolean {
   for (const r of w.rail.query(around(p, 5))) if (r !== e && !r.tunnel && projectToPolyline(r.pts, p).dist < PLATFORM.near - 0.05) return false;
   // a bend in its own line
   if (projectToPolyline(e.pts, p).dist < PLATFORM.near - 0.05) return false;
-  for (const b of w.city.water) if (pointInPolygon(p, b.polygon) || projectToPolyline([...b.polygon, b.polygon[0]], p).dist < 1) return false;
+  for (const b of w.city.water) if (nearWater(b, p) && (pointInPolygon(p, b.polygon) || projectToPolyline([...b.polygon, b.polygon[0]], p).dist < 1)) return false;
   return true;
 }
 

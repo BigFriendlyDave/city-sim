@@ -3,12 +3,14 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { dist, projectToPolyline } from '../../src/core/geom';
 import type { Vec2 } from '../../src/core/geom';
 import { generateCity } from '../../src/gen/city';
+import { heightAt } from '../../src/gen/terrain';
 import { makeKit } from '../../src/map/textures';
 import { makeTrams } from '../../src/map/trams3d';
 import type { TramView } from '../../src/map/trams3d';
 import type { City } from '../../src/model/types';
-import { buildScene } from '../../src/street/scene';
-import { placeOn, runningOn, tramServices } from '../../src/street/services';
+import { buildScene, worldOf } from '../../src/street/scene';
+import { KIND, placeOn, runningOn, trainServices, tramServices } from '../../src/street/services';
+import { platformOf } from '../../src/street/platforms';
 import type { Scene } from '../../src/street/types';
 
 let city: City;
@@ -59,14 +61,15 @@ describe('where the trams are', () => {
 });
 
 describe('the trams drawn', () => {
-  let scene: Scene, view: TramView, at: Vec2;
+  let scene: Scene, view: TramView, at: Vec2 & { z: number };
   beforeAll(() => {
     // in the middle of a tram street, a little way from a stop
     const v = tramServices(city)[0];
-    at = placeOn(v, v.stops[8].s + 60).at;
-    scene = buildScene(city, { pos: at }, 250);
+    const p = placeOn(v, v.stops[8].s + 60).at;
+    scene = buildScene(city, { pos: p }, 250);
+    at = { ...p, z: heightAt(city.terrain, p.x, p.y) + 1.7 };
     view = makeTrams(THREE, makeKit(THREE), city);
-    view.street(scene.lines);
+    view.street(scene);
   });
 
   it('are on the left-hand track, at the height of the street, and stay as the viewer steps on', () => {
@@ -94,10 +97,10 @@ describe('the trams drawn', () => {
     expect(seen).toBeGreaterThan(20);
     view.place(100, at);
     const before = view.shown();
-    view.street(buildScene(city, { pos: { x: at.x + 5, y: at.y } }, 250).lines);
+    view.street(buildScene(city, { pos: { x: at.x + 5, y: at.y } }, 250));
     view.place(100, at);
     expect(view.shown().map((x) => x.id)).toEqual(before.map((x) => x.id));
-    view.street(scene.lines);
+    view.street(scene);
   });
 
   it('pass the viewer between the tracks, but fade when they would go through', () => {
@@ -108,15 +111,69 @@ describe('the trams drawn', () => {
     view.place(t, at);
     expect(mine()).toBeGreaterThan(0.9);
     // on the track itself
-    view.place(t, { x: at.x + dir.y * 1.5, y: at.y - dir.x * 1.5 });
+    view.place(t, { x: at.x + dir.y * 1.5, y: at.y - dir.x * 1.5, z: at.z });
     expect(view.shown().filter((x) => x.id.startsWith(v.id) && dist(x.at, at) < 6).every((x) => x.solid < 0.05)).toBe(true);
   });
 
   it('come to nothing where no trams run, and free what they used', () => {
-    view.street([]);
+    view.street({ lines: [], roads: [] });
     expect(view.any()).toBe(false);
     expect(view.place(100, at)).toBe(false);
     expect(view.all.visible).toBe(false);
+    view.dispose();
+  });
+});
+
+describe('where the trains are', () => {
+  const inOpen = (t: number, c = city): { id: string; at: Vec2 }[] => trainServices(c).flatMap((v) => runningOn(v, t)).map((r) => ({ r, p: placeOn(r.service, r.s) })).filter(({ r, p }) => r.service.track![p.piece]).map(({ r, p }) => ({ id: r.id, at: p.at }));
+
+  it('run both ways on every line in the open, and never meet on the single track', () => {
+    for (const c of [city, generateCity(11, { size: 8000 })]) {
+      const all = trainServices(c), lines = c.transit!.routes.filter((r) => r.mode === 'rail' && all.some((v) => v.route === r));
+      expect(all).toHaveLength(lines.length * 2);
+      for (const v of all) expect(v.track!.every((t) => t !== null), v.id).toBe(true);
+      expect(all[0].every).toBeLessThanOrEqual(40 * 60);
+      const long = KIND.rail.sections * KIND.rail.length;
+      for (let t = 0; t < all[0].every; t += 3) {
+        const now = inOpen(t, c);
+        now.forEach((a, i) => now.slice(0, i).forEach((b) => expect(dist(a.at, b.at)).toBeGreaterThan(long + 20)));
+      }
+    }
+  }, 60_000);
+
+  it('stand alongside the platform at their stations', () => {
+    let beside = 0, all = 0;
+    for (const v of trainServices(city)) v.stops.forEach((s, i) => {
+      const id = v.way > 0 ? v.route.stopIds[i] : v.route.stopIds[v.route.stopIds.length - 1 - i], stop = city.transit!.stops.find((x) => x.id === id)!;
+      const f = platformOf(worldOf(city), stop.railNode!);
+      all++;
+      if (f && dist(placeOn(v, s.s).at, f.pts[Math.floor(f.pts.length / 2)]) < 10) beside++;
+      expect(s.till - s.from).toBeGreaterThan(8);
+    });
+    console.log(`${beside} of ${all} calls beside the platform`);
+    expect(beside / all).toBeGreaterThan(0.85);
+  });
+
+  it('are drawn on the rails, below a bridge and not faded for someone on it, and through nobody', () => {
+    const v = trainServices(city)[0], view = makeTrams(THREE, makeKit(THREE), city), s0 = v.stops[1], p = placeOn(v, s0.s + 120).at;
+    const s = buildScene(city, { pos: p }, 250);
+    view.street(s);
+    let t = 0;
+    while (!runningOn(v, t).some((r) => Math.abs(r.s - s0.s - 120) < 5)) t += 0.5;
+    const eye = { ...p, z: heightAt(city.terrain, p.x, p.y) + 1.7 };
+    expect(view.place(t, eye)).toBe(true);
+    const mine = (): number => view.shown().find((x) => x.id.startsWith(v.id) && dist(x.at, p) < 12)?.solid ?? 0; // the middle carriage
+    expect(mine()).toBeLessThan(0.05);
+    view.place(t, { ...eye, z: eye.z + 6 });
+    expect(mine()).toBe(1);
+    view.all.updateMatrixWorld(true);
+    const rails = s.lines.filter((l) => l.kind === 'rail');
+    for (const g of view.all.children) if (g.visible) {
+      const q = { x: g.position.x, y: g.position.z }, l = rails.map((k) => ({ k, d: projectToPolyline(k.pts, q).dist })).sort((a, b) => a.d - b.d)[0];
+      expect(l.d).toBeLessThan(1);
+      const i = l.k.pts.reduce((best, x, j) => (dist(x, q) < dist(l.k.pts[best], q) ? j : best), 0);
+      expect(Math.abs(g.position.y - l.k.z[i] - 0.34)).toBeLessThan(0.7);
+    }
     view.dispose();
   });
 });
