@@ -61,6 +61,8 @@ interface Doorways { out: Vec2; doors: { at: Vec2 }[]; entrance: Vec2 | null; st
 /** A house's fence before anything is cut out of it: its line, and the gates in it. */
 interface Line { pts: Vec2[]; kind: SceneFence['kind']; gates: { at: Vec2; half: number }[] }
 interface Cache {
+  /** The stops and lines it was made with: they come a little after the city, and then it is made anew. */
+  transit: City['transit'];
   streets: Map<string, Street>;
   edges: Map<number, GEdge>;
   /** A street's line offset to a side, with the chainage of its vertices. */
@@ -100,7 +102,7 @@ const nearPolygon = (p: Vec2, poly: Vec2[], r: number): boolean =>
 function cacheOf(w: World): Cache {
   const city = w.city;
   let c = caches.get(city);
-  if (c) return c;
+  if (c && c.transit === city.transit) return c;
   const spaces = new SpatialGrid<OpenSpace>(city.size, 100);
   for (const o of city.openSpaces) spaces.insert(o, bbox(o.polygon));
   const trams = new SpatialGrid<[Vec2, Vec2]>(city.size, 100);
@@ -118,6 +120,7 @@ function cacheOf(w: World): Cache {
   }
   for (const n of city.rail.nodes) if (n.station && !n.station.underground) way(n, n, STATION_CLEAR);
   c = {
+    transit: city.transit,
     streets: new Map(city.streets.map((s) => [s.id, s])), edges: new Map(city.roads.edges.map((e) => [e.id, e])),
     offsets: new Map(), doorways: new Map(), lines: new Map(), fences: new Map(), spaces, trams, ways,
     water: city.water.map((b) => ({ polygon: b.polygon, box: bbox(b.polygon) })), sites: new Map(), trees: new Map(),

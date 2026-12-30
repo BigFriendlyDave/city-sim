@@ -65,10 +65,10 @@ interface DebugView {
   cars(): { id: string; at: Vec2; x: number; y: number; visible: boolean; words: string; plate: string }[];
   /** Whether what stands in every space in view is known. */
   parked(): 'known' | 'asking';
-  /** What the GPU holds, and how many textures the kit says there should be. */
-  /** The trams drawn, and a way to hold them at a time (s), or let them run again (null). */
+  /** The trams and trains drawn, and a way to hold them at a time (s), or let them run again (null). */
   trams(): { id: string; at: Vec2; solid: number }[];
   holdTrams(t: number | null): void;
+  /** What the GPU holds, and how many textures the kit says there should be. */
   info(): { textures: number; geometries: number; kit: { shared: number; held: number }; drawn: number };
 }
 const debugRoot = (): { streetView?: DebugView } | undefined => (window as unknown as { __debug?: { streetView?: DebugView } }).__debug;

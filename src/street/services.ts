@@ -26,6 +26,8 @@ const FADE = 2;
 const CLEAR = 30;
 /** The railway is a single track. Trains keep their middles this far apart at every moment looked at (m), one every LOOK (s). */
 const APART = 130, LOOK = 4;
+/** A train's top speed (m/s). Two that meet at it cannot pass each other unseen between two LOOKs: TOP * LOOK < APART. */
+const TOP = 22;
 /** If trains as often as journeys have them would meet, they run this much less often, and so on up to SELDOM (s). */
 const LESS = 300, SELDOM = 3600;
 /** So many moves are tried before a timetable is given up. */
@@ -55,6 +57,9 @@ export function placeOn(v: { pts: Vec2[]; along: number[] }, s: number): { at: V
   const a = v.pts[lo], b = v.pts[lo + 1], l = v.along[lo + 1] - v.along[lo] || 1, dir = { x: (b.x - a.x) / l, y: (b.y - a.y) / l }, t = s - v.along[lo];
   return { at: { x: a.x + dir.x * t, y: a.y + dir.y * t }, dir, piece: lo };
 }
+
+/** The time a train takes over `d` metres (s): away at PULL, on at TOP, and to a stop at PULL. */
+const rideOf = (d: number): number => (d > (TOP * TOP) / PULL ? d / TOP + TOP / PULL : 2 * Math.sqrt(d / PULL));
 
 /** How far it has gone after `t` seconds of a ride of `d` metres in `T` seconds: away, along, and gently to a stop. */
 function ridden(d: number, T: number, t: number): number {
@@ -125,9 +130,10 @@ function serviceOf(city: City, r: TransitRoute, way: 1 | -1): Service {
     const beside = kind === 'rail' ? besidePlatform(city, places.get(id)!, pts, along, best) : along[best] - SHORT - HALF;
     const s = Math.max(HALF, Math.min(total - HALF, beside)), ride = k ? minutes[k - 1] * 60 : 0;
     const wait = Math.min(KIND[kind].wait, k ? ride / 4 : KIND[kind].wait);
-    const from = k ? stops[k - 1].from + ride : 0;
-
-    stops.push({ s: Math.max(s, k ? stops[k - 1].s : 0), from, till: from + wait });
+    const stand = Math.max(s, k ? stops[k - 1].s : 0), far = k ? stand - stops[k - 1].s : 0;
+    // a tram keeps to the journeys' times; a train, whose stations can be close, takes the time that its speed needs
+    const from = !k ? 0 : kind === 'tram' ? stops[k - 1].from + ride : stops[k - 1].till + rideOf(far);
+    stops.push({ s: stand, from, till: from + (kind === 'tram' ? wait : KIND.rail.wait) });
   });
   return { id: `${r.id}${way > 0 ? '>' : '<'}`, kind, route: r, way, to: places.get(ids[ids.length - 1])!.name, pts, along, stops, every: r.headway * 60, phase: 0, track: kind === 'rail' ? piecesOf(city, pts) : null };
 }
@@ -164,6 +170,7 @@ const middle = (r: Running): { at: Vec2; dir: Vec2 } => {
 export function tramServices(city: City): Service[] {
   let out = caches.get(city);
   if (out) return out;
+  if (!city.transit) return []; // it comes a little after the city does
   out = [];
   caches.set(city, out);
   const STEP = 4, TRIES = 24;
@@ -212,6 +219,7 @@ function clashes(a: (Vec2 | null)[], b: (Vec2 | null)[], n: number): Uint8Array 
 export function trainServices(city: City): Service[] {
   let out = railways.get(city);
   if (out) return out;
+  if (!city.transit) return [];
   out = [];
   railways.set(city, out);
   const routes = (city.transit?.routes ?? []).filter((r) => r.mode === 'rail' && r.stopIds.length >= 2);

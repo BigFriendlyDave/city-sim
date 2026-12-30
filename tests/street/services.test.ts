@@ -128,18 +128,38 @@ describe('where the trains are', () => {
   const inOpen = (t: number, c = city): { id: string; at: Vec2 }[] => trainServices(c).flatMap((v) => runningOn(v, t)).map((r) => ({ r, p: placeOn(r.service, r.s) })).filter(({ r, p }) => r.service.track![p.piece]).map(({ r, p }) => ({ id: r.id, at: p.at }));
 
   it('run both ways on every line in the open, and never meet on the single track', () => {
-    for (const c of [city, generateCity(11, { size: 8000 })]) {
+    for (const c of [city, generateCity(202, { size: 8000 })]) {
       const all = trainServices(c), lines = c.transit!.routes.filter((r) => r.mode === 'rail' && all.some((v) => v.route === r));
       expect(all).toHaveLength(lines.length * 2);
       for (const v of all) expect(v.track!.every((t) => t !== null), v.id).toBe(true);
       expect(all[0].every).toBeLessThanOrEqual(40 * 60);
       const long = KIND.rail.sections * KIND.rail.length;
-      for (let t = 0; t < all[0].every; t += 3) {
+      for (let t = 0; t < all[0].every; t++) {
         const now = inOpen(t, c);
         now.forEach((a, i) => now.slice(0, i).forEach((b) => expect(dist(a.at, b.at)).toBeGreaterThan(long + 20)));
       }
     }
   }, 60_000);
+
+  it('keep to a sensible speed, however close their stations are', () => {
+    for (const v of trainServices(city)) for (let t = 0, was = new Map<string, number>(); t < v.every; t++) {
+      const now = new Map(runningOn(v, t).map((r) => [r.id, r.s]));
+      for (const [id, s] of now) if (was.has(id)) { expect(s - was.get(id)!).toBeGreaterThanOrEqual(-1e-6); expect(s - was.get(id)!).toBeLessThan(22.3); }
+      was = now;
+    }
+  });
+
+  it('come once the stops are there, if street view was opened before them', () => {
+    const early = { ...city, transit: null };
+    buildScene(early, { pos: city.transit!.stops[0].at }, 60);
+    expect([tramServices(early).length, trainServices(early).length]).toEqual([0, 0]);
+    early.transit = city.transit as never;
+    expect(tramServices(early)).toHaveLength(tramServices(city).length);
+    expect(trainServices(early)).toHaveLength(trainServices(city).length);
+    // nor do trees and benches stay on lines and stops that came after them
+    const at = city.transit!.stops[0].at;
+    expect(buildScene(early, { pos: at }, 120)).toEqual(buildScene(city, { pos: at }, 120));
+  });
 
   it('stand alongside the platform at their stations', () => {
     let beside = 0, all = 0;

@@ -63,6 +63,8 @@ const COLOURS = ['#c9cbcc', '#8d9296', '#54595e', '#34383d', '#e4e3dd', '#2f4a6b
 
 interface Doorway { at: Vec2; out: Vec2 }
 interface Cache {
+  /** The stops and lines it was made with: they come a little after the city, and then it is made anew. */
+  transit: City['transit'];
   /** What each road would have by itself, and what it has beside its neighbours. */
   alone: Map<number, Placed>;
   placed: Map<number, Placed>;
@@ -80,7 +82,7 @@ const toPolygon = (p: Vec2, poly: Vec2[]): number => (pointInPolygon(p, poly) ? 
 
 function cacheOf(w: World): Cache {
   let c = caches.get(w.city);
-  if (c) return c;
+  if (c && c.transit === w.city.transit) return c;
   const { city } = w;
   const degree = new Map<number, number>();
   for (const e of city.roads.edges) for (const id of [e.a, e.b]) degree.set(id, (degree.get(id) ?? 0) + 1);
@@ -99,7 +101,7 @@ function cacheOf(w: World): Cache {
       ways.insert({ a, b }, bbox([a, b]));
     }
   }
-  c = { alone: new Map(), placed: new Map(), degree, trams, stops, ways, stands: new Map() };
+  c = { transit: city.transit, alone: new Map(), placed: new Map(), degree, trams, stops, ways, stands: new Map() };
   caches.set(city, c);
   return c;
 }
