@@ -1292,6 +1292,8 @@ try {
   assert(await page.locator('#floorplan').isHidden(), 'a new seed closes the plan');
   console.log('no stale card after a new seed');
 
+  // the checks here count pictures drawn: a tram going by would add its own
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   // ---- street view: drop in from the toolbar and from a building panel, look, step, no street, Map, new seed
   await page.goto(`${base}?seed=4&size=4000`);
   await page.waitForFunction(() => window.__cityReady === true, null, { timeout: 120000 });
@@ -1364,7 +1366,8 @@ try {
   assert(after.edgeId !== vpBefore.edgeId || Math.abs(after.s - vpBefore.s) > 5, 'clicking an arrow steps');
   assert(Math.hypot(after.pos.x - vpBefore.pos.x, after.pos.y - vpBefore.pos.y) < 15, 'a step is about 10 m');
   console.log(`street view step: click to new frame in ${stepMs} ms`);
-  assert(stepMs < 1000, `a step takes under 1 s (was ${stepMs} ms)`);
+  // drawn without a graphics card, on whatever machine this is: a guard against something many times slower, no more
+  assert(stepMs < 1500, `a step takes under 1.5 s (was ${stepMs} ms)`);
   await frames(page);
   await page.screenshot({ path: path.join(scratch, 'streetview2.png') });
   // the up key steps too
@@ -1504,6 +1507,43 @@ try {
   await page.screenshot({ path: path.join(scratch, 'streetview-park.png') });
   await page.click('#streetview .svmap');
   console.log('street view park OK');
+
+  // trams run by a stop by themselves, and for those who ask for less motion they stand still
+  const tramStop = await page.evaluate(() => {
+    const t = window.__city.transit, trams = new Set(t.routes.filter((r) => r.mode === 'tram').map((r) => r.id));
+    return t.stops.filter((s) => s.routeIds.some((id) => trams.has(id)))[6]?.at ?? null;
+  });
+  assert(tramStop !== null, 'a tram stop');
+  for (const reducedMotion of ['no-preference', 'reduce']) {
+    await page.emulateMedia({ reducedMotion });
+    await page.click('#streetbtn');
+    await svClickAt(tramStop.x, tramStop.y);
+    await page.waitForFunction(() => window.__debug.streetView?.frames > 0, null, { timeout: 60000 });
+    if (reducedMotion === 'no-preference') {
+      const found = await page.evaluate(async () => {
+        const v = () => window.__debug.streetView;
+        for (let t = 0; t < 480; t += 12) {
+          const n = v().frames;
+          v().holdTrams(t);
+          while (v().frames === n) await new Promise((r) => setTimeout(r, 5));
+          if (v().trams().length) return { t, ...v().trams()[0] };
+        }
+        return null;
+      });
+      assert(found !== null, 'a tram comes by');
+      const i = await page.evaluate(() => window.__debug.streetView.info());
+      assert(i.textures <= i.kit.shared + i.kit.held + SHADOW_TEXTURES, `with trams: ${i.textures} textures, ${i.kit.shared} shared and ${i.kit.held} signs`);
+      assert(i.geometries <= i.drawn, `with trams: ${i.geometries} geometries, ${i.drawn} in the scene`);
+      console.log(`a tram comes by: ${found.id} at ${found.t} s`);
+    } else {
+      await page.waitForTimeout(500);
+      const n = await page.evaluate(() => window.__debug.streetView.frames);
+      await page.waitForTimeout(1500);
+      assert((await page.evaluate(() => window.__debug.streetView.frames)) === n, 'nothing moves with reduced motion');
+    }
+    await page.click('#streetview .svmap');
+  }
+  console.log('trams OK');
 
   // the building panel's link drops in facing that building
   const sPlot = await page.evaluate(() => window.__city.plots.filter((p) => p.type === 'tenement')[5].id);

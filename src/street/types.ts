@@ -114,7 +114,7 @@ export interface SceneRoad {
  * `sides` the same `RAIL_FOOT` or `TRAM_REACH` metres to the left (+normal) and right. `from` is how far along the whole
  * line it starts.
  */
-export interface SceneLine { kind: 'rail' | 'tram'; pts: Vec2[]; z: number[]; sides?: { left: number[]; right: number[] }; from?: number; bridge?: true }
+export interface SceneLine { kind: 'rail' | 'tram'; pts: Vec2[]; z: number[]; sides?: { left: number[]; right: number[] }; from?: number; bridge?: true; route?: string }
 /** `post`: where its post stands on the pavement, when `at` is in the road; `entrance`: an underground station's marker at its door; the building there is what is drawn. */
 export interface SceneMarker { kind: 'station' | 'tram_stop' | 'bus_stop' | 'street_sign'; at: Vec2; z: number; text: string; entrance?: true; post?: { at: Vec2; z: number } }
 export interface SceneWater { id: string /* the WaterBody id */; polygon: Vec2[] /* clipped to the scene square */; level: number }

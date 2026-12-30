@@ -9,6 +9,7 @@ import { angleBetween, keyStep, placeLabel, stepsFrom, whereabouts } from '../st
 import { SCENE_RADIUS, arrowHeight, buildScene } from '../street/scene';
 import { carWords, carsAround, plateOf } from '../street/cars';
 import { nearFirst, parkedCars, type Parked } from './parked';
+import { makeTrams } from './trams3d';
 import { disposeObject, replaceCars, sceneToObject } from './street3d';
 import { makeKit, makeSky } from './textures';
 import { SUN, makeLight } from './light';
@@ -65,6 +66,9 @@ interface DebugView {
   /** Whether what stands in every space in view is known. */
   parked(): 'known' | 'asking';
   /** What the GPU holds, and how many textures the kit says there should be. */
+  /** The trams drawn, and a way to hold them at a time (s), or let them run again (null). */
+  trams(): { id: string; at: Vec2; solid: number }[];
+  holdTrams(t: number | null): void;
   info(): { textures: number; geometries: number; kit: { shared: number; held: number }; drawn: number };
 }
 const debugRoot = (): { streetView?: DebugView } | undefined => (window as unknown as { __debug?: { streetView?: DebugView } }).__debug;
@@ -79,6 +83,8 @@ function webglAvailable(): boolean {
   } catch { return false; }
 }
 
+/** At least this long between pictures that only trams ask for, and between looks for a tram when none is in view (ms). */
+const TRAM_FRAME = 30, TRAM_LOOK = 250;
 const nextPaint = (): Promise<void> => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
 
 /**
@@ -210,6 +216,26 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
     const sky = makeSky(THREE, SKY, SUN);
     scene3.add(sky);
     let group: ThreeNs.Group | null = null;
+    const trams = makeTrams(THREE, kit, city);
+    scene3.add(trams.all);
+    /** The trams' time (s): it runs on from step to step, and stands still for those who ask for less motion. */
+    const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    let held: number | null = still ? performance.now() / 1000 : null;
+    const tramTime = (): number => held ?? performance.now() / 1000;
+    let drawnAt = 0, tick = 0;
+    /** Goes on drawing while a tram is in view, and otherwise looks now and then whether one has come. */
+    const runTrams = (): void => {
+      clearTimeout(tick);
+      tick = 0;
+      if (closed || held !== null || !trams.any()) return;
+      if (trams.inView(camera)) { schedule(true); return; }
+      tick = window.setTimeout(() => {
+        if (closed) return;
+        const was = trams.shown().length;
+        trams.place(tramTime(), { x: camera.position.x, y: camera.position.z });
+        if (trams.inView(camera) || trams.shown().length !== was) schedule(); else runTrams();
+      }, TRAM_LOOK);
+    };
     let arrowMeshes: ThreeNs.Mesh[] = [];
 
     const resize = (): void => {
@@ -303,12 +329,12 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
       ray.setFromCamera(new THREE.Vector2((px / root.clientWidth) * 2 - 1, 1 - (py / root.clientHeight) * 2), camera);
       if (ray.intersectObjects(arrowMeshes).length) return null;
       const solid = group.children.filter((o) => (o as ThreeNs.Mesh).isMesh && o.userData.kind !== 'lamp');
-      const hit = ray.intersectObjects(solid, false)[0];
+      const hit = [...ray.intersectObjects(solid, false), ...ray.intersectObject(trams.all, true).filter((h) => h.object.userData.kind === 'tram' && h.object.parent!.visible)].sort((a, b) => a.distance - b.distance)[0];
       return hit?.object.userData.kind === 'car' && hit.instanceId !== undefined ? (hit.object.userData.ids as string[])[hit.instanceId] : null;
     };
     const publish = (): void => {
       const d = debugRoot();
-      if (d) d.streetView = { vp: cur, plotIds, h: heading, pitch, frames, arrows: arrowInfo, setLook, info, cars: carInfo, parked: () => (parked.busy() ? 'asking' : 'known') };
+      if (d) d.streetView = { vp: cur, plotIds, h: heading, pitch, frames, arrows: arrowInfo, setLook, info, trams: () => trams.shown(), holdTrams, cars: carInfo, parked: () => (parked.busy() ? 'asking' : 'known') };
     };
     const info = (): ReturnType<DebugView['info']> => {
       const geos = new Set<ThreeNs.BufferGeometry>();
@@ -330,22 +356,34 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
       schedule();
     };
 
+    const holdTrams = (t: number | null): void => { held = t; schedule(); };
+    /** Whether something other than the trams asks for a new picture. */
+    let asked = false;
     const render = (): void => {
       raf = 0;
       if (closed) return;
+      // trams alone need no more than about thirty pictures a second
+      const now = performance.now();
+      if (!asked && now - drawnAt < TRAM_FRAME) { schedule(true); return; }
+      asked = false;
+      drawnAt = now;
       const cp = Math.cos(pitch);
       camera.position.set(cur.pos.x + Math.cos(heading) * EYE_AHEAD, cur.z, cur.pos.y + Math.sin(heading) * EYE_AHEAD);
       sky.position.copy(camera.position);
       camera.lookAt(camera.position.x + Math.cos(heading) * cp, cur.z + Math.sin(pitch), camera.position.z + Math.sin(heading) * cp);
       // the same size to the eye from anywhere, up to its full size
       pin.scale.setScalar(Math.min(1, camera.position.distanceTo(pin.position) / 14));
+      camera.updateMatrixWorld();
+      trams.place(tramTime(), { x: camera.position.x, y: camera.position.z });
       renderer.render(scene3, camera);
       const where = whereabouts(city.size, cur.pos, heading);
       if (whereEl.textContent !== where) whereEl.textContent = where;
       frames++;
       publish();
+      runTrams();
     };
-    function schedule(): void {
+    function schedule(trams = false): void {
+      if (!trams) asked = true;
       if (!raf && !closed) raf = requestAnimationFrame(render);
     }
 
@@ -357,6 +395,7 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
       if (group) { scene3.remove(group); disposeObject(group); }
       group = next;
       scene3.add(group);
+      trams.street(sc.lines);
       light.at(cur.pos.x, cur.z, cur.pos.y);
       plotIds = sc.buildings.map((b) => b.plotId);
       cars = sc.cars;
@@ -451,12 +490,15 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
     canvas.addEventListener('pointercancel', endDrag);
     // a phone takes the GPU away when the page is left for another app; three sets itself up again when it is back, but
     // nothing draws until asked. (The canvas goes with the view, so there is nothing to take off.)
-    canvas.addEventListener('webglcontextrestored', schedule);
+    canvas.addEventListener('webglcontextrestored', () => schedule());
     window.addEventListener('resize', resize);
 
     teardown = (): void => {
       window.removeEventListener('resize', resize);
       if (group) { scene3.remove(group); disposeObject(group); group = null; }
+      clearTimeout(tick);
+      scene3.remove(trams.all);
+      trams.dispose();
       kit.dispose();
       light.dispose();
       sky.geometry.dispose();

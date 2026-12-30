@@ -5,10 +5,10 @@ import type { SceneCar, SceneLamp, SceneThing } from '../street/types';
 import type { Three } from './street3d';
 import type { Kit } from './textures';
 
-type P3 = [x: number, y: number, z: number];
+export type P3 = [x: number, y: number, z: number];
 
 /** Flat-shaded faces, each with its own colour. */
-class Faces {
+export class Faces {
   private pos: number[] = [];
   private col: number[] = [];
   constructor(private THREE: Three) {}
@@ -130,7 +130,7 @@ function lampShape(THREE: Three, tall: boolean): ThreeNs.BufferGeometry {
 }
 
 /** A box from one corner to the opposite one. */
-function block(f: Faces, colour: string, [x0, y0, z0]: P3, [x1, y1, z1]: P3): void {
+export function block(f: Faces, colour: string, [x0, y0, z0]: P3, [x1, y1, z1]: P3): void {
   f.loft(colour, [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]], [[x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1]]);
 }
 

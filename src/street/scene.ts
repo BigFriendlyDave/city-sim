@@ -246,7 +246,7 @@ function clipToBox(poly: Vec2[], b: BBox): Vec2[] {
 }
 
 /** `pts` with its sharp corners rounded off. */
-function rounded(pts: Vec2[]): Vec2[] {
+export function rounded(pts: Vec2[]): Vec2[] {
   const out: Vec2[] = [pts[0]];
   for (let i = 1; i + 1 < pts.length; i++) {
     const a = pts[i - 1], v = pts[i], b = pts[i + 1], l = dist(a, v), m = dist(v, b);
@@ -656,12 +656,13 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     };
     for (const r of transit.routes) {
       if (r.mode !== 'tram') continue;
-      for (const run of clipRuns(rounded(r.track), c, radius)) {
-        const pts = resample(run, grid, ROAD_STEP);
+      const track = rounded(r.track), along = chainages(track);
+      for (const run of clipRuns(track, c, radius)) {
+        const pts = resample(run, grid, ROAD_STEP), from = along[track.indexOf(run[0])];
         const on = pts.map(roadAt);
         /** The heights `off` metres to the side, each on the road that the middle is on there. */
         const beside = (off: number): number[] => offsetRoad(pts, off).into.map((p, i) => onRoad(on[i], p));
-        lines.push({ kind: 'tram', pts, z: beside(0), sides: { left: beside(TRAM_REACH), right: beside(-TRAM_REACH) } });
+        lines.push({ kind: 'tram', pts, z: beside(0), sides: { left: beside(TRAM_REACH), right: beside(-TRAM_REACH) }, from, route: r.id });
       }
     }
   }

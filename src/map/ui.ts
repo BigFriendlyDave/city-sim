@@ -146,7 +146,8 @@ export function attachSearch(input: HTMLInputElement, search: (q: string) => Sea
       if (r) choose(r);
     } else if (e.key === 'Escape') closeDrop();
   });
-  input.addEventListener('blur', () => setTimeout(closeDrop, 100));
+  // unless it is being used again by then
+  input.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== input) closeDrop(); }, 100));
   return wrap;
 }
 
