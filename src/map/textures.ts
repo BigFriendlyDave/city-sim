@@ -389,6 +389,8 @@ export interface Kit {
   plain(colour: string, opts?: { offset?: number; surface?: Surface }): ThreeNs.Material;
   /** A lit material that takes its colours from the shape's corners. */
   painted(): ThreeNs.Material;
+  /** A thin dark line, for wires. */
+  wire(): ThreeNs.Material;
   door(colour: string): ThreeNs.Material;
   shutter(colour: string): ThreeNs.Material;
   /** A shop's window: its UVs are the picture's, two panes wide. */
@@ -492,6 +494,7 @@ export function makeKit(THREE: Three): Kit {
       m.userData = { kit: true };
       return m;
     }),
+    wire: () => shared('wire', () => { const m = new THREE.LineBasicMaterial({ color: '#33373b' }); m.userData = { kit: true }; return m; }),
     door: (colour) => shared(`d|${colour}`, () => lambert(colour, texture('door', () => doorTexture(THREE)))),
     shutter: (colour) => shared(`l|${colour}`, () => lambert(colour, texture('shutter', () => shutterTexture(THREE)))),
     display: (kind) => shared(`v|${kind}`, () => {

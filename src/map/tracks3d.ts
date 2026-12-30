@@ -156,7 +156,7 @@ export function trackMeshes(THREE: Three, kit: Kit, scene: Scene, sq: Square): T
 
 interface Run { pts: Vec2[]; z: number[]; left: number[]; right: number[] }
 /** The parts of a tram line that no route before it runs along, either way: streets shared by routes have one pair of tracks. */
-function undrawn(l: SceneLine, sides: { left: number[]; right: number[] }, drawn: Set<string>): Run[] {
+export function undrawn(l: SceneLine, sides: { left: number[]; right: number[] }, drawn: Set<string>): Run[] {
   const out: Run[] = [];
   const name = (p: Vec2): string => `${Math.round(p.x * 100)},${Math.round(p.y * 100)}`;
   let run: Run | null = null;

@@ -19,3 +19,9 @@ Not included: trains and trams themselves, a second railway track, any change to
 water and ground in between (it was flat at its higher end, with a step of up to 8 m at the other). `src/street/cuttings.ts`:
 27 of the 39 crossings in the reference city get a cutting; the rest are too near a station, a street or a junction, and
 the railway is hidden inside the bridge there. `src/street/ground.ts` holds the plain ground both are worked out from.
+
+**As built, step 3.** `src/street/platforms.ts`: one platform (60 m where there is room, never on a cutting's slope) beside
+the track at each surface station, 58 of 58 in the reference city; drawn by `src/map/stations3d.ts` with a name board.
+`src/street/poles.ts`: poles every 30 m or so along tram streets, and the posts of stops and street names, which used to
+stand in the middle of the junction and are now on the pavement (`SceneMarker.post`; `at` is still the stop itself).
+`src/map/wires3d.ts` draws the poles and wires.

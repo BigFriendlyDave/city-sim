@@ -15,9 +15,12 @@ import { businessesAt, DOOR_W, frontNormal, loadingWidth, lookOf } from './looks
 import type { Look } from './looks';
 import { cornerPiece, insideOf, offsetRoad } from './offset';
 import type { Corner, Ends } from './offset';
-import type { Scene, SceneBuilding, SceneCar, SceneLamp, SceneLine, SceneMarker, SceneRoad, SceneSteps, SceneThing, SceneWater, Viewpoint } from './types';
+import type { Scene, SceneBuilding, SceneCar, SceneLamp, SceneLine, SceneMarker, ScenePlatform, SceneRoad, SceneSpan, SceneSteps, SceneThing, SceneWater, Viewpoint } from './types';
 import { EYE_HEIGHT, STEP_LENGTH } from './walk';
 import { passagesOf } from './passages';
+import { onPlatform, platformOf } from './platforms';
+import { signOf, spansOf, stopPostOf } from './poles';
+import type { PlacedPost } from './poles';
 import { dcos, dsin } from '../core/dmath';
 
 export const SCENE_RADIUS = 250;
@@ -565,6 +568,14 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
   const benches: SceneThing[] = [];
   const bins: SceneThing[] = [];
   const markers: SceneMarker[] = [];
+  const spans: SceneSpan[] = [];
+  /** A post on a pavement, with the height there. */
+  const standing = (p: PlacedPost | null): Pick<SceneMarker, 'post'> => {
+    if (!p) return {};
+    const ends = ctx.ends.get(p.e.id), profile = profileOf(city, p.e, EVERYWHERE, surface, ends);
+    if (ends) join(city, ctx, p.e, profile, surface);
+    return { post: { at: p.at, z: heightOn(p.e, profile, p.at, p.off) } };
+  };
   const signed = new Set<string>();
   for (const e of [...ctx.roads.query(box)].sort((a, b) => a.id - b.id)) {
     const eb = boxOf(e.pts);
@@ -591,13 +602,16 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
       const fr = under(AXLE, TRACK), fl = under(AXLE, -TRACK), br = under(-AXLE, TRACK), bl = under(-AXLE, -TRACK);
       cars.push({ id, at, z: (fr + fl + br + bl) / 4, along, rise: (fr + fl - br - bl) / (4 * AXLE), lean: (fr + br - fl - bl) / (4 * TRACK), shape, colour });
     }
+    for (const s of spansOf(ctx.world, e)) {
+      if (dist(s.mid, c) <= radius) spans.push({ mid: s.mid, z: heightOn(e, profile, s.mid, 0), left: s.left, poles: s.poles.map((p) => ({ at: p.at, z: heightOn(e, profile, p.at, p.off) })) });
+    }
     if (name === null) continue;
     for (const nid of e.a === e.b ? [e.a] : [e.a, e.b]) {
       const p = ctx.roadNodes.get(nid);
       const key = `${nid}|${name}`;
       if (!p || signed.has(key) || dist(p, c) > radius) continue;
       signed.add(key);
-      markers.push({ kind: 'street_sign', at: { x: p.x, y: p.y }, z: ground(city, p), text: name });
+      markers.push({ kind: 'street_sign', at: { x: p.x, y: p.y }, z: ground(city, p), text: name, ...standing(signOf(ctx.world, nid, p)) });
     }
   }
 
@@ -657,8 +671,10 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     if (!at || dist(at, c) > radius) return;
     markers.push({ kind: 'station', at: { x: at.x, y: at.y }, z: ground(city, at), text, ...(door ? { entrance: true as const } : {}) });
   };
+  const platforms: ScenePlatform[] = [];
   for (const nd of city.rail.nodes) {
     if (!nd.station) continue;
+    if (dist(nd, c) <= radius) { const f = platformOf(ctx.world, nd.id); if (f) platforms.push(f); }
     const under = nd.station.underground;
     station(under ? ctx.doors.get(`r${nd.id}`) : { x: nd.x, y: nd.y }, nd.station.name, under);
   }
@@ -671,9 +687,9 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
       if (modes.includes('underground')) { station(ctx.doors.get(s.id), s.name, true); continue; }
       if (modes.includes('rail')) { station(s.at, s.name, false); continue; }
       if (dist(s.at, c) > radius) continue;
-      markers.push({ kind: modes.includes('tram') ? 'tram_stop' : 'bus_stop', at: { x: s.at.x, y: s.at.y }, z: ground(city, s.at), text: s.name });
+      markers.push({ kind: modes.includes('tram') ? 'tram_stop' : 'bus_stop', at: { x: s.at.x, y: s.at.y }, z: ground(city, s.at), text: s.name, ...standing(stopPostOf(ctx.world, s)) });
     }
   }
 
-  return { centre: { x: c.x, y: c.y }, radius, ground: { x0, y0, step: GROUND_STEP, n, z, fine }, buildings, roads, lines, water, markers, trees: trees(ctx.world, c, radius).filter((t) => cutAt(city, t.at) < 0.3), fences: runs, lamps, cars, benches, bins };
+  return { centre: { x: c.x, y: c.y }, radius, ground: { x0, y0, step: GROUND_STEP, n, z, fine }, buildings, roads, lines, water, markers, trees: trees(ctx.world, c, radius).filter((t) => cutAt(city, t.at) < 0.3 && !platforms.some((f) => onPlatform(f, t.at, 1.5))), fences: runs, lamps, cars, benches, bins, platforms, spans };
 }

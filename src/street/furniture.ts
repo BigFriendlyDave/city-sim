@@ -147,6 +147,11 @@ function lampFits(w: World, c: Cache, e: GEdge, p: Vec2, inside = LAMP_IN - 0.05
   return true;
 }
 
+/** Whether a slim post may stand at p on the pavement of road e. */
+export const slimFits = (w: World, e: GEdge, p: Vec2): boolean => lampFits(w, cacheOf(w), e, p);
+/** Whether trams run along the middle of the road at p. */
+export const tramAlong = (w: World, p: Vec2): boolean => [...cacheOf(w).trams.query(around(p, 0.5))].some((t) => toLine(p, t) < 0.3);
+
 function carFits(w: World, c: Cache, e: GEdge, p: Vec2, along: Vec2, size: { length: number; width: number }): boolean {
   const under = (f: number, r: number): number => w.surface({ x: p.x + along.x * f - along.y * r, y: p.y + along.y * f + along.x * r });
   if (Math.abs(under(1.5, 0) - under(-1.5, 0)) > 3 * CAR_STEEP || Math.abs(under(0, 1) - under(0, -1)) > 2 * CAR_STEEP) return false;

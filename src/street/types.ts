@@ -115,8 +115,8 @@ export interface SceneRoad {
  * line it starts.
  */
 export interface SceneLine { kind: 'rail' | 'tram'; pts: Vec2[]; z: number[]; sides?: { left: number[]; right: number[] }; from?: number; bridge?: true }
-/** `entrance`: an underground station's marker at its door; the building there is what is drawn. */
-export interface SceneMarker { kind: 'station' | 'tram_stop' | 'bus_stop' | 'street_sign'; at: Vec2; z: number; text: string; entrance?: true }
+/** `post`: where its post stands on the pavement, when `at` is in the road; `entrance`: an underground station's marker at its door; the building there is what is drawn. */
+export interface SceneMarker { kind: 'station' | 'tram_stop' | 'bus_stop' | 'street_sign'; at: Vec2; z: number; text: string; entrance?: true; post?: { at: Vec2; z: number } }
 export interface SceneWater { id: string /* the WaterBody id */; polygon: Vec2[] /* clipped to the scene square */; level: number }
 /** A tree at `at` on ground `z`, `height` m to the top of its crown, in one of three greens. */
 export interface SceneTree { at: Vec2; z: number; height: number; tone: 0 | 1 | 2 }
@@ -131,6 +131,13 @@ export interface SceneThing { at: Vec2; z: number; facing: Vec2 }
  * that way, and `lean` per metre to the car's right.
  */
 export interface SceneCar { id: string; at: Vec2; z: number; along: Vec2; rise: number; lean: number; shape: 'hatch' | 'saloon' | 'estate' | 'van'; colour: string }
+/**
+ * A station platform beside the stretch `pts` of the track, on its left (`side` 1) or its right. Per point, `z` is the
+ * line's own height and `foot` the lowest ground under the platform.
+ */
+export interface ScenePlatform { name: string; pts: Vec2[]; z: number[]; foot: number[]; side: 1 | -1 }
+/** Poles that hold the tram wires up over the road, whose middle there is `mid`, at `z`; `left` is a unit vector across it. */
+export interface SceneSpan { mid: Vec2; z: number; left: Vec2; poles: { at: Vec2; z: number }[] }
 export interface Scene {
   centre: Vec2;
   radius: number;
@@ -148,4 +155,6 @@ export interface Scene {
   cars: SceneCar[];
   benches: SceneThing[];
   bins: SceneThing[];
+  platforms?: ScenePlatform[];
+  spans?: SceneSpan[];
 }
