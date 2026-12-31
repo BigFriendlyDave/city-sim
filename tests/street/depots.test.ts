@@ -9,9 +9,12 @@ import { makeTrams } from '../../src/map/trams3d';
 import type { City, Depot } from '../../src/model/types';
 import { carsOn } from '../../src/street/cars';
 import { surfaceAt } from '../../src/street/cuttings';
-import { FENCE, YARD, berthsOf, depotPoint, depotsOf, inDepot } from '../../src/street/depots';
+import { FENCE, YARD, berthAt, depotPoint, depotsOf, inDepot } from '../../src/street/depots';
+import { changesOf, parkedAt } from '../../src/street/empties';
 import { uncut } from '../../src/street/ground';
 import { RAIL_TRACK, buildScene } from '../../src/street/scene';
+import { KIND, besideAt, middle, placeOn, runningOn, trainServices } from '../../src/street/services';
+import type { Running } from '../../src/street/services';
 import { relay, relayTransit } from '../../src/street/termini';
 
 // a level one, and a city with a small one on a slope
@@ -44,7 +47,7 @@ describe.each([[1211232, 1], [433, 3]])('the depots of city %i', (seed, count) =
         expect((end.x - d.at.x) * side.x + (end.y - d.at.y) * side.y).toBeCloseTo(t.y, 6);
         if (k) expect(t.y - d.tracks[k - 1].y).toBeGreaterThan(4);
       }
-      for (const { track, x } of berthsOf(d)) expect(x + 25.5).toBeLessThan(YARD.end);
+      for (const track of d.tracks.keys()) expect(berthAt(d, track) + 25.5).toBeLessThan(YARD.end);
       expect(Math.abs(d.rise)).toBeLessThanOrEqual(0.02);
       const [a, b] = d.cross;
       expect(b - a).toBeCloseTo(30, 6);
@@ -78,6 +81,64 @@ describe.each([[1211232, 1], [433, 3]])('the depots of city %i', (seed, count) =
     }
   });
 
+  it('change trains about once an hour on each line: one goes in empty, another comes out in its place', () => {
+    const all = trainServices(city), changes = changesOf(city);
+    expect(changes.map((c) => c.depot)).toEqual(depots);
+    /** Points along a train, and its middle. */
+    const body = (r: Running): Vec2[] => Array.from({ length: 18 }, (_, k) => {
+      const v = r.service, s = Math.max(0, Math.min(v.along[v.along.length - 1], r.s + (k - 8.5) * 3)), { at, dir } = placeOn(v, s), o = besideAt(v, s);
+      return { x: at.x + dir.y * o, y: at.y - dir.x * o };
+    });
+    for (const c of changes) {
+      expect(c.lines.length).toBeGreaterThan(0);
+      const { depot: d, runs, berths } = c, by = all.filter((v) => v.track!.some((t) => t?.edge === d.edge));
+      for (const l of c.lines) {
+        // all of the trains near the station and the depot, and where they are
+        const now = (t: number): Map<string, { at: Vec2; r: Running | null }> => {
+          const out = new Map<string, { at: Vec2; r: Running | null }>();
+          for (const v of [...by, ...runs]) for (const r of runningOn(v, t)) out.set(r.id, { at: middle(r).at, r });
+          for (const p of parkedAt(c, t)) out.set(`berth ${p.track}`, { at: depotPoint(d, berthAt(d, p.track), d.tracks[p.track].y), r: null });
+          return out;
+        };
+        let was = now(l.first - 300), went = 0, came = 0;
+        for (let t = l.first - 299; t < l.first + 300; t++) {
+          const is = now(t);
+          for (const [id, a] of was) {
+            const b = is.get(id);
+            if (b) { expect(dist(a.at, b.at)).toBeLessThan(23); continue; }
+            // one that is no more has become another, there and then, but for those that fade at the far end of their line
+            if (a.r && a.r.there < 1) continue;
+            const next = [...is.entries()].filter(([o, x]) => !was.has(o) && dist(x.at, a.at) < 23);
+            expect(next.length, `${id} at ${t}`).toBe(1);
+            if (id.includes('go')) { expect(next[0][0]).toContain('berth'); went++; }
+            if (id.includes('berth')) { expect(next[0][0]).toContain('come'); came++; }
+            if (a.r && next[0][1].r) expect(next[0][1].r!.service.route).toBe(a.r.service.route);
+          }
+          if (t % 3 === 0) {
+            const on = [...is.values()].filter((x) => x.r);
+            for (const a of on) if (a.r!.service.empty) for (const b of on) if (a !== b && dist(a.at, b.at) < 56) {
+              const q = body(b.r!);
+              for (const p of body(a.r!)) for (const o of q) expect(dist(p, o), `${a.r!.id} ${b.r!.id} at ${t}`).toBeGreaterThan(3);
+            }
+          }
+          expect(parkedAt(c, t).length).toBeGreaterThanOrEqual(d.tracks.length - 2);
+          expect(parkedAt(c, t).length).toBeLessThan(d.tracks.length);
+          was = is;
+        }
+        expect([went, came]).toEqual([1, 1]);
+        // a train comes out as the line that it went in from, and the same comes round again
+        const later = c.period * berths * c.lines.length;
+        for (const t of [0, 1234]) expect(parkedAt(c, t + later)).toEqual(parkedAt(c, t));
+      }
+      for (const v of runs) {
+        const [a, b] = v.stops.map((x) => placeOn(v, x.s).at), [near, far] = v.id.includes('go') ? [b, a] : [a, b];
+        expect(inDepot(d, near, 0)).toBe(true);
+        expect(Math.min(...city.rail.nodes.filter((n) => n.hall).map((n) => dist(n, far)))).toBeLessThan(25);
+        expect(KIND.rail.length * 3).toBeLessThan(v.along[v.along.length - 1]);
+      }
+    }
+  }, 60_000);
+
   it('are in the street view, with no tree or mast in the way, and their trains stand in them', () => {
     for (const d of depots) {
       const mid = depotPoint(d, 100, 12), s = buildScene(city, { pos: mid }, 250);
@@ -90,7 +151,8 @@ describe.each([[1211232, 1], [433, 3]])('the depots of city %i', (seed, count) =
       const view = makeTrams(THREE, kit, city), count3 = (): THREE.Object3D[] => { const out: THREE.Object3D[] = []; view.all.traverseVisible((o) => { if (o.userData.kind === 'parked_train') out.push(o); }); return out; };
       view.street(s);
       view.place(0, { ...mid, z: d.base + 2 });
-      expect(count3()).toHaveLength(berthsOf(d).length * 3);
+      expect(count3().length).toBeGreaterThan(0);
+      expect(count3()).toHaveLength(parkedAt(changesOf(city).find((c) => c.depot === d)!, 0).length * 3);
       for (const o of count3()) { const p = o.getWorldPosition(new THREE.Vector3()); expect(Math.abs(p.y - 0.34 - surfaceAt(city, { x: p.x, y: p.z }))).toBeLessThan(0.15); }
       // not beyond the ground that is drawn
       view.place(0, { x: mid.x + 600, y: mid.y, z: d.base + 2 });

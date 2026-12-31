@@ -44,9 +44,8 @@ export function inDepot(d: Depot, p: Vec2, r: number): boolean {
   if (x < -20 - r || x > YARD.to + r || y < -40 || y > d.wide + r) return false;
   return (x > YARD.from - r && y > FENCE - r) || d.tracks.some((t) => projectToPolyline(t.pts, p).dist < 1.8 + r);
 }
-/** Where the trains that are kept in it stand: the middle of each, on its track. One open siding of the bigger kind is left free. */
-export const berthsOf = (d: Depot): { track: number; x: number }[] =>
-  d.tracks.flatMap((t, track) => (d.tracks.length > 2 && track === 0 ? [] : [{ track, x: t.y > d.shed.y0 ? (YARD.shed + YARD.shedTo) / 2 : YARD.end - 28.5 }]));
+/** Where a train stands on one of a depot's tracks: how far along the depot its middle is (m). */
+export const berthAt = (d: Depot, track: number): number => (d.tracks[track].y > d.shed.y0 ? (YARD.shed + YARD.shedTo) / 2 : YARD.end - 28.5);
 export const depotsOf = (city: City): Depot[] => city.rail.nodes.flatMap((n) => n.hall?.depots ?? []);
 
 interface Near { plots: SpatialGrid<Plot>; roads: SpatialGrid<GEdge>; rail: SpatialGrid<RailEdge> }

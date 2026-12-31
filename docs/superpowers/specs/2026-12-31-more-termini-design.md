@@ -31,7 +31,7 @@ generator: ends open cases; (c) let the front face a street, and level the groun
 **Steps:** 1. wires. 2. entrances on streets. 3. level ground. 4. turning round and depots (its own design first). 5. clocks and
 boards. 6. speed, full tests, review.
 
-## Turning round and depots (step 4; waiting for approval)
+## Turning round and depots (step 4; approved and built)
 
 Each direction of a route is a run of its own that fades in at its first stop and out at its last, both ways independent.
 
@@ -43,7 +43,7 @@ tracks, 230 to 870 m out, and at least one pair with gaps for empty trains both 
 no gap or none one way; those trains only turn round. In the trial one pair had three trains standing at once, for two platforms.
 
 **Turning round:** a train that arrives at a big station stands at its platform for 50 s at the least and goes back out as the next
-departure on that pair of tracks, of whichever line. A crossover outside the hall joins the two tracks of a pair. An arrival takes
+departure of its own line, so that it never changes colour. A crossover outside the hall joins the two tracks of a pair. An arrival takes
 the free platform; no departure within 40 s before it, and never more than two trains on a pair. The timetable is chosen to suit.
 A line that ends alone at a station inside the city does the same there.
 

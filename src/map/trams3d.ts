@@ -2,12 +2,13 @@
 // move. Where each is comes from street/services.ts.
 import type * as ThreeNs from 'three';
 import type { Vec2 } from '../core/geom';
-import type { City } from '../model/types';
+import type { City, Depot } from '../model/types';
 import { TRAM_REACH, TRAM_TRACK } from '../street/scene';
 import { KIND, besideAt, placeOn, runningOn, trainServices, tramServices } from '../street/services';
 import type { Kind, Service } from '../street/services';
 import type { Scene, SceneLine } from '../street/types';
-import { berthsOf, depotPoint } from '../street/depots';
+import { berthAt, depotPoint } from '../street/depots';
+import { changesOf, parkedAt } from '../street/empties';
 import { Faces, block } from './furniture3d';
 import type { P3 } from './furniture3d';
 import type { Three } from './street3d';
@@ -166,7 +167,7 @@ export function makeTrams(THREE: Three, kit: Kit, city: City): TramView {
   let lines: SceneLine[] = [], hidden = new Map<SceneLine, (p: Vec2, within?: number) => boolean>(), shown: { id: string; at: Vec2; solid: number }[] = [];
   const shades = new Map<Kind, ThreeNs.PlaneGeometry>(), boards = new Map<Kind, ThreeNs.PlaneGeometry>();
   /** Those that run where there are such lines. */
-  const services = (): Service[] => [...(lines.some((l) => l.kind === 'tram') ? tramServices(city) : []), ...(lines.some((l) => l.kind === 'rail') ? trainServices(city) : [])];
+  const services = (): Service[] => [...(lines.some((l) => l.kind === 'tram') ? tramServices(city) : []), ...(lines.some((l) => l.kind === 'rail') ? trainServices(city) : []), ...(lines.some((l) => l.kind === 'rail') ? changesOf(city).flatMap((c) => c.runs) : [])];
 
   const make = (v: Service): Tram => {
     const { sections: SECTIONS, length } = KIND[v.kind], hung = BOARD[v.kind];
@@ -197,24 +198,26 @@ export function makeTrams(THREE: Three, kit: Kit, city: City): TramView {
     return { sections };
   };
 
-  // those in the depots only stand there
+  // those that stand in the depots, a place for each track; which are there is seen to as time goes by
   const parked = new THREE.Group(), idle = new THREE.MeshLambertMaterial({ side: THREE.DoubleSide, vertexColors: true });
+  let yards: { depot: Depot; other: string; berths: { all: ThreeNs.Group; bodies: ThreeNs.Mesh[]; colour: string }[] }[] = [];
   const stable = (depots: NonNullable<Scene['depots']>): void => {
     parked.clear();
     if (depots.length) all.add(parked); else all.remove(parked);
-    for (const d of depots) {
-      // of the lines that go by
-      const colours = [...new Set(trainServices(city).filter((v) => v.track!.some((t) => t?.edge === d.edge)).map((v) => v.route.colour))], { sections: N, length } = KIND.rail, tilt = Math.atan(d.rise);
-      if (!colours.length) continue;
-      berthsOf(d).forEach(({ track, x }, i) => {
+    yards = depots.map((d) => {
+      const { sections: N, length } = KIND.rail, tilt = Math.atan(d.rise), hung = BOARD.rail;
+      // of a line that goes by
+      const other = trainServices(city).find((v) => v.track!.some((t) => t?.edge === d.edge))?.route.colour ?? '#5a6b7a';
+      return { depot: d, other, berths: d.tracks.map((t, track) => {
+        const berth = new THREE.Group(), bodies: ThreeNs.Mesh[] = [];
         for (let k = 0; k < N; k++) {
-          const cab = k === 0 || k === N - 1, u = x + ((N - 1) / 2 - k) * length, p = depotPoint(d, u, d.tracks[track].y), body = new THREE.Mesh(shape('rail', colours[i % colours.length], cab), idle), group = new THREE.Group();
+          const cab = k === 0 || k === N - 1, u = berthAt(d, track) + ((N - 1) / 2 - k) * length, p = depotPoint(d, u, t.y), body = new THREE.Mesh(shape('rail', other, cab), idle), group = new THREE.Group();
           if (k === N - 1) body.rotation.y = Math.PI;
-          body.castShadow = body.receiveShadow = true;
+          body.receiveShadow = true;
           body.userData = { kind: 'parked_train' };
           group.add(body);
+          bodies.push(body);
           if (cab) {
-            const hung = BOARD.rail;
             if (!boards.has('rail')) boards.set('rail', new THREE.PlaneGeometry(...hung.size).rotateY(Math.PI / 2));
             const board = new THREE.Mesh(boards.get('rail')!, hold.board('Not in service', '#15181a', '#ffc64a', false));
             board.position.set(length / 2 - hung.back, hung.up, 0);
@@ -223,14 +226,52 @@ export function makeTrams(THREE: Three, kit: Kit, city: City): TramView {
           }
           group.position.set(p.x, d.base + d.rise * u + RAIL_TOP, p.y);
           group.rotation.set(0, -Math.atan2(d.along.y, d.along.x), tilt, 'YXZ');
-          parked.add(group);
+          berth.add(group);
         }
+        parked.add(berth);
+        return { all: berth, bodies, colour: other };
+      }) };
+    });
+  };
+  /** Those that are in at a time, none beyond the ground that is drawn. */
+  const attend = (t: number, eye: Vec2): void => {
+    for (const y of yards) {
+      const here = parkedAt(changesOf(city).find((c) => c.depot === y.depot)!, t);
+      y.berths.forEach((b, track) => {
+        const one = here.find((h) => h.track === track);
+        b.all.visible = !!one;
+        if (!one) return;
+        const colour = one.route?.colour ?? y.other;
+        if (colour !== b.colour) { b.colour = colour; b.bodies.forEach((m, k) => { m.geometry = shape('rail', colour, k !== 1); }); }
+        for (const g of b.all.children) g.visible = Math.hypot(g.position.x - eye.x, g.position.z - eye.y) < FAR;
       });
     }
   };
 
+  /** The height of the middle of a railway edge so far along it, where that is drawn; null where it is not, or is hidden. */
+  const edgeAt = (edge: number, along: number, at: Vec2): number | null => {
+    for (const l of lines) {
+      if (l.route !== `${edge}`) continue;
+      if (hidden.get(l)?.(at)) return null;
+      let d = l.from ?? 0;
+      if (along < d - 0.01) continue;
+      for (let i = 1; i < l.pts.length; i++) {
+        const len = Math.hypot(l.pts[i].x - l.pts[i - 1].x, l.pts[i].y - l.pts[i - 1].y);
+        if (along <= d + len + 0.01) return l.z[i - 1] + (l.z[i] - l.z[i - 1]) * (len ? Math.max(0, Math.min(1, (along - d) / len)) : 0);
+        d += len;
+      }
+    }
+    return null;
+  };
+  /** The same for an empty train's own way: on the railway, or in a depot. */
+  const wayAt = (v: Service, s: number): number | null => {
+    const { on, z } = v.empty!, { at, piece: i } = placeOn(v, s), t = Math.max(0, Math.min(1, (s - v.along[i]) / (v.along[i + 1] - v.along[i] || 1)));
+    const end = (k: number): number | null => { const e = on[k]; return e ? edgeAt(e.edge, e.s, at) : z[k]; }, a = end(i), b = end(i + 1);
+    return a === null || b === null ? null : a + (b - a) * t + RAIL_TOP;
+  };
   /** The rails' height `s` along a service's line, on its own side; null where the scene does not reach, in a tunnel, or inside a bridge. */
   const heightAt = (v: Service, s: number): number | null => {
+    if (v.empty) return wayAt(v, s);
     let along = v.way > 0 ? s : v.along[v.along.length - 1] - s, route = v.route.id;
     if (v.track) {
       const { at, piece } = placeOn(v, s), t = v.track[piece];
@@ -281,8 +322,7 @@ export function makeTrams(THREE: Three, kit: Kit, city: City): TramView {
     shown = [];
     if (!lines.length) { all.visible = false; return false; }
     all.visible = true;
-    // none stands beyond the ground that is drawn
-    for (const g of parked.children) g.visible = Math.hypot(g.position.x - eye.x, g.position.z - eye.y) < FAR;
+    attend(t, eye);
     for (const v of services()) {
       const { sections: SECTIONS, length: SECTION } = KIND[v.kind], HALF = WIDE[v.kind];
       let pool = pools.get(v), used = 0;

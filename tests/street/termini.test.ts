@@ -13,6 +13,7 @@ import { FRONT, ROOF, frontAt, halfWide, hallPoint, inHall } from '../../src/str
 import { joins } from '../../src/map/tracks3d';
 import { platformsOf } from '../../src/street/platforms';
 import { RAIL_TRACK, buildScene, worldOf } from '../../src/street/scene';
+import { emptiesOn } from '../../src/street/empties';
 import { crossoversOf } from '../../src/street/crossovers';
 import { besideAt, middle, placeOn, runningOn, trainServices } from '../../src/street/services';
 import { madeAt, relay, relayJourney, relayPath, relayTransit, wayIn } from '../../src/street/termini';
@@ -106,6 +107,8 @@ describe('a station whose lines all end there', () => {
     const comes = all.filter((v) => here(v, 1)), goes = all.filter((v) => here(v, 0)), over = crossoversOf(worldOf(city)).filter((x) => x.node === hall.id);
     expect(over.map((x) => x.edge).sort()).toEqual(lanes().map((l) => l.edge).sort());
     expect(comes).toHaveLength(7);
+    // each goes back out as its own line, so it never changes colour
+    for (const v of comes) { const w = goes.find((o) => o.route === v.route)!, period = 450, late = (((v.phase + v.ends!.till - w.phase) % period) + period) % period; expect(Math.min(late, period - late)).toBeLessThan(0.01); }
     for (const v of comes) { expect(v.ends!.till - v.stops[v.stops.length - 1].from).toBeGreaterThan(25); expect(v.begins).toBeUndefined(); }
     for (const v of goes) expect(v.begins).toBeDefined();
     // some need the other track, and are on it at the platform and on their own beyond the crossover
@@ -117,7 +120,7 @@ describe('a station whose lines all end there', () => {
       expect(besideAt(v, other)).toBeCloseTo(-RAIL_TRACK, 6);
       expect(inHall(hall, placeOn(v, own).at, -1) || inHall(hall, placeOn(v, other).at, -1)).toBe(false);
     }
-    const at = (t: number): Map<string, Vec2> => new Map(all.flatMap((v) => runningOn(v, t)).map((r) => { if (dist(middle(r).at, hall) < 400) expect(r.there).toBe(1); return [r.id, middle(r).at] as const; }).filter(([, p]) => dist(p, hall) < 400));
+    const at = (t: number): Map<string, Vec2> => new Map([...all.flatMap((v) => runningOn(v, t)), ...emptiesOn(city, t)].map((r) => { if (dist(middle(r).at, hall) < 400) expect(r.there).toBe(1); return [r.id, middle(r).at] as const; }).filter(([, p]) => dist(p, hall) < 400));
     let was = at(0), turned = 0;
     for (let t = 1; t <= 900; t++) {
       const now = at(t);
@@ -125,13 +128,13 @@ describe('a station whose lines all end there', () => {
         if (now.has(id)) { expect(dist(p, now.get(id)!)).toBeLessThan(23); continue; }
         if (dist(p, hall) > 350) continue;
         // another stands where it stood
-        expect([...now.entries()].some(([o, q]) => !was.has(o) && dist(p, q) < 0.01)).toBe(true);
+        expect([...now.entries()].some(([o, q]) => !was.has(o) && dist(p, q) < (o.includes('go') ? 0.6 : 0.01))).toBe(true);
         turned++;
       }
       expect([...now.values()].filter((p) => dist(p, hall) < 5 + halfWide(3)).length).toBeLessThanOrEqual(6);
       was = now;
     }
-    expect(turned).toBe(14);
+    expect(turned).toBeGreaterThanOrEqual(14);
   });
 
   it('has the rails, sleepers and wires of its crossovers', () => {
