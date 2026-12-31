@@ -1545,6 +1545,23 @@ try {
   }
   console.log('trams OK');
 
+  // the clocks and boards of a station go by the time here
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  const place = await page.evaluate(() => { const n = window.__city.rail.nodes.find((q) => q.hall) ?? window.__city.rail.nodes.find((q) => q.station && !q.station.underground); return { x: n.x, y: n.y }; });
+  await page.click('#streetbtn');
+  await svClickAt(place.x, place.y);
+  await page.waitForFunction(() => window.__debug.streetView?.frames > 0, null, { timeout: 60000 });
+  const told = await page.evaluate(() => {
+    const now = new Date(), two = (n) => `${n}`.padStart(2, '0'), at = (d) => `${two(d.getHours())}:${two(d.getMinutes())}`;
+    return { ...window.__debug.streetView.clocks(), times: [at(now), at(new Date(now - 60000))], info: window.__debug.streetView.info() };
+  });
+  assert(told.faces > 0 && told.boards.length > 0, `a station has clocks and boards: ${told.faces}, ${told.boards.length}`);
+  for (const b of told.boards) assert(told.times.includes(b.said.slice(0, 5)), `${b.title} shows ${b.said.slice(0, 5)}, not ${told.times[0]}`);
+  assert(told.boards.some((b) => / (Due|\d+ min)$/.test(b.said)), 'trains are listed');
+  assert(told.info.textures <= told.info.kit.shared + told.info.kit.held + SHADOW_TEXTURES, `with boards: ${told.info.textures} textures, ${told.info.kit.shared} shared and ${told.info.kit.held} signs`);
+  await page.click('#streetview .svmap');
+  console.log(`clocks and boards OK: ${told.faces} faces, ${told.boards.length} boards`);
+
   // the building panel's link drops in facing that building
   const sPlot = await page.evaluate(() => window.__city.plots.filter((p) => p.type === 'tenement')[5].id);
   await page.evaluate((id) => window.__debug.openPlot(id), sPlot);

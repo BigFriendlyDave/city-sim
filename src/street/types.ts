@@ -135,16 +135,16 @@ export interface SceneCar { id: string; at: Vec2; z: number; along: Vec2; rise: 
 /**
  * A station platform beside the stretch `pts` of the track, on its left (`side` 1) or its right. Per point, `z` is the
  * line's own height and `foot` the lowest ground under the platform. `board`: which of its points the name stands at, if not
- * half way along, and how far in from the back (m).
+ * half way along, and how far in from the back (m). `node` is its station on the railway, and `number` its own there, from 1.
  */
-export interface ScenePlatform { name: string; pts: Vec2[]; z: number[]; foot: number[]; side: 1 | -1; board?: { at: number; back: number } }
+export interface ScenePlatform { name: string; pts: Vec2[]; z: number[]; foot: number[]; side: 1 | -1; board?: { at: number; back: number }; node?: number; number?: number }
 /**
  * The building of a station whose lines all end there (street/hall.ts), in its own directions: x along the tracks (`along`)
  * and y across them (to the right of it on the map), from its middle `at`. `side` is where the street is, `half` how far out
  * the platforms reach. `floor` is the height of the floor inside the doors, `top` of the highest platform, `foot` below all
  * the ground there and `ramp` the ground where the slope to the doors starts. `floors` join the platforms, z0 at x0 to z1 at x1.
  */
-export interface SceneHall { name: string; at: Vec2; along: Vec2; side: 1 | -1; half: number; floor: number; top: number; foot: number; ramp: number; floors: { x0: number; x1: number; y0: number; y1: number; z0: number; z1: number }[] }
+export interface SceneHall { name: string; node: number; at: Vec2; along: Vec2; side: 1 | -1; half: number; floor: number; top: number; foot: number; ramp: number; floors: { x0: number; x1: number; y0: number; y1: number; z0: number; z1: number }[] }
 /** Poles that hold the tram wires up over the road, whose middle there is `mid`, at `z`; `left` is a unit vector across it. */
 export interface SceneSpan { mid: Vec2; z: number; left: Vec2; poles: { at: Vec2; z: number }[] }
 /** A mast by the railway, on what is at `z`; `line` is the railway's own height there and `over` the tracks whose wires it holds. */
@@ -166,6 +166,8 @@ export interface Scene {
   cars: SceneCar[];
   benches: SceneThing[];
   bins: SceneThing[];
+  /** Clocks on posts, with a face each way along the street. */
+  clocks?: SceneThing[];
   platforms?: ScenePlatform[];
   /** The ends of lines that stop at a station: the middle of the two tracks, the way that trains leave, and the line's own height. */
   buffers?: { at: Vec2; dir: Vec2; z: number }[];

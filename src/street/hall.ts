@@ -60,7 +60,7 @@ export function hallOf(city: City, n: RailNode): SceneHall {
   const first = side > 0 ? m - 1 : 0, floor = platformTop(city, n, 0, first);
   const corners = [-ROOF, 0, ROOF].flatMap((x) => [-out, -w, 0, w, out].map((y) => uncut(city, hallPoint(n, x, y))));
   return {
-    name: n.station!.name, at: { x: n.x, y: n.y }, along, side, half: w, floor, top: Math.max(floor, ...[-ROOF, ROOF].flatMap((x) => lanes.map((_, lane) => platformTop(city, n, x, lane)))), foot: Math.min(...corners) - 0.6,
+    name: n.station!.name, node: n.id, at: { x: n.x, y: n.y }, along, side, half: w, floor, top: Math.max(floor, ...[-ROOF, ROOF].flatMap((x) => lanes.map((_, lane) => platformTop(city, n, x, lane)))), foot: Math.min(...corners) - 0.6,
     ramp: uncut(city, hallPoint(n, 0, side * (out + FRONT.ramp))), floors,
   };
 }

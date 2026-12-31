@@ -26,7 +26,9 @@ generator: ends open cases; (c) let the front face a street, and level the groun
 
 - Clocks and boards (asked for during step 1): clocks in the streets and stations that show the city's own time, the one on a
   hall's front included, which is only painted now; and a departures and arrivals board in the stations that lists the trains
-  as they run. The board comes after the depots, which change when trains come and go.
+  as they run. The board comes after the depots, which change when trains come and go. As built: the time is the case's own while
+  one is being played, and else that of the player's computer; the boards count minutes, since a case's clock stands still between
+  actions and the trains do not. A clock on a post stands in every shopping parade and high street, and in each street of the centre.
 
 **Steps:** 1. wires. 2. entrances on streets. 3. level ground. 4. turning round and depots (its own design first). 5. clocks and
 boards. 6. speed, full tests, review.

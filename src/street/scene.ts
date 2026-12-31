@@ -1,3 +1,4 @@
+import { clocksOf } from './clocks';
 import { bbox, dist, pointAtChainage, pointInPolygon, projectToPolyline, polylineLength } from '../core/geom';
 import type { BBox, Vec2 } from '../core/geom';
 import { SpatialGrid } from '../core/spatial';
@@ -573,6 +574,7 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
   const cars: SceneCar[] = [];
   const benches: SceneThing[] = [];
   const bins: SceneThing[] = [];
+  const clocks: SceneThing[] = [];
   const markers: SceneMarker[] = [];
   const spans: SceneSpan[] = [];
   /** A post on a pavement, with the height there. */
@@ -599,6 +601,7 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     }
     for (const { at, facing } of placed.benches) if (dist(at, c) <= radius) benches.push({ at, z: surface(at), facing });
     for (const { at, facing, off } of placed.bins) if (dist(at, c) <= radius) bins.push({ at, z: heightOn(e, profile, at, off), facing });
+    for (const { at, facing, off } of clocksOf(ctx.world, e)) if (dist(at, c) <= radius) clocks.push({ at, z: heightOn(e, profile, at, off), facing });
     for (const { id, at, along, way, off, shape, colour } of placed.cars) {
       if (dist(at, c) > radius) continue;
       /** The road under a wheel: `f` metres ahead of the middle and `r` to the car's right. */
@@ -719,5 +722,5 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     }
   }
 
-  return { centre: { x: c.x, y: c.y }, radius, ground: { x0, y0, step: GROUND_STEP, n, z, fine }, buildings, roads, lines, water, markers, trees: trees(ctx.world, c, radius).filter((t) => cutAt(city, t.at) < 0.3 && !platforms.some((f) => onPlatform(f, t.at, 1.5)) && !inside.some((h) => inHall(h, t.at, 3)) && !depots.some((d) => inDepot(d, t.at, 4))), fences: runs, lamps, cars, benches, bins, platforms, buffers, spans, masts, halls, depots };
+  return { centre: { x: c.x, y: c.y }, radius, ground: { x0, y0, step: GROUND_STEP, n, z, fine }, buildings, roads, lines, water, markers, trees: trees(ctx.world, c, radius).filter((t) => cutAt(city, t.at) < 0.3 && !platforms.some((f) => onPlatform(f, t.at, 1.5)) && !inside.some((h) => inHall(h, t.at, 3)) && !depots.some((d) => inDepot(d, t.at, 4))), fences: runs, lamps, cars, benches, bins, clocks, platforms, buffers, spans, masts, halls, depots };
 }

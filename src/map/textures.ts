@@ -367,6 +367,9 @@ function tinted(m: ThreeNs.Material): void {
   m.customProgramCacheKey = (): string => 'tinted';
 }
 
+/** A lit board whose words change: `paint` draws them again. */
+export interface Screen { material: ThreeNs.Material; paint(draw: (g: CanvasRenderingContext2D, w: number, h: number) => void): void }
+
 /** What one scene uses of a kit that belongs to it alone: a building's own colours and its signs. */
 export interface Hold {
   wall(surface: Surface, colour: string): ThreeNs.Material;
@@ -378,6 +381,8 @@ export interface Hold {
   /** The firms in an office, a line each with its trade under it. */
   plate(firms: readonly { name: string; trade: string }[], paint: string, ink: string): ThreeNs.Material;
   entrance(label: keyof typeof ENTRANCE_COLOUR, name: string): ThreeNs.Material;
+  /** The same one for the same key. */
+  screen(key: string, width: number, height: number, paint: string): Screen;
   /** A name floating over a marker; null without a document. */
   sprite(text: string): ThreeNs.SpriteMaterial | null;
   /** The scene has gone: what nothing else holds is freed. */
@@ -468,6 +473,19 @@ export function makeKit(THREE: Three): Kit {
       plate: (firms, paint, ink) => get(`f|${paint}|${ink}|${firms.map((f) => `${f.name}|${f.trade}`).join('|')}`, () => daylit(plateTexture(THREE, firms, paint, ink), paint)).material,
       // lit from inside: unaffected by the sun
       entrance: (label, name) => get(`e|${label}|${name}`, () => { const t = entranceTexture(THREE, label, name); return { material: flat(t, ENTRANCE_COLOUR[label]), texture: t }; }).material,
+      screen: (key, width, height, paint) => {
+        const { material, texture: t } = get(`c|${key}`, () => {
+          const t = canvasTexture(THREE, width, height, (g) => { g.fillStyle = paint; g.fillRect(0, 0, width, height); });
+          if (t) t.anisotropy = 4;
+          return { material: flat(t, paint), texture: t };
+        });
+        return { material, paint: (draw) => {
+          const g = (t?.image as HTMLCanvasElement | undefined)?.getContext('2d');
+          if (!g) return;
+          draw(g, width, height);
+          t!.needsUpdate = true;
+        } };
+      },
       sprite: (text) => {
         if (!hasDocument()) return null;
         return get(`n|${text}`, () => {

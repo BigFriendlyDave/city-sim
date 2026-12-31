@@ -20,6 +20,8 @@ const DOORS = [-6, 0, 6];
 /** The front's walls go this far over the floor (m). */
 const FRONT_TOP = 7.6;
 const CURVE = 8;
+/** The middle of the clock on the front, over the floor (m). */
+export const GABLE_CLOCK = FRONT_TOP + 1.35;
 
 /** Boxes and walls in the hall's own directions. */
 class Pen {
@@ -62,7 +64,7 @@ export function hallMeshes(THREE: Three, kit: Kit, hold: Hold, scene: Scene): Th
   const out: ThreeNs.Object3D[] = [];
   for (const h of scene.halls ?? []) {
     const pen = new Pen(h), { side, floor, foot } = h, spring = h.top + SPRING;
-    const brick = new Builder(), stone = new Builder(), glass = new Builder(), lead = new Builder(), iron = new Builder(), paving = new Builder(), dark = new Builder(), white = new Builder();
+    const brick = new Builder(), stone = new Builder(), glass = new Builder(), lead = new Builder(), iron = new Builder(), paving = new Builder();
     const wallAt = h.half + WALL, span = wallAt, bay = (2 * ROOF) / BAYS;
 
     // the long walls, a window to each bay; the front's doors go through the one on its side
@@ -132,20 +134,6 @@ export function hallMeshes(THREE: Three, kit: Kit, hold: Hold, scene: Scene): Th
     const gable: [number, number][] = [[-3, roof + 0.1], [3, roof + 0.1], [3, roof + 1.5], [0, roof + 2.9], [-3, roof + 1.5]];
     for (const y of [face, face - side * 0.5]) { pen.quad(brick, [gable[0], gable[1], gable[2], gable[4]].map(([x, z]) => [x, y, z])); pen.quad(brick, [gable[4], gable[2], gable[3], gable[3]].map(([x, z]) => [x, y, z])); }
     for (let k = 1; k <= 4; k++) { const [a, za] = gable[k], [c, zc] = gable[(k + 1) % 5]; pen.quad(stone, [[a, face + side * 0.1, za], [c, face + side * 0.1, zc], [c, face - side * 0.6, zc], [a, face - side * 0.6, za]]); }
-    /** A disc, or a hand, on the clock. */
-    const cz = roof + 1.35, disc = (b: Builder, r: number, off: number): void => {
-      const c = pen.v(b, 0, face + side * off, cz), ring = Array.from({ length: 24 }, (_, k) => pen.v(b, Math.cos((k * Math.PI) / 12) * r, face + side * off, cz + Math.sin((k * Math.PI) / 12) * r));
-      ring.forEach((p, k) => b.tri(0, c, p, ring[(k + 1) % 24]));
-    };
-    disc(dark, 1.05, 0.05);
-    disc(white, 0.92, 0.08);
-    /** The way to the right as the clock is read from the street. */
-    const right = side;
-    for (const [hour, long, thin] of [[10.15, 0.5, 0.05], [1.8, 0.78, 0.035]]) {
-      const a = (hour * Math.PI) / 6, dx = Math.sin(a) * right, dz = Math.cos(a), px = dz * thin, pz = -dx * thin;
-      pen.quad(dark, [[-px, face + side * 0.11, cz - pz], [px, face + side * 0.11, cz + pz], [dx * long + px, face + side * 0.11, cz + dz * long + pz], [dx * long - px, face + side * 0.11, cz + dz * long - pz]]);
-    }
-
     // the slope to the doors, with a low wall each side
     const R = FRONT.rampHalf, g = h.ramp + 0.04, flat = face + side * 2;
     pen.quad(paving, [[-R, face, floor], [R, face, floor], [R, flat, floor], [-R, flat, floor]], (p) => [p[0], p[1]]);
@@ -162,7 +150,7 @@ export function hallMeshes(THREE: Three, kit: Kit, hold: Hold, scene: Scene): Th
 
     for (const [b, part, material] of [
       [brick, 'wall', kit.plain('#a65d45', { surface: 'brick' })], [stone, 'stone', kit.plain('#cdbf9f', { surface: 'stone' })], [glass, 'glass', kit.glass()], [lead, 'lead', kit.plain('#7d868c')],
-      [iron, 'iron', kit.plain('#3f5a55')], [paving, 'floor', kit.plain('#aca79d', { surface: 'paving' })], [dark, 'clock', kit.plain('#1e2224')], [white, 'face', kit.plain('#f4f1e6')],
+      [iron, 'iron', kit.plain('#3f5a55')], [paving, 'floor', kit.plain('#aca79d', { surface: 'paving' })],
     ] as const) {
       const m = new THREE.Mesh(b.build(THREE), material);
       m.userData = { kind: 'hall', part, ...(part === 'glass' ? { board: true } : {}) };

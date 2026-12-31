@@ -174,7 +174,7 @@ describe('a station whose lines all end there', () => {
 
   it('is one arch over every platform, high enough for the trains, with its name on the front', () => {
     const s = buildScene(city, { pos: hall } as never, 150), root = sceneToObject(THREE, s), parts = root.children.filter((o) => o.userData.kind === 'hall') as THREE.Mesh[];
-    expect(new Set(parts.map((m) => m.userData.part))).toEqual(new Set(['wall', 'stone', 'glass', 'lead', 'iron', 'floor', 'clock', 'face', 'name']));
+    expect(new Set(parts.map((m) => m.userData.part))).toEqual(new Set(['wall', 'stone', 'glass', 'lead', 'iron', 'floor', 'name']));
     expect(parts.filter((m) => m.userData.text === 'North Westerley Central')).toHaveLength(2);
     for (const m of parts) for (const v of m.geometry.getAttribute('position').array) expect(Number.isFinite(v)).toBe(true);
     const iron = parts.find((m) => m.userData.part === 'iron')!.geometry.getAttribute('position');

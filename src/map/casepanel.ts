@@ -45,7 +45,8 @@ export interface CasePanel {
   /** Settles once a saved case is taken up, or cannot be. */
   ready(): Promise<void>;
   /** The time in the case being played, or null. */
-  clock(): { stamp: string; text: string } | null;
+  /** `minute` is that of the day. */
+  clock(): { stamp: string; text: string; minute: number } | null;
   /** What stands in these parking spaces now, or null with no case being played. */
   parked(spaces: string[]): Promise<Parked | null>;
   destroy(): void;
@@ -219,8 +220,8 @@ export function createCasePanel(root: HTMLElement, city: City, size: number, dep
     if (!dead) render();
   }
 
-  function clock(): { stamp: string; text: string } | null {
-    return !s || checking || s.over !== null ? null : { stamp: `${s.file.caseSeed}:${s.t}`, text: `Day ${dayOf(s.t)}, ${weekday(s.t)} ${timeOfDay(s.t)}` };
+  function clock(): { stamp: string; text: string; minute: number } | null {
+    return !s || checking || s.over !== null ? null : { stamp: `${s.file.caseSeed}:${s.t}`, text: `Day ${dayOf(s.t)}, ${weekday(s.t)} ${timeOfDay(s.t)}`, minute: s.t % DAY };
   }
 
   /** May the player act now? If not, say why. */

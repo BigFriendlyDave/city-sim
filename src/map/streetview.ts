@@ -9,6 +9,8 @@ import { angleBetween, keyStep, placeLabel, stepsFrom, whereabouts } from '../st
 import { SCENE_RADIUS, arrowHeight, buildScene } from '../street/scene';
 import { carWords, carsAround, plateOf } from '../street/cars';
 import { nearFirst, parkedCars, type Parked } from './parked';
+import { makeClocks } from './clocks3d';
+import type { Clocks } from './clocks3d';
 import { makeTrams } from './trams3d';
 import { disposeObject, replaceCars, sceneToObject } from './street3d';
 import { makeKit, makeSky } from './textures';
@@ -46,8 +48,8 @@ export interface CarDesk {
   open(): boolean;
   /** Settles once a saved case is taken up, or cannot be. */
   ready(): Promise<void>;
-  /** The time in the case being played, and in words; null if there is none. */
-  clock(): { stamp: string; text: string } | null;
+  /** The time in the case being played, in words, and the minute of the day; null if there is none. */
+  clock(): { stamp: string; text: string; minute: number } | null;
   parked(spaces: string[]): Promise<Parked | null>;
   check(carId: string): Promise<PlateRead>;
   go(plotId: string): void;
@@ -68,6 +70,8 @@ interface DebugView {
   /** The trams and trains drawn, and a way to hold them at a time (s), or let them run again (null). */
   trams(): { id: string; at: Vec2; solid: number }[];
   holdTrams(t: number | null): void;
+  /** The clocks' faces, and what the station boards say. */
+  clocks(): ReturnType<Clocks['shown']>;
   /** What the GPU holds, and how many textures the kit says there should be. */
   info(): { textures: number; geometries: number; kit: { shared: number; held: number }; drawn: number };
 }
@@ -85,6 +89,8 @@ function webglAvailable(): boolean {
 
 /** At least this long between pictures that only trams ask for, and between looks for a tram when none is in view (ms). */
 const TRAM_FRAME = 30, TRAM_LOOK = 250;
+/** The clocks and boards are looked at so often (ms). */
+const CLOCK_LOOK = 1000;
 const nextPaint = (): Promise<void> => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
 
 /**
@@ -161,6 +167,8 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
 
   /** Draws the cars again; nothing until there is a street. */
   let redrawCars = (): void => {};
+  /** Puts the clocks and boards right, if there are any. */
+  let retell = (): void => {};
   const parked = parkedCars({
     stamp: () => desk?.clock()?.stamp ?? null,
     ask: (spaces) => desk!.parked(spaces),
@@ -170,6 +178,7 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
   const refresh = (): void => {
     if (closed) return;
     clockEl.textContent = desk?.clock()?.text ?? '';
+    retell();
     void parked.refresh();
   };
 
@@ -222,6 +231,15 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
     const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     let held: number | null = still ? performance.now() / 1000 : null;
     const tramTime = (): number => held ?? performance.now() / 1000;
+    // the clocks show the time in the case being played, or else the time here; the boards go by the trains
+    const clocks = makeClocks(THREE, kit, city);
+    scene3.add(clocks.all);
+    const tell = (): boolean => {
+      const now = new Date();
+      return clocks.any() && clocks.tell(desk?.clock()?.minute ?? now.getHours() * 60 + now.getMinutes(), tramTime());
+    };
+    retell = () => { if (!closed && tell()) schedule(); };
+    const telling = window.setInterval(() => retell(), CLOCK_LOOK);
     let drawnAt = 0, tick = 0;
     /** Goes on drawing while a tram is in view, and otherwise looks now and then whether one has come. */
     const runTrams = (): void => {
@@ -334,7 +352,7 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
     };
     const publish = (): void => {
       const d = debugRoot();
-      if (d) d.streetView = { vp: cur, plotIds, h: heading, pitch, frames, arrows: arrowInfo, setLook, info, trams: () => trams.shown(), holdTrams, cars: carInfo, parked: () => (parked.busy() ? 'asking' : 'known') };
+      if (d) d.streetView = { vp: cur, plotIds, h: heading, pitch, frames, arrows: arrowInfo, setLook, info, trams: () => trams.shown(), holdTrams, clocks: () => clocks.shown(), cars: carInfo, parked: () => (parked.busy() ? 'asking' : 'known') };
     };
     const info = (): ReturnType<DebugView['info']> => {
       const geos = new Set<ThreeNs.BufferGeometry>();
@@ -375,6 +393,7 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
       pin.scale.setScalar(Math.min(1, camera.position.distanceTo(pin.position) / 14));
       camera.updateMatrixWorld();
       trams.place(tramTime(), { x: camera.position.x, y: camera.position.z, z: camera.position.y });
+      tell();
       renderer.render(scene3, camera);
       const where = whereabouts(city.size, cur.pos, heading);
       if (whereEl.textContent !== where) whereEl.textContent = where;
@@ -396,6 +415,7 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
       group = next;
       scene3.add(group);
       trams.street(sc);
+      clocks.street(sc);
       light.at(cur.pos.x, cur.z, cur.pos.y);
       plotIds = sc.buildings.map((b) => b.plotId);
       cars = sc.cars;
@@ -497,6 +517,9 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
       window.removeEventListener('resize', resize);
       if (group) { scene3.remove(group); disposeObject(group); group = null; }
       clearTimeout(tick);
+      clearInterval(telling);
+      scene3.remove(clocks.all);
+      clocks.dispose();
       scene3.remove(trams.all);
       trams.dispose();
       kit.dispose();

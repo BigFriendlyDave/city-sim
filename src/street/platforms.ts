@@ -91,7 +91,8 @@ const meets = (f: ScenePlatform, g: ScenePlatform): boolean => {
 /** The platforms of a station whose lines all end there: one each side of every pair of tracks. */
 function hallPlatforms(city: City, node: RailNode, name: string): ScenePlatform[] {
   const { along, lanes } = node.hall!, pitch = 2 * PLATFORM.far, n = Math.ceil((2 * HALL_PLATFORM) / STEP);
-  return lanes.flatMap((_, lane) => ([1, -1] as const).map((side) => {
+  // in order from one side to the other, as they are numbered
+  return lanes.flatMap((_, lane) => ([-1, 1] as const).map((side) => {
     const mid = (lane - (lanes.length - 1) / 2) * pitch, pts: Vec2[] = [], z: number[] = [], foot: number[] = [];
     for (let k = 0; k <= n; k++) {
       const x = -HALL_PLATFORM + (2 * HALL_PLATFORM * k) / n, at = (o: number): Vec2 => ({ x: node.x + along.x * x - along.y * (mid + o), y: node.y + along.y * x + along.x * (mid + o) });
@@ -129,6 +130,7 @@ export function platformsOf(w: World, id: number): ScenePlatform[] {
       }
       p = all.map((x) => x.f);
     }
+    p.forEach((f, k) => { f.node = id; f.number = k + 1; });
     c.set(id, p);
   }
   return p;

@@ -164,10 +164,26 @@ function binShape(THREE: Three): ThreeNs.BufferGeometry {
   return f.build();
 }
 
+/** The clocks in the streets: the middle of the faces over the ground, their radius, and from one to the other (m). */
+export const CLOCK_POST = { up: 3.55, r: 0.42, deep: 0.3 } as const;
+/** An iron post with a drum on it, whose ends look along +x and -x. */
+function clockShape(THREE: Three): ThreeNs.BufferGeometry {
+  const f = new Faces(THREE), post = '#26382f', gilt = '#b89a4a', { up, r, deep } = CLOCK_POST;
+  const flat = (q: number, y: number): P3[] => ring(10, (a) => [Math.cos(a) * q, y, Math.sin(a) * q]), drum = (x: number): P3[] => ring(24, (a) => [x, up + Math.cos(a) * r * 1.12, Math.sin(a) * r * 1.12]);
+  f.loft(post, flat(0.2, -0.3), flat(0.19, 0.35));
+  f.loft(post, flat(0.13, 0.35), flat(0.11, 0.95));
+  f.loft(gilt, flat(0.14, 0.95), flat(0.14, 1.02));
+  f.loft(post, flat(0.075, 1.02), flat(0.06, up - r));
+  f.loft(gilt, flat(0.1, up - r - 0.16), flat(0.1, up - r - 0.1));
+  f.loft(post, drum(-deep / 2), drum(deep / 2));
+  f.loft(gilt, flat(0.06, up + r), flat(0.015, up + r + 0.28));
+  return f.build();
+}
+
 const SHAPES = ['hatch', 'saloon', 'estate', 'van'] as const;
 
 /** The scene's lamps, a mesh for each height, its benches and bins, and its cars, two for each shape: the paint, and all else. */
-export function furnitureMeshes(THREE: Three, kit: Kit, { lamps, cars, benches, bins }: { lamps: SceneLamp[]; cars: SceneCar[]; benches: SceneThing[]; bins: SceneThing[] }): ThreeNs.InstancedMesh[] {
+export function furnitureMeshes(THREE: Three, kit: Kit, { lamps, cars, benches, bins, clocks = [] }: { clocks?: SceneThing[]; lamps: SceneLamp[]; cars: SceneCar[]; benches: SceneThing[]; bins: SceneThing[] }): ThreeNs.InstancedMesh[] {
   const out: ThreeNs.InstancedMesh[] = [];
   const material = kit.painted();
   const stand = (kind: string, of: SceneThing[], shape: () => ThreeNs.BufferGeometry): void => {
@@ -181,6 +197,7 @@ export function furnitureMeshes(THREE: Three, kit: Kit, { lamps, cars, benches, 
   for (const tall of [false, true]) stand('lamp', lamps.filter((l) => l.tall === tall).map((l) => ({ at: l.at, z: l.z, facing: l.toRoad })), () => lampShape(THREE, tall));
   stand('bench', benches, () => benchShape(THREE));
   stand('bin', bins, () => binShape(THREE));
+  stand('clock_post', clocks, () => clockShape(THREE));
   return [...out, ...carMeshes(THREE, kit, cars)];
 }
 
