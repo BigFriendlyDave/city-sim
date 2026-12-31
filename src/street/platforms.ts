@@ -26,10 +26,11 @@ const caches = new WeakMap<City, Map<number, ScenePlatform[]>>();
 const around = (p: Vec2, r: number): BBox => ({ minX: p.x - r, minY: p.y - r, maxX: p.x + r, maxY: p.y + r });
 
 const waters = new WeakMap<WaterBody, BBox>();
-function nearWater(b: WaterBody, p: Vec2): boolean {
+/** Whether p is within r of the box round some water. */
+export function nearWater(b: WaterBody, p: Vec2, r = 1): boolean {
   let x = waters.get(b);
   if (!x) { x = bbox(b.polygon); waters.set(b, x); }
-  return p.x > x.minX - 1 && p.x < x.maxX + 1 && p.y > x.minY - 1 && p.y < x.maxY + 1;
+  return p.x > x.minX - r && p.x < x.maxX + r && p.y > x.minY - r && p.y < x.maxY + r;
 }
 
 /** Whether p, a point of a platform beside edge e, has nothing there. */

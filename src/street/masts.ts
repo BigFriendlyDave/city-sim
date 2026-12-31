@@ -5,7 +5,7 @@ import type { BBox, Vec2 } from '../core/geom';
 import type { City, RailEdge } from '../model/types';
 import type { World } from './greenery';
 import { ROOF, inHall } from './hall';
-import { PLATFORM, onPlatform, platformsOf } from './platforms';
+import { PLATFORM, nearWater, onPlatform, platformsOf } from './platforms';
 
 /** `s` along its edge, `off` to its left; `on` a platform or the ground; `both`: it holds the wire of the further track too. */
 export interface PlacedMast { s: number; at: Vec2; off: number; on: 'ground' | 'platform'; both: boolean }
@@ -30,7 +30,7 @@ function free(w: World, e: RailEdge, p: Vec2): boolean {
   for (const r of w.roads.query(around(p, 20))) if (projectToPolyline(r.pts, p).dist < w.reach(r) + KERB) return false;
   if (e.bridge) return true;
   for (const q of w.plots.query(around(p, 2))) if (q.type !== 'gap_site' && (pointInPolygon(p, q.footprint) || projectToPolyline([...q.footprint, q.footprint[0]], p).dist < WALL)) return false;
-  return w.city.water.every((b) => !pointInPolygon(p, b.polygon) && projectToPolyline([...b.polygon, b.polygon[0]], p).dist >= WATER);
+  return w.city.water.every((b) => !nearWater(b, p, WATER) || (!pointInPolygon(p, b.polygon) && projectToPolyline([...b.polygon, b.polygon[0]], p).dist >= WATER));
 }
 
 export function heldOf(w: World, e: RailEdge): Held {
