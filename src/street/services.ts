@@ -2,7 +2,7 @@
 import { dist, projectToPolyline } from '../core/geom';
 import type { Vec2 } from '../core/geom';
 import { deriveSeed, makeRng } from '../core/rng';
-import type { City, TransitRoute, TransitStop } from '../model/types';
+import type { City, RailNode, TransitRoute, TransitStop } from '../model/types';
 import { platformsOf, wayOf } from './platforms';
 import { RAIL_TRACK, TRAM_TRACK, rounded, worldOf } from './scene';
 
@@ -32,6 +32,8 @@ const TOP = 22;
 const OFTEN = 450, LESS = 150, SELDOM = 3600;
 /** Trains go opposite ways, or the same way, if the cosine between them is beyond this: those have a track each. */
 const ALIKE = 0.8;
+/** Lines that end side by side at a station have tracks of their own this far from it (m). */
+const BESIDE = 300;
 /** Where a branch crosses the oncoming track: tracks nearer than this touch (m), within this of a junction; looked for so often. */
 const TOUCH = 3.1, JUNCTION = 300, FINE = 3;
 /** So many moves are tried before a timetable is given up. */
@@ -91,6 +93,9 @@ function besidePlatform(city: City, stop: TransitStop, pts: Vec2[], along: numbe
   return best;
 }
 
+/** The stations whose lines all end there, and have been laid out so. */
+const hallsOf = (city: City): Map<number, RailNode> => new Map(city.rail.nodes.flatMap((n) => (n.hall ? [[n.id, n]] : [])));
+
 /** A stretch of track by its ends, to the millimetre or so: edges that meet can differ in the last digit. */
 const name = (a: Vec2, b: Vec2): string => [a.x, a.y, b.x, b.y].map((n) => Math.round(n * 500)).join();
 const pieces = new WeakMap<City, Map<string, NonNullable<Service['track']>[number]>>();
@@ -120,12 +125,12 @@ function serviceOf(city: City, r: TransitRoute, way: 1 | -1): Service {
   if (way < 0) { pts.reverse(); ids.reverse(); minutes.reverse(); }
   const along = [0];
   for (let i = 1; i < pts.length; i++) along.push(along[i - 1] + dist(pts[i - 1], pts[i]));
-  const total = along[along.length - 1], places = new Map(city.transit!.stops.map((s) => [s.id, s]));
+  const total = along[along.length - 1], places = new Map(city.transit!.stops.map((s) => [s.id, s])), halls = hallsOf(city);
   const stops: Service['stops'] = [];
   let i = 0;
   ids.forEach((id, k) => {
     // the first place from here on where the line comes to the stop: it may pass the same junction again later
-    const at = places.get(id)!.at;
+    const stop = places.get(id)!, at = halls.get(stop.railNode ?? -1) ?? stop.at;
     let best = i;
     for (let j = i; j < pts.length; j++) {
       if (dist(pts[j], at) < dist(pts[best], at) - 1e-6) best = j;
@@ -203,8 +208,8 @@ export function tramServices(city: City): Service[] {
   return out;
 }
 
-/** A service's course in the open: per LOOK from its start where it is and which way it goes, and how far along. */
-interface Course { at: ({ at: Vec2; dir: Vec2 } | null)[]; s: number[] }
+/** A service's course in the open: per LOOK from its start where it is and which way it goes, and how far along. Near a station where its line ends beside others it has tracks of its `own`. */
+interface Course { at: ({ at: Vec2; dir: Vec2; own: string } | null)[]; s: number[] }
 
 /** Whether two services would have trains too close, by how much later the first leaves than the second (in LOOKs, below `n`). */
 function clashes(a: Course, b: Course, cross: readonly [number, number][], n: number): Uint8Array {
@@ -215,6 +220,7 @@ function clashes(a: Course, b: Course, cross: readonly [number, number][], n: nu
   a.at.forEach((p, k) => {
     if (p) for (const dx of [-APART, 0, APART]) for (const dy of [-APART, 0, APART]) for (const j of squares.get(square(p.at.x + dx, p.at.y + dy)) ?? []) {
       const q = b.at[j]!;
+      if (p.own && q.own && p.own !== q.own) continue; // side by side
       if (dist(p.at, q.at) < APART && p.dir.x * q.dir.x + p.dir.y * q.dir.y > -ALIKE) mark(j - k);
     }
   });
@@ -276,9 +282,15 @@ export function trainServices(city: City): Service[] {
   const made = routes.flatMap((r) => [serviceOf(city, r, 1), serviceOf(city, r, -1)]).filter((v) => v.track!.some((t) => t !== null));
   if (!made.length) return out;
   /** Each one's places in the open from its start on, one every LOOK. */
+  const halls = [...hallsOf(city).values()];
+  /** The pair of tracks that it is on near a station where they are side by side. */
+  const ownAt = (p: ReturnType<typeof placeOn>, v: Service): string => {
+    const edge = v.track![p.piece]?.edge, n = halls.find((h) => h.hall!.lanes.some((l) => l.edge === edge));
+    return n && dist(n, p.at) < BESIDE ? `${edge}` : '';
+  };
   const paths = made.map((v): Course => {
     const path: Course = { at: [], s: [] }, end = v.stops[v.stops.length - 1].till;
-    for (let t = 0; t <= end; t += LOOK) { const { s } = at(v, t), p = placeOn(v, s); path.s.push(s); path.at.push(v.track![p.piece] ? p : null); }
+    for (let t = 0; t <= end; t += LOOK) { const { s } = at(v, t), p = placeOn(v, s); path.s.push(s); path.at.push(v.track![p.piece] ? { ...p, own: ownAt(p, v) } : null); }
     return path;
   });
   const cross = crossingsOf(city, made), rng = makeRng(deriveSeed(city.seed, 'trains'));

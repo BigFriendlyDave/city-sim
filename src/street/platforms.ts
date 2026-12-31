@@ -2,7 +2,7 @@
 // city, never from the viewpoint, and kept for it.
 import { bbox, dist, pointAtChainage, pointInPolygon, polylineLength, projectToPolyline } from '../core/geom';
 import type { BBox, Vec2 } from '../core/geom';
-import type { City, RailEdge, WaterBody } from '../model/types';
+import type { City, RailEdge, RailNode, WaterBody } from '../model/types';
 import { RAIL_BED, dipAt } from './cuttings';
 import type { World } from './greenery';
 import { uncut } from './ground';
@@ -15,6 +15,8 @@ const LENGTHS = [60, 45, 30, 20], GAPS = [6, 10, 16, 24];
 /** At each end it slopes down to the ground (m). */
 export const SLOPE = 4;
 const STEP = 2.5, CLEAR = 0.6;
+/** In a station whose lines all end there the platforms reach this far each way from its middle (m). */
+const HALL = 38;
 /** Two lines at a station that turn less than this between them (the cosine) share their platforms. */
 const IN_LINE = 0.9;
 /** The ground beside it may rise this far over the track, and fall this far below it (m). */
@@ -85,6 +87,20 @@ const meets = (f: ScenePlatform, g: ScenePlatform): boolean => {
   return over(f).some((p) => b.some((q) => dist(p, q) < 3));
 };
 
+/** The platforms of a station whose lines all end there: one each side of every pair of tracks. */
+function hallPlatforms(city: City, node: RailNode, name: string): ScenePlatform[] {
+  const { along, lanes } = node.hall!, pitch = 2 * PLATFORM.far, n = Math.ceil((2 * HALL) / STEP);
+  return lanes.flatMap((_, lane) => ([1, -1] as const).map((side) => {
+    const mid = (lane - (lanes.length - 1) / 2) * pitch, pts: Vec2[] = [], z: number[] = [], foot: number[] = [];
+    for (let k = 0; k <= n; k++) {
+      const x = -HALL + (2 * HALL * k) / n, at = (o: number): Vec2 => ({ x: node.x + along.x * x - along.y * (mid + o), y: node.y + along.y * x + along.x * (mid + o) });
+      const land = [PLATFORM.near, 4.45, 5.45, PLATFORM.far].map((o) => uncut(city, at(o * side)));
+      pts.push(at(0)); z.push(Math.max(...[0, RAIL_BED, -RAIL_BED].map((o) => uncut(city, at(o))))); foot.push(Math.min(...land));
+    }
+    return { name, pts, z, foot, side };
+  }));
+}
+
 /** The platforms of the station at a railway node, one for each way; fewer where there is no room, none underground. */
 export function platformsOf(w: World, id: number): ScenePlatform[] {
   let c = caches.get(w.city);
@@ -93,7 +109,8 @@ export function platformsOf(w: World, id: number): ScenePlatform[] {
   if (p === undefined) {
     const node = w.city.rail.nodes.find((n) => n.id === id);
     p = [];
-    if (node?.station && !node.station.underground) {
+    if (node?.hall && node.station) p = hallPlatforms(w.city, node, node.station.name);
+    else if (node?.station && !node.station.underground) {
       const at = { id, station: node.station }, edges = w.city.rail.edges.filter((e) => e.a === id || e.b === id).sort((a, b) => a.id - b.id);
       // lines that go straight through each other share a pair; where some meet at an angle, each way has its own if there is room
       const from = (e: RailEdge): Vec2 => { const [a, b] = e.a === id ? e.pts : [...e.pts].reverse(), l = dist(a, b); return { x: (b.x - a.x) / l, y: (b.y - a.y) / l }; };

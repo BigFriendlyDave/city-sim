@@ -144,6 +144,8 @@ function ctxOf(city: City): Ctx {
   for (const e of city.roads.edges) roads.insert(e, boxOf(e.pts));
   const rail = new SpatialGrid<RailEdge>(city.size, CELL);
   for (const e of city.rail.edges) rail.insert(e, boxOf(e.pts));
+  const generated = city.generated ? new SpatialGrid<RailEdge>(city.size, CELL) : rail;
+  for (const e of city.generated?.edges ?? []) generated.insert(e, boxOf(e.pts));
   const streetName = new Map<string, string>();
   for (const s of city.streets) streetName.set(s.id, s.name);
   const roadNodes = new Map<number, Vec2>();
@@ -159,7 +161,7 @@ function ctxOf(city: City): Ctx {
   for (const q of quads.walk) corners.insert(q, boxOf(q));
   for (const q of quads.road) mouths.insert(q, boxOf(q));
   const world: World = {
-    city, plots, roads, rail, corners,
+    city, plots, roads, rail, generated, corners,
     surface: (p) => surfaceAt(city, p),
     reach: (e) => e.width / 2 + PAVEMENT[e.cls],
     stand: (p) => { const look = lookOf(city, p); return look && standOf(city, p, look); },
@@ -672,10 +674,16 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     if (!at || dist(at, c) > radius) return;
     markers.push({ kind: 'station', at: { x: at.x, y: at.y }, z: ground(city, at), text, ...(door ? { entrance: true as const } : {}) });
   };
-  const platforms: ScenePlatform[] = [];
+  const platforms: ScenePlatform[] = [], buffers: Scene['buffers'] = [];
   for (const nd of city.rail.nodes) {
     if (!nd.station) continue;
     if (dist(nd, c) <= radius) platforms.push(...platformsOf(ctx.world, nd.id));
+    // where its lines all end, each track stops at a pair of buffers
+    for (const { edge, end } of (dist(nd, c) <= radius && nd.hall?.lanes) || []) {
+      const { along } = nd.hall!, at = city.rail.edges.find((e) => e.id === edge)!.pts[0], dir = { x: along.x * end, y: along.y * end };
+      const beside = (o: number): number => uncut(city, { x: at.x - dir.y * o, y: at.y + dir.x * o });
+      buffers.push({ at, dir, z: Math.max(beside(0), beside(RAIL_BED), beside(-RAIL_BED)) });
+    }
     const under = nd.station.underground;
     station(under ? ctx.doors.get(`r${nd.id}`) : { x: nd.x, y: nd.y }, nd.station.name, under);
   }
@@ -692,5 +700,5 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     }
   }
 
-  return { centre: { x: c.x, y: c.y }, radius, ground: { x0, y0, step: GROUND_STEP, n, z, fine }, buildings, roads, lines, water, markers, trees: trees(ctx.world, c, radius).filter((t) => cutAt(city, t.at) < 0.3 && !platforms.some((f) => onPlatform(f, t.at, 1.5))), fences: runs, lamps, cars, benches, bins, platforms, spans };
+  return { centre: { x: c.x, y: c.y }, radius, ground: { x0, y0, step: GROUND_STEP, n, z, fine }, buildings, roads, lines, water, markers, trees: trees(ctx.world, c, radius).filter((t) => cutAt(city, t.at) < 0.3 && !platforms.some((f) => onPlatform(f, t.at, 1.5))), fences: runs, lamps, cars, benches, bins, platforms, buffers, spans };
 }

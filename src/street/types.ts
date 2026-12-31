@@ -156,5 +156,7 @@ export interface Scene {
   benches: SceneThing[];
   bins: SceneThing[];
   platforms?: ScenePlatform[];
+  /** The ends of lines that stop at a station: the middle of the two tracks, the way that trains leave, and the line's own height. */
+  buffers?: { at: Vec2; dir: Vec2; z: number }[];
   spans?: SceneSpan[];
 }

@@ -68,6 +68,8 @@ export interface RailNode {
   id: number; x: number; y: number;
   station?: { name: string; terminus: boolean; underground: boolean };
   portal?: boolean; junction?: boolean;
+  /** A station whose lines all end there, as laid out for the map (street/termini.ts): which way its tracks run, and the pairs of them from the left, each one's edge and the end that it leaves by. The node is its middle. */
+  hall?: { along: Vec2; lanes: { edge: number; end: 1 | -1 }[] };
 }
 export interface RailEdge { id: number; a: number; b: number; pts: Vec2[]; bridge: boolean; tunnel: boolean; lineIds: string[] }
 export interface RailLine { id: string; kind: 'mainline' | 'lowlevel'; nodeIds: number[] /* in order, from the centre end (lowlevel: from one end junction to the other) */; lastResort?: true /* lowlevel, k < 1: laid under the relaxed rules (see PORTAL_CROSS_RELAXED) */ }
@@ -104,4 +106,4 @@ export type CampusUse = 'main' | 'department' | 'library' | 'union' | 'sports' |
 export interface Campus { universityId: string; use: CampusUse; departments: string[]; beds: number }
 /** A university: 'U1' the old one (named after the city), 'U2' the merged one (a regional name). cores[0] is the main core. */
 export interface University { id: string; name: string; kind: 'old' | 'merged'; cores: { name: string; at: Vec2; node: number /* road node id */ }[] }
-export interface City { version: number; seed: number; name: string; size: number; centre: Vec2; terrain: Terrain; water: WaterBody[]; waterGraph: { nodes: WaterNode[]; edges: WaterEdge[] }; roads: Graph; rail: { nodes: RailNode[]; edges: RailEdge[]; lines: RailLine[] }; districts: District[]; streets: Street[]; plots: Plot[]; openSpaces: OpenSpace[]; shopping: ShoppingArea[]; transfers: Transfer[]; universities: University[]; businesses: Business[] /* sorted by id */; transit: TransitNetwork | null /* null until the transit stage has run */; stats: { dwellings: number; residents: number; businessUnits: number; plots: number; genMs: number } }
+export interface City { version: number; seed: number; name: string; size: number; centre: Vec2; terrain: Terrain; water: WaterBody[]; waterGraph: { nodes: WaterNode[]; edges: WaterEdge[] }; roads: Graph; rail: { nodes: RailNode[]; edges: RailEdge[]; lines: RailLine[] }; generated?: { edges: RailEdge[] } /* the railway as generated, where `rail` is as laid out for the map */; districts: District[]; streets: Street[]; plots: Plot[]; openSpaces: OpenSpace[]; shopping: ShoppingArea[]; transfers: Transfer[]; universities: University[]; businesses: Business[] /* sorted by id */; transit: TransitNetwork | null /* null until the transit stage has run */; stats: { dwellings: number; residents: number; businessUnits: number; plots: number; genMs: number } }

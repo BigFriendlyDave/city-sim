@@ -3,6 +3,8 @@ import type { Vec2 } from '../core/geom';
 import type { City, TransitNetwork } from '../model/types';
 import { buildJourneyGraph, planJourney } from '../transit/planner';
 import type { Journey, JourneyGraph } from '../transit/planner';
+import { relay, relayPath, relayTransit } from '../street/termini';
+import type { Swap } from '../street/termini';
 import { buildPopulation } from '../people/population';
 import { neighbours, personCard, residentsOfPlot, searchPeople, staffList } from '../people/query';
 import type { Population } from '../people/types';
@@ -37,6 +39,7 @@ const scope = self as unknown as {
 };
 
 let graph: JourneyGraph | null = null;
+let swaps: Swap[] = [];
 let theCity: City | null = null;
 let pop: Population | null = null;
 let popBroken = false;
@@ -52,7 +55,9 @@ let broken = false;
 
 const answer = (m: Extract<GenRequest, { type: 'plan' }>): void => {
   try {
-    scope.postMessage({ type: 'journey', jobId: m.jobId, reqId: m.reqId, journey: planJourney(graph!, m.from, m.to) });
+    const j = planJourney(graph!, m.from, m.to);
+    if (j && swaps.length) j.legs = j.legs.map((l) => (l.kind === 'ride' ? { ...l, path: relayPath([...l.path], swaps) } : l));
+    scope.postMessage({ type: 'journey', jobId: m.jobId, reqId: m.reqId, journey: j });
   } catch (e) {
     scope.postMessage({ type: 'error', jobId: m.jobId, reqId: m.reqId, message: messageOf(e) });
   }
@@ -122,7 +127,12 @@ scope.onmessage = (e) => {
     city = generateCity(m.seed, {
       size: m.size,
       onProgress: (stage, frac) => scope.postMessage({ type: 'progress', jobId: m.jobId, stage, frac }),
-      onCity: (c) => scope.postMessage({ type: 'city', jobId: m.jobId, city: c }),
+      onCity: (c) => {
+        // the map draws the railway as it is laid out; everything here goes on using it as it was generated
+        const laid = relay(c);
+        swaps = laid.swaps;
+        scope.postMessage({ type: 'city', jobId: m.jobId, city: swaps.length ? { ...c, rail: laid.rail, generated: { edges: c.rail.edges } } : c });
+      },
     });
   } catch (e) {
     broken = true; popBroken = true;
@@ -132,7 +142,7 @@ scope.onmessage = (e) => {
   }
   theCity = city;
   try {
-    scope.postMessage({ type: 'transit', jobId: m.jobId, transit: city.transit! });
+    scope.postMessage({ type: 'transit', jobId: m.jobId, transit: relayTransit(city.transit!, swaps) });
     graph = buildJourneyGraph(city);
   } catch (e) {
     broken = true;

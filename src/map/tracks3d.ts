@@ -25,6 +25,8 @@ const LONGEST = 7;
 const LEAN = 1;
 /** A tram track's paving, half its width; its rails, and the groove beside each (m). */
 const SETTS = 1, TRAM_RAIL = 0.06, GROOVE = 0.05;
+/** Buffers: how far the beam stands from the end of the track, its height over the rails, and its size (m). */
+const BUFFER = { on: 1.6, up: 0.95, wide: 2.5, tall: 0.42, deep: 0.3 } as const;
 const TRAM_LIFT = ROAD_LIFT + 0.02;
 
 const share = (a: number[], b: number[], t: number): number[] => a.map((z, i) => z + (b[i] - z) * t);
@@ -80,7 +82,7 @@ export function crossings(scene: Pick<Scene, 'roads' | 'lines'>, l: SceneLine): 
 
 export function trackMeshes(THREE: Three, kit: Kit, scene: Scene, sq: Square): ThreeNs.Mesh[] {
   const stones = new Builder(), sleepers = new Builder(), steel = new Builder(), rust = new Builder(), boards = new Builder(), ramps = new Builder();
-  const setts = new Builder(), groove = new Builder();
+  const setts = new Builder(), groove = new Builder(), beams = new Builder(), frames = new Builder();
   const drawn = new Set<string>();
   for (const l of scene.lines) {
     const sides = l.sides ?? { left: l.z, right: l.z };
@@ -146,10 +148,27 @@ export function trackMeshes(THREE: Three, kit: Kit, scene: Scene, sq: Square): T
       strip(ramps, -RAMP, c.sides[1] + ROAD_LIFT, -BOARDS, top);
     }
   }
+  for (const { at, dir, z } of scene.buffers ?? []) for (const track of [RAIL_TRACK, -RAIL_TRACK]) {
+    /** A block by its middle: along the track, across it and up from the rails, and its size the same way. */
+    const block = (b: Builder, x: number, y: number, h: number, l: number, w: number, t: number, slant = 0): void => {
+      const v = (i: number, j: number, k: number): number => { const u = x + (i * l) / 2 + (k > 0 ? 0 : slant), o = track + y + (j * w) / 2; return b.vert(at.x + dir.x * u - dir.y * o, at.y + dir.y * u + dir.x * o, z + RAIL_TOP + h + (k * t) / 2, i + j, k); };
+      for (const s of [1, -1]) {
+        b.quad(0, v(s, -1, -1), v(s, 1, -1), v(s, 1, 1), v(s, -1, 1));
+        b.quad(0, v(-1, s, -1), v(1, s, -1), v(1, s, 1), v(-1, s, 1));
+      }
+      b.quad(0, v(-1, -1, 1), v(1, -1, 1), v(1, 1, 1), v(-1, 1, 1));
+    };
+    block(beams, BUFFER.on, 0, BUFFER.up, BUFFER.deep, BUFFER.wide, BUFFER.tall);
+    for (const s of [1, -1]) {
+      block(frames, BUFFER.on - 0.25, s * RAIL_AT, 0.45, 0.16, 0.16, 1.2);
+      block(frames, BUFFER.on - 0.35, s * RAIL_AT, 0.4, 0.14, 0.12, 1, -0.9);
+    }
+  }
   const out: ThreeNs.Mesh[] = [];
   for (const [b, line, part, material] of [
     [stones, 'rail', 'stones', kit.plain('#8f877b', { surface: 'gravel' })], [sleepers, 'rail', 'sleepers', kit.plain('#5a4c40')],
     [steel, 'rail', 'rails', kit.plain('#b4b8ba', { offset: 5 })], [rust, 'rail', 'rail_sides', kit.plain('#63483a')], [boards, 'rail', 'boards', kit.plain('#77695a')], [ramps, 'rail', 'ramps', kit.plain('#b9ad94', { surface: 'gravel' })],
+    [beams, 'rail', 'buffers', kit.plain('#b3322a')], [frames, 'rail', 'buffer_frames', kit.plain('#3d4348')],
     [setts, 'tram', 'setts', kit.plain('#66635f', { offset: 3, surface: 'paving' })], [groove, 'tram', 'grooves', kit.plain('#1d1e20', { offset: 5 })],
   ] as const) {
     if (b.empty) continue;

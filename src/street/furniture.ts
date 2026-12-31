@@ -127,9 +127,9 @@ function* others(w: World, c: Cache, e: GEdge, p: Vec2, r: number): Generator<{ 
     yield { o, d, joint };
   }
 }
-const nearTrack = (w: World, c: Cache, p: Vec2, tram: number, rail: number): boolean =>
+const nearTrack = (w: World, c: Cache, p: Vec2, tram: number, rail: number, tracks = w.rail): boolean =>
   [...c.trams.query(around(p, tram))].some((t) => toLine(p, t) < tram)
-  || [...w.rail.query(around(p, rail))].some((r: RailEdge) => !r.tunnel && toLine(p, r.pts) < rail);
+  || [...tracks.query(around(p, rail))].some((r: RailEdge) => !r.tunnel && toLine(p, r.pts) < rail);
 
 /** Whether something slim may stand at p beside road e, at least `inside` from its edge. */
 function lampFits(w: World, c: Cache, e: GEdge, p: Vec2, inside = LAMP_IN - 0.05): boolean {
@@ -167,7 +167,8 @@ function carFits(w: World, c: Cache, e: GEdge, p: Vec2, along: Vec2, size: { len
   for (const { o, d, joint } of others(w, c, e, p, 25)) {
     if (d < o.width / 2 + (joint ? CAR_JOINT : o.cls === 'footpath' ? CAR_PATH : CAR_JUNCTION)) return false;
   }
-  if (nearTrack(w, c, p, CAR_TRAM, CAR_RAIL)) return false;
+  // cases know the parked cars by the railway as it was generated
+  if (nearTrack(w, c, p, CAR_TRAM, CAR_RAIL, w.generated)) return false;
   for (const s of c.stops.query(around(p, CAR_STOP))) if (dist(s, p) < CAR_STOP) return false;
   for (const { a, b } of c.ways.query(around(p, CAR_WAY))) if (toLine(p, [a, b]) < CAR_WAY) return false;
   return true;

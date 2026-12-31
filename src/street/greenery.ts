@@ -19,6 +19,8 @@ export interface World {
   plots: SpatialGrid<Plot>;
   roads: SpatialGrid<GEdge>;
   rail: SpatialGrid<RailEdge>;
+  /** The railway as generated: not always as it is laid out. */
+  generated: SpatialGrid<RailEdge>;
   /** The outer corners of pavement where one road runs on as another: beyond the reach of either road's line. */
   corners: SpatialGrid<Vec2[]>;
   /** From a road's centre line to the outer edge of its pavement. */

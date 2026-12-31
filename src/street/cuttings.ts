@@ -17,7 +17,7 @@ const FLOOR = 4.6, UNDER = 0.15;
 /** Metres out for each metre up a bank: the gentlest that there is room for. */
 const BANKS = [1.3, 0.8, 0.35];
 /** The railway is back on the ground this far from a station's middle, a level crossing and water (m). */
-const STATION = 45, CROSSING = 8, WATER = 15;
+const STATION = 45, HALL = 100, CROSSING = 8, WATER = 15;
 /** What a bank keeps from buildings, from roads and from another railway (m). */
 const WALL = 1, KERB = 0.5, TRACK = 3;
 /** No cutting where the hillside above it rises further than this over the track (m). */
@@ -79,7 +79,8 @@ function cuttingsOf(city: City): Cuttings {
       len += l;
     }
     if (!over.length) continue;
-    const ends = [node.get(e.a)?.station ? STATION : 0, node.get(e.b)?.station ? STATION : 0];
+    // where its lines all end their edges start at the far end of the platforms
+    const ends = [e.a, e.b].map((id) => { const n = node.get(id); return n?.hall ? HALL : n?.station ? STATION : 0; });
     for (let s = 0; s <= len; s += STEP) {
       const p = pointAtChainage(e.pts, s).pt;
       if (city.water.some((w) => pointInPolygon(p, w.polygon))) level.push(s - WATER + CROSSING, s + WATER - CROSSING);
