@@ -24,12 +24,16 @@ const PULL = 1;
 const FADE = 2;
 /** Trams of two routes keep this clear of each other where they share a street or cross (m), if they can. */
 const CLEAR = 30;
-/** The railway is a single track. Trains keep their middles this far apart at every moment looked at (m), one every LOOK (s). */
-const APART = 130, LOOK = 4;
+/** The railway has a track each way. Trains the same way, or whose lines cross, keep their middles this far apart (m), looked at every LOOK (s). */
+const APART = 130, LOOK = 3;
 /** A train's top speed (m/s). Two that meet at it cannot pass each other unseen between two LOOKs: TOP * LOOK < APART. */
 const TOP = 22;
-/** If trains as often as journeys have them would meet, they run this much less often, and so on up to SELDOM (s). */
-const LESS = 300, SELDOM = 3600;
+/** Each line has a train this often each way; if some would meet, all run this much less often, and so on up to SELDOM (s). */
+const OFTEN = 450, LESS = 150, SELDOM = 3600;
+/** Trains go opposite ways, or the same way, if the cosine between them is beyond this: those have a track each. */
+const ALIKE = 0.8;
+/** Where a branch crosses the oncoming track: tracks nearer than this touch (m), within this of a junction; looked for so often. */
+const TOUCH = 3.1, JUNCTION = 300, FINE = 3;
 /** So many moves are tried before a timetable is given up. */
 const STEPS = 800;
 
@@ -199,22 +203,67 @@ export function tramServices(city: City): Service[] {
   return out;
 }
 
+/** A service's course in the open: per LOOK from its start where it is and which way it goes, and how far along. */
+interface Course { at: ({ at: Vec2; dir: Vec2 } | null)[]; s: number[] }
+
 /** Whether two services would have trains too close, by how much later the first leaves than the second (in LOOKs, below `n`). */
-function clashes(a: (Vec2 | null)[], b: (Vec2 | null)[], n: number): Uint8Array {
-  const out = new Uint8Array(n);
+function clashes(a: Course, b: Course, cross: readonly [number, number][], n: number): Uint8Array {
+  const out = new Uint8Array(n), mark = (k: number): void => { out[((k % n) + n) % n] = 1; };
   // the second's places by squares, so that each is held against its neighbours only
   const squares = new Map<number, number[]>(), square = (x: number, y: number): number => Math.floor(x / APART) * 4096 + Math.floor(y / APART);
-  b.forEach((p, k) => { if (p) { const q = square(p.x, p.y), l = squares.get(q); if (l) l.push(k); else squares.set(q, [k]); } });
-  a.forEach((p, k) => {
-    if (p) for (const dx of [-APART, 0, APART]) for (const dy of [-APART, 0, APART]) for (const j of squares.get(square(p.x + dx, p.y + dy)) ?? []) {
-      if (dist(p, b[j]!) < APART) out[(((j - k) % n) + n) % n] = 1;
+  b.at.forEach((p, k) => { if (p) { const q = square(p.at.x, p.at.y), l = squares.get(q); if (l) l.push(k); else squares.set(q, [k]); } });
+  a.at.forEach((p, k) => {
+    if (p) for (const dx of [-APART, 0, APART]) for (const dy of [-APART, 0, APART]) for (const j of squares.get(square(p.at.x + dx, p.at.y + dy)) ?? []) {
+      const q = b.at[j]!;
+      if (dist(p.at, q.at) < APART && p.dir.x * q.dir.x + p.dir.y * q.dir.y > -ALIKE) mark(j - k);
+    }
+  });
+  // where one crosses the other's track, only one of them at a time
+  const half = halfOf('rail') + FINE;
+  const over = (s: number[], x: number): [number, number] => {
+    let from = 0, to = s.length - 1;
+    while (from + 1 < s.length && s[from + 1] < x - half) from++;
+    while (to > 0 && s[to - 1] > x + half) to--;
+    return [from, to];
+  };
+  for (const [x, y] of cross) {
+    const [a0, a1] = over(a.s, x), [b0, b1] = over(b.s, y);
+    for (let k = b0 - a1; k <= b1 - a0; k++) mark(k);
+  }
+  return out;
+}
+
+/** Where trains of two services that go opposite ways would touch: how far along each, in pairs, by the services' places in the list. */
+function crossingsOf(city: City, all: Service[]): Map<string, [number, number][]> {
+  const degree = new Map<number, number>();
+  for (const e of city.rail.edges) for (const id of [e.a, e.b]) degree.set(id, (degree.get(id) ?? 0) + 1);
+  const out = new Map<string, [number, number][]>(), cells = new Map<string, { i: number; s: number; at: Vec2; dir: Vec2 }[]>();
+  const junctions = city.rail.nodes.filter((n) => (degree.get(n.id) ?? 0) > 2), cell = (x: number, y: number): string => `${Math.floor(x / TOUCH)},${Math.floor(y / TOUCH)}`;
+  all.forEach((v, i) => {
+    const seen = new Set<number>();
+    for (const n of junctions) {
+      const pr = projectToPolyline(v.pts, n);
+      if (pr.dist > JUNCTION) continue;
+      for (let k = Math.max(0, Math.ceil((pr.s - JUNCTION) / FINE)); k * FINE <= Math.min(v.along[v.along.length - 1], pr.s + JUNCTION); k++) {
+        if (seen.has(k)) continue;
+        seen.add(k);
+        const s = k * FINE, p = placeOn(v, s);
+        if (!v.track![p.piece]) continue;
+        const { side } = KIND.rail, at = { x: p.at.x + p.dir.y * side, y: p.at.y - p.dir.x * side };
+        for (const dx of [-TOUCH, 0, TOUCH]) for (const dy of [-TOUCH, 0, TOUCH]) for (const o of cells.get(cell(at.x + dx, at.y + dy)) ?? []) {
+          if (o.i === i || dist(o.at, at) >= TOUCH || o.dir.x * p.dir.x + o.dir.y * p.dir.y > -ALIKE) continue;
+          for (const [key, pair] of [[`${i}|${o.i}`, [s, o.s]], [`${o.i}|${i}`, [o.s, s]]] as [string, [number, number]][]) { const l = out.get(key); if (l) l.push(pair); else out.set(key, [pair]); }
+        }
+        const c = cell(at.x, at.y), l = cells.get(c), mine = { i, s, at, dir: p.dir };
+        if (l) l.push(mine); else cells.set(c, [mine]);
+      }
     }
   });
   return out;
 }
 
 /**
- * Every train service, timed so that no two trains meet: both ways on every line, as often as that allows. If they cannot
+ * Every train service, timed so that no two trains touch: both ways on every line, as often as that allows. If they cannot
  * all be fitted in, as many as can be.
  */
 export function trainServices(city: City): Service[] {
@@ -227,15 +276,15 @@ export function trainServices(city: City): Service[] {
   const made = routes.flatMap((r) => [serviceOf(city, r, 1), serviceOf(city, r, -1)]).filter((v) => v.track!.some((t) => t !== null));
   if (!made.length) return out;
   /** Each one's places in the open from its start on, one every LOOK. */
-  const paths = made.map((v) => {
-    const path: (Vec2 | null)[] = [], end = v.stops[v.stops.length - 1].till;
-    for (let t = 0; t <= end; t += LOOK) { const p = placeOn(v, at(v, t).s); path.push(v.track![p.piece] ? p.at : null); }
+  const paths = made.map((v): Course => {
+    const path: Course = { at: [], s: [] }, end = v.stops[v.stops.length - 1].till;
+    for (let t = 0; t <= end; t += LOOK) { const { s } = at(v, t), p = placeOn(v, s); path.s.push(s); path.at.push(v.track![p.piece] ? p : null); }
     return path;
   });
-  const often = Math.min(...made.map((v) => v.every)) / LOOK, rng = makeRng(deriveSeed(city.seed, 'trains'));
-  let best: (number | null)[] = [], every = often;
+  const cross = crossingsOf(city, made), rng = makeRng(deriveSeed(city.seed, 'trains'));
+  let best: (number | null)[] = [], every = OFTEN / LOOK;
   for (; every <= SELDOM / LOOK; every += LESS / LOOK) {
-    const n = every, pair = made.map((_, i) => made.map((_, j) => (i === j ? null : clashes(paths[i], paths[j], n))));
+    const n = every, pair = made.map((_, i) => made.map((_, j) => (i === j ? null : clashes(paths[i], paths[j], cross.get(`${i}|${j}`) ?? [], n))));
     if (pair.some((l) => l.some((c) => c !== null && c.every((x) => x === 1)))) continue; // these two meet whatever they do
     const phases = made.map(() => rng.int(0, n - 1));
     const meets = (i: number, k: number): number => pair[i].reduce((m, c, j) => m + (c ? c[(((k - phases[j]) % n) + n) % n] : 0), 0);
@@ -254,7 +303,7 @@ export function trainServices(city: City): Service[] {
     // even so they would meet: each in turn, where it can be
     every = SELDOM / LOOK;
     made.forEach((_, i) => {
-      const c = best.map((_, j) => clashes(paths[i], paths[j], every));
+      const c = best.map((_, j) => clashes(paths[i], paths[j], cross.get(`${i}|${j}`) ?? [], every));
       let k = 0;
       while (k < every && best.some((q, j) => q !== null && c[j][(((k - q) % every) + every) % every])) k++;
       best.push(k < every ? k : null);

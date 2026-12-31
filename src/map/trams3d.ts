@@ -221,7 +221,9 @@ export function makeTrams(THREE: Three, kit: Kit, city: City): TramView {
   const open = (v: Service, s0: number, s1: number): number => {
     if (v.kind === 'tram') return 1;
     for (let s = s0; s <= s1; s += (s1 - s0) / 5) if (heightAt(v, s) === null) return 0;
-    for (const o of [MOUTH / 3, (MOUTH * 2) / 3, MOUTH]) if (heightAt(v, s0 - o) === null || heightAt(v, s1 + o) === null) return (o / MOUTH) * 0.75;
+    // the end of the line is no tunnel
+    const shut = (s: number): boolean => s >= 0 && s <= v.along[v.along.length - 1] && heightAt(v, s) === null;
+    for (const o of [MOUTH / 3, (MOUTH * 2) / 3, MOUTH]) if (shut(s0 - o) || shut(s1 + o)) return (o / MOUTH) * 0.75;
     return 1;
   };
 

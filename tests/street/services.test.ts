@@ -11,6 +11,7 @@ import type { City } from '../../src/model/types';
 import { buildScene, worldOf } from '../../src/street/scene';
 import { KIND, placeOn, runningOn, trainServices, tramServices } from '../../src/street/services';
 import { platformsOf } from '../../src/street/platforms';
+import type { Running } from '../../src/street/services';
 import type { Scene } from '../../src/street/types';
 
 let city: City;
@@ -66,7 +67,8 @@ describe('the trams drawn', () => {
     // in the middle of a tram street, a little way from a stop
     const v = tramServices(city)[0];
     const p = placeOn(v, v.stops[8].s + 60).at;
-    scene = buildScene(city, { pos: p }, 250);
+    const all = buildScene(city, { pos: p }, 250);
+    scene = { ...all, lines: all.lines.filter((l) => l.kind === 'tram') }; // no train goes by
     at = { ...p, z: heightAt(city.terrain, p.x, p.y) + 1.7 };
     view = makeTrams(THREE, makeKit(THREE), city);
     view.street(scene);
@@ -97,7 +99,7 @@ describe('the trams drawn', () => {
     expect(seen).toBeGreaterThan(20);
     view.place(100, at);
     const before = view.shown();
-    view.street(buildScene(city, { pos: { x: at.x + 5, y: at.y } }, 250));
+    view.street({ ...scene, ...{ lines: buildScene(city, { pos: { x: at.x + 5, y: at.y } }, 250).lines.filter((l) => l.kind === 'tram') } });
     view.place(100, at);
     expect(view.shown().map((x) => x.id)).toEqual(before.map((x) => x.id));
     view.street(scene);
@@ -125,20 +127,32 @@ describe('the trams drawn', () => {
 });
 
 describe('where the trains are', () => {
-  const inOpen = (t: number, c = city): { id: string; at: Vec2 }[] => trainServices(c).flatMap((v) => runningOn(v, t)).map((r) => ({ r, p: placeOn(r.service, r.s) })).filter(({ r, p }) => r.service.track![p.piece]).map(({ r, p }) => ({ id: r.id, at: p.at }));
-
-  it('run both ways on every line in the open, and never meet on the single track', () => {
+  it('run both ways on every line in the open every 7.5 minutes, and never touch, at junctions either', () => {
+    let passed = 0;
     for (const c of [city, generateCity(202, { size: 8000 })]) {
       const all = trainServices(c), lines = c.transit!.routes.filter((r) => r.mode === 'rail' && all.some((v) => v.route === r));
       expect(all).toHaveLength(lines.length * 2);
       for (const v of all) expect(v.track!.every((t) => t !== null), v.id).toBe(true);
-      expect(all[0].every).toBeLessThanOrEqual(40 * 60);
+      expect(all[0].every).toBe(450);
       const long = KIND.rail.sections * KIND.rail.length;
+      /** Points along a train, on its own track. */
+      const body = (r: Running): Vec2[] => Array.from({ length: 14 }, (_, k) => {
+        const { at, dir } = placeOn(r.service, Math.max(0, Math.min(r.service.along[r.service.along.length - 1], r.s + ((k - 6.5) * long) / 13)));
+        return { x: at.x + dir.y * KIND.rail.side, y: at.y - dir.x * KIND.rail.side };
+      });
       for (let t = 0; t < all[0].every; t++) {
-        const now = inOpen(t, c);
-        now.forEach((a, i) => now.slice(0, i).forEach((b) => expect(dist(a.at, b.at)).toBeGreaterThan(long + 20)));
+        const now = all.flatMap((v) => runningOn(v, t)).map((r) => ({ r, p: placeOn(r.service, r.s) }));
+        now.forEach((a, i) => now.slice(0, i).forEach((b) => {
+          if (dist(a.p.at, b.p.at) > long + 10) return;
+          passed++;
+          const near = Math.min(...body(a.r).flatMap((p) => body(b.r).map((q) => dist(p, q))));
+          expect(near, `${a.r.id} ${b.r.id} at ${t} s`).toBeGreaterThan(2.8);
+          // one behind another keeps well back
+          if (a.p.dir.x * b.p.dir.x + a.p.dir.y * b.p.dir.y > 0) expect(dist(a.p.at, b.p.at)).toBeGreaterThan(long + 20);
+        }));
       }
     }
+    expect(passed).toBeGreaterThan(20); // they do go by each other
   }, 60_000);
 
   it('keep to a sensible speed, however close their stations are', () => {
@@ -174,6 +188,22 @@ describe('where the trains are', () => {
     console.log(`${beside} of ${all} calls beside the platform`);
     expect(beside / all).toBeGreaterThan(0.95); // where three lines meet there is not room for all six
   });
+
+  it('are solid while they stand at either end of a line', () => {
+    const view = makeTrams(THREE, makeKit(THREE), city);
+    let ends = 0;
+    for (const v of trainServices(city)) for (const k of [0, v.stops.length - 1]) {
+      const { s, from, till } = v.stops[k], p = placeOn(v, s);
+      if (ends >= 12) continue;
+      const scene = buildScene(city, { pos: p.at }, 250), eye = { x: p.at.x - p.dir.y * 12, y: p.at.y + p.dir.x * 12 };
+      view.street(scene);
+      view.place(v.phase + (from + till) / 2, { ...eye, z: heightAt(city.terrain, eye.x, eye.y) + 1.7 });
+      const mine = view.shown().filter((x) => x.id.startsWith(v.id) && dist(x.at, p.at) < 12);
+      expect(mine.map((x) => x.solid), `${v.id} at ${k}`).toEqual([1]);
+      ends++;
+    }
+    view.dispose();
+  }, 30_000);
 
   it('are drawn on the rails, below a bridge and not faded for someone on it, and through nobody', () => {
     const v = trainServices(city)[0], view = makeTrams(THREE, makeKit(THREE), city), s0 = v.stops[1], m = placeOn(v, s0.s + 120), p = { x: m.at.x + m.dir.y * KIND.rail.side, y: m.at.y - m.dir.x * KIND.rail.side };
