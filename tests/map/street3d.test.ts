@@ -132,6 +132,32 @@ describe('sceneToObject', () => {
     }
   });
 
+  it('draws the ground facing up and whole, finer cells and the rest together', () => {
+    // five cells each way on a tilt, with a bump in some that are finer
+    const n = 6, step = 10, N = 9, z = new Float32Array(n * n), at = (x: number, y: number): number => x * 0.1 + y * 0.05;
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) z[j * n + i] = at(i * step, j * step);
+    const fine = [[2, 2], [3, 2], [2, 3], [0, 4]].map(([i, j]) => ({ i, j, z: Float32Array.from({ length: N * N }, (_, k) => {
+      const u = k % N, v = Math.floor(k / N);
+      return at((i + u / 8) * step, (j + v / 8) * step) + (u > 0 && u < 8 && v > 0 && v < 8 ? 0.5 : 0);
+    }) }));
+    const g = sceneToObject(THREE, { ...busy, ground: { x0: 0, y0: 0, step, n, z, fine } }).children.find((c) => c.userData.kind === 'ground') as THREE.Mesh;
+    const ix = g.geometry.index!.array, pos = g.geometry.getAttribute('position'), edges = new Map<string, number>();
+    let area = 0;
+    for (let t = 0; t < ix.length; t += 3) {
+      const [a, b, c] = [ix[t], ix[t + 1], ix[t + 2]], up = (pos.getZ(b) - pos.getZ(a)) * (pos.getX(c) - pos.getX(a)) - (pos.getX(b) - pos.getX(a)) * (pos.getZ(c) - pos.getZ(a));
+      expect(up).toBeGreaterThan(0);
+      area += up / 2;
+      for (const [p, q] of [[a, b], [b, c], [c, a]]) edges.set(`${Math.min(p, q)}|${Math.max(p, q)}`, (edges.get(`${Math.min(p, q)}|${Math.max(p, q)}`) ?? 0) + 1);
+    }
+    expect(area).toBeCloseTo(2500, 2);
+    // every edge that belongs to one triangle alone is on the outside
+    for (const [k, count] of edges) if (count !== 2) {
+      const [p, q] = k.split('|').map(Number), on = (f: (i: number) => number, v: number): boolean => f(p) === v && f(q) === v;
+      expect(count).toBe(1);
+      expect([(i: number): number => pos.getX(i), (i: number): number => pos.getZ(i)].some((f) => on(f, 0) || on(f, 50))).toBe(true);
+    }
+  });
+
   it('keeps marker text and building sign text in userData', () => {
     const sc: Scene = {
       ...scene,

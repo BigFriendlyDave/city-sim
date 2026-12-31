@@ -2,9 +2,9 @@ import { bbox, dist, pointAtChainage, pointInPolygon } from '../core/geom';
 import type { Vec2 } from '../core/geom';
 import { datan2, dcos, dsin } from '../core/dmath';
 import { SpatialGrid } from '../core/spatial';
-import { heightAt } from '../gen/terrain';
 import type { City, GEdge, Plot } from '../model/types';
 import { deckAt } from './deck';
+import { ground } from './ground';
 import { passagesOf, type Inside } from './passages';
 import type { PlaceLabel, Step, Viewpoint } from './types';
 
@@ -79,7 +79,7 @@ function deckZ(city: City, e: GEdge, pos: Vec2, s: number): number {
     return level[i - 1] + (level[i] - level[i - 1]) * Math.max(0, Math.min(1, (s - from) / (dist(e.pts[i - 1], e.pts[i]) || 1))) + EYE_HEIGHT;
   }
   if (e.bridge) return deckAt(city, e.pts, s) + EYE_HEIGHT;
-  return heightAt(city.terrain, pos.x, pos.y) + EYE_HEIGHT;
+  return ground(city, pos) + EYE_HEIGHT;
 }
 
 /** The stretch inside or against a station that s falls in, or null. */
@@ -174,7 +174,7 @@ function viewpointAtDoor(city: City, ctx: Ctx, plot: Plot): Viewpoint | null {
     const pos = ahead(OPEN_BACK.find((m) => !taken(ahead(m))) ?? OPEN_BACK[OPEN_BACK.length - 1]);
     const back = nearest(ctx, pos, city.size);
     if (!back) return null;
-    vp = { pos, z: heightAt(city.terrain, pos.x, pos.y) + EYE_HEIGHT, edgeId: back.info.e.id, s: back.s, heading: 0, open: true };
+    vp = { pos, z: ground(city, pos) + EYE_HEIGHT, edgeId: back.info.e.id, s: back.s, heading: 0, open: true };
   }
   vp.heading = datan2(aim.y - vp.pos.y, aim.x - vp.pos.x);
   return vp;

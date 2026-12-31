@@ -16,7 +16,10 @@ generator: ends open cases; (c) let the front face a street, and level the groun
 - Entrances: a path from the nearest street (`GEdge.meets`: it starts at the kerb, part of the way along) to the front. A station that
   has its footpath keeps its layout as it is; one that a public path runs through is left alone. Walks are led to the doors by the
   streets (`relayJourney`). Parked cars are as the cases know them, so one may stand at the mouth of the path.
-- Level ground: the site is drawn at a middle height with banks round it, and the tracks ease to it.
+- Level ground: on a slope (1.2 to 6 m under the hall) the ground is made level at a middle height, with grass banks round it
+  (`hall.grades`, applied in `ground.ts` to everything that asks for a height). The tracks climb and fall as they did, and what the
+  levelling adds fades away along them; the path slopes at 12% at the most. Streets, buildings and water stay exactly as they were,
+  or there is no station.
 - Nothing generated changes: people, journeys and cases are as before.
 
 - Trains that turn round, and depots (asked for during step 1): each direction of a route is a run of its own, which fades in at

@@ -3,7 +3,7 @@ import type { BBox, Vec2 } from '../core/geom';
 import { SpatialGrid } from '../core/spatial';
 import type { City, GEdge, Plot, RailEdge } from '../model/types';
 import { deckAt } from './deck';
-import { GROUND_STEP, corner, inCell, uncut } from './ground';
+import { GROUND_STEP, corner, gradesIn, inCell, levelled, uncut } from './ground';
 
 // Where a road bridge crosses the railway the city has both on the ground. Where there is room the railway dips under
 // the bridge in a cutting; where there is not it stays hidden inside the bridge. Worked out from the city, stored nowhere.
@@ -190,10 +190,10 @@ export function surfaceAt(city: City, p: Vec2): number {
 /** How far the ground at p has been cut down (m). */
 export const cutAt = (city: City, p: Vec2): number => uncut(city, p) - surfaceAt(city, p);
 
-/** The heights of a cell of the world's ground grid that a cutting goes through, (FINE + 1) each way in rows; else null. */
+/** The heights of a cell of the world's ground grid that a cutting goes through or that is levelled, (FINE + 1) each way in rows; else null. */
 export function fineCell(city: City, i: number, j: number): Float32Array | null {
-  const c = cuttingsOf(city), k = key(i, j), list = c.pieces.get(k);
-  if (!list) return null;
+  const c = cuttingsOf(city), k = key(i, j), list = c.pieces.get(k), grades = gradesIn(city, i, j);
+  if (!list && !grades) return null;
   let out = c.fine.get(k);
   if (out !== undefined) return out;
   const z = new Float32Array((FINE + 1) * (FINE + 1));
@@ -201,8 +201,9 @@ export function fineCell(city: City, i: number, j: number): Float32Array | null 
   let cut = false;
   for (let v = 0; v <= FINE; v++) for (let u = 0; u <= FINE; u++) {
     const flat = inCell(u / FINE, v / FINE, z00, z10, z01, z11);
-    const h = carved(list, { x: (i + u / FINE) * GROUND_STEP, y: (j + v / FINE) * GROUND_STEP }, flat);
-    if (h < flat) cut = true;
+    const p = { x: (i + u / FINE) * GROUND_STEP, y: (j + v / FINE) * GROUND_STEP }, even = grades ? levelled(grades, p, flat) : flat;
+    const h = list ? carved(list, p, even) : even;
+    if (h !== flat) cut = true;
     z[v * (FINE + 1) + u] = h;
   }
   out = cut ? z : null;

@@ -1,11 +1,10 @@
 import { bbox, dist, pointAtChainage, pointInPolygon, projectToPolyline } from '../core/geom';
 import type { BBox, Vec2 } from '../core/geom';
 import { SpatialGrid } from '../core/spatial';
-import { heightAt } from '../gen/terrain';
 import type { City, GEdge, Plot, RailEdge, RailNode, RoadClass, TransitMode, WaterBody } from '../model/types';
 import { RAIL_BED, RAIL_TRACK, cutAt, dipAt, fineCell, surfaceAt } from './cuttings';
 import { CUT_BELOW_BANK, deckAt, waterInfo } from './deck';
-import { GROUND_STEP, ground, overCell, uncut } from './ground';
+import { GROUND_STEP, gradesIn, ground, overCell, uncut } from './ground';
 import { furnitureOf } from './furniture';
 import { fences, trees } from './greenery';
 import type { World } from './greenery';
@@ -284,6 +283,7 @@ function clipRuns(pts: Vec2[], at: Vec2, r: number): Vec2[][] {
 /** Height for a road or line point: the true ground, and never under the drawn ground mesh (its triangles and the bilinear surface). */
 function drawnHeight(city: City, g: Scene['ground'], p: Vec2): number {
   const { x0, y0, step, n, z } = g;
+  if (gradesIn(city, Math.floor(p.x / step), Math.floor(p.y / step))) return surfaceAt(city, p);
   let h = ground(city, p);
   const fx = (p.x - x0) / step, fy = (p.y - y0) / step;
   if (fx < 0 || fy < 0 || fx > n - 1 || fy > n - 1) return h;
@@ -515,7 +515,7 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
   const x0 = Math.floor(box.minX / GROUND_STEP) * GROUND_STEP, y0 = Math.floor(box.minY / GROUND_STEP) * GROUND_STEP;
   const n = Math.ceil((2 * radius) / GROUND_STEP) + 2;
   const z = new Float32Array(n * n);
-  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) z[j * n + i] = heightAt(city.terrain, x0 + i * GROUND_STEP, y0 + j * GROUND_STEP);
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) z[j * n + i] = ground(city, { x: x0 + i * GROUND_STEP, y: y0 + j * GROUND_STEP });
   const grid: BBox = { minX: x0, minY: y0, maxX: x0 + (n - 1) * GROUND_STEP, maxY: y0 + (n - 1) * GROUND_STEP };
 
   // water: each body's level, and the ground inside it cut below that so the water is seen

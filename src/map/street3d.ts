@@ -430,23 +430,40 @@ export function sceneToObject(THREE: Three, scene: Scene, kit?: Kit, on: string 
   const origin = { x: Math.floor(scene.centre.x / UV_ORIGIN) * UV_ORIGIN, y: Math.floor(scene.centre.y / UV_ORIGIN) * UV_ORIGIN };
   const sq: Square = { x0: scene.centre.x - scene.radius, y0: scene.centre.y - scene.radius, x1: scene.centre.x + scene.radius, y1: scene.centre.y + scene.radius };
 
-  // ground
+  // ground, facing up: of a surface with two sides, single dots at the edges of small triangles can be lit as its underside
   {
     const { x0, y0, step, n, z, fine = [] } = scene.ground;
-    const b = new Builder(), finer = new Set(fine.map((f) => f.j * n + f.i));
+    const b = new Builder(), finer = new Map(fine.map((f) => [f.j * n + f.i, f.z])), split = fine.length ? Math.round(Math.sqrt(fine[0].z.length)) - 1 : 1;
     for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) b.vert(x0 + i * step, y0 + j * step, z[j * n + i], x0 + i * step - origin.x, y0 + j * step - origin.y);
+    // cells that meet share the points along their edge, or hairline gaps would show between them
+    const points = new Map<number, number>(), wide = n * split;
+    const point = (i: number, j: number, h: number): number => {
+      if (i % split === 0 && j % split === 0) return (j / split) * n + i / split;
+      let id = points.get(j * wide + i);
+      if (id === undefined) { const x = x0 + (i / split) * step, y = y0 + (j / split) * step; id = b.vert(x, y, h, x - origin.x, y - origin.y); points.set(j * wide + i, id); }
+      return id;
+    };
+    for (const f of fine) {
+      const ids = [...f.z].map((h, k) => point(f.i * split + (k % (split + 1)), f.j * split + Math.floor(k / (split + 1)), h)), w = split + 1;
+      for (let v = 0; v < split; v++) for (let u = 0; u < split; u++) { const a = v * w + u; b.quad(0, ids[a], ids[a + w], ids[a + w + 1], ids[a + 1]); }
+    }
+    /** A triangle between two sides, by their points from the corner they share. */
+    const fill = (p: number[], q: number[]): void => {
+      b.tri(0, p[0], p[1], q[1]);
+      for (let i = 1, k = 1; i + 1 < p.length || k + 1 < q.length;) {
+        if (k + 1 >= q.length || (i + 1 < p.length && i <= k)) { b.tri(0, q[k], p[i], p[i + 1]); i++; } else { b.tri(0, q[k], p[i], q[k + 1]); k++; }
+      }
+    };
     for (let j = 0; j + 1 < n; j++) for (let i = 0; i + 1 < n; i++) {
       const a = j * n + i;
-      if (!finer.has(a)) b.quad(0, a, a + 1, a + n + 1, a + n);
+      if (finer.has(a)) continue;
+      const left = i > 0 && finer.has(a - 1), right = finer.has(a + 1) && i + 2 < n, low = j > 0 && finer.has(a - n), high = finer.has(a + n);
+      if (!left && !right && !low && !high) { b.quad(0, a, a + n, a + n + 1, a + 1); continue; }
+      const side = (cut: boolean, i0: number, j0: number, di: number, dj: number): number[] => (cut ? Array.from({ length: split + 1 }, (_, k) => point(i0 * split + di * k, j0 * split + dj * k, 0)) : [j0 * n + i0, (j0 + dj) * n + i0 + di]);
+      fill(side(low, i + 1, j, -1, 0), side(right, i + 1, j, 0, 1));
+      fill(side(high, i, j + 1, 1, 0), side(left, i, j + 1, 0, -1));
     }
-    for (const f of fine) {
-      const w = Math.round(Math.sqrt(f.z.length)), ids = [...f.z].map((h, k) => {
-        const x = x0 + (f.i + (k % w) / (w - 1)) * step, y = y0 + (f.j + Math.floor(k / w) / (w - 1)) * step;
-        return b.vert(x, y, h, x - origin.x, y - origin.y);
-      });
-      for (let v = 0; v + 1 < w; v++) for (let u = 0; u + 1 < w; u++) { const a = v * w + u; b.quad(0, ids[a], ids[a + 1], ids[a + w + 1], ids[a + w]); }
-    }
-    const m = new THREE.Mesh(b.build(THREE), mats.plain('#62804a', { surface: 'grass' }));
+    const m = new THREE.Mesh(b.build(THREE), mats.plain('#62804a', { surface: 'grass', above: true }));
     m.userData = { kind: 'ground' };
     root.add(m);
   }
