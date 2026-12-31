@@ -15,11 +15,12 @@ import { businessesAt, DOOR_W, frontNormal, loadingWidth, lookOf } from './looks
 import type { Look } from './looks';
 import { cornerPiece, insideOf, offsetRoad } from './offset';
 import type { Corner, Ends } from './offset';
-import type { Scene, SceneBuilding, SceneCar, SceneHall, SceneLamp, SceneLine, SceneMarker, ScenePlatform, SceneRoad, SceneSpan, SceneSteps, SceneThing, SceneWater, Viewpoint } from './types';
+import type { Scene, SceneBuilding, SceneCar, SceneHall, SceneLamp, SceneLine, SceneMarker, SceneMast, ScenePlatform, SceneRoad, SceneSpan, SceneSteps, SceneThing, SceneWater, Viewpoint } from './types';
 import { EYE_HEIGHT, STEP_LENGTH } from './walk';
 import { passagesOf } from './passages';
 import { ROOF, hallOf, inHall } from './hall';
-import { onPlatform, platformsOf } from './platforms';
+import { PLATFORM, onPlatform, platformsOf } from './platforms';
+import { heldOf } from './masts';
 import { signOf, spansOf, stopPostOf } from './poles';
 import type { PlacedPost } from './poles';
 import { dcos, dsin } from '../core/dmath';
@@ -620,9 +621,10 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
   }
 
   // rail: tunnels are underground and are not drawn
-  const lines: SceneLine[] = [];
+  const lines: SceneLine[] = [], masts: SceneMast[] = [];
   for (const e of [...ctx.rail.query(box)].sort((a, b) => a.id - b.id)) {
     if (e.tunnel || !overlaps(boxOf(e.pts), box)) continue;
+    const held = heldOf(ctx.world, e);
     for (const run of clipRuns(e.pts, c, radius)) {
       const pts = resample(run, grid, ROAD_STEP);
       let from = 0;
@@ -635,7 +637,15 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
       const bed = [beside(RAIL_BED), beside(-RAIL_BED)];
       const dip = along.map((s) => dipAt(city, e, s));
       // level across, on the higher side's ground
-      lines.push({ kind: 'rail', pts, z: flat.map((h, i) => Math.max(h, bed[0][i], bed[1][i]) - dip[i]), sides: { left: foot(RAIL_FOOT), right: foot(-RAIL_FOOT) }, from, route: `${e.id}`, ...(e.bridge ? { bridge: true as const } : {}) });
+      const z = flat.map((h, i) => Math.max(h, bed[0][i], bed[1][i]) - dip[i]);
+      for (const m of held.masts) {
+        const i = along.findIndex((s, k) => k > 0 && m.s >= along[k - 1] && m.s < s);
+        if (i < 0 || dist(m.at, c) > radius) continue;
+        const line = z[i - 1] + ((z[i] - z[i - 1]) * (m.s - along[i - 1])) / (along[i] - along[i - 1]), { pt, dir } = pointAtChainage(e.pts, m.s), side = Math.sign(m.off);
+        const over = (m.both ? [side, -side] : [side]).map((k) => ({ x: pt.x - dir.y * k * RAIL_TRACK, y: pt.y + dir.x * k * RAIL_TRACK }));
+        masts.push({ at: m.at, z: m.on === 'platform' ? line + PLATFORM.top : e.bridge ? line : surface(m.at), line, over });
+      }
+      lines.push({ kind: 'rail', held: held.at, hung: held.hung, pts, z, sides: { left: foot(RAIL_FOOT), right: foot(-RAIL_FOOT) }, from, route: `${e.id}`, ...(e.bridge ? { bridge: true as const } : {}) });
     }
   }
   const transit = city.transit;
@@ -704,5 +714,5 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     }
   }
 
-  return { centre: { x: c.x, y: c.y }, radius, ground: { x0, y0, step: GROUND_STEP, n, z, fine }, buildings, roads, lines, water, markers, trees: trees(ctx.world, c, radius).filter((t) => cutAt(city, t.at) < 0.3 && !platforms.some((f) => onPlatform(f, t.at, 1.5)) && !inside.some((h) => inHall(h, t.at, 3))), fences: runs, lamps, cars, benches, bins, platforms, buffers, spans, halls };
+  return { centre: { x: c.x, y: c.y }, radius, ground: { x0, y0, step: GROUND_STEP, n, z, fine }, buildings, roads, lines, water, markers, trees: trees(ctx.world, c, radius).filter((t) => cutAt(city, t.at) < 0.3 && !platforms.some((f) => onPlatform(f, t.at, 1.5)) && !inside.some((h) => inHall(h, t.at, 3))), fences: runs, lamps, cars, benches, bins, platforms, buffers, spans, masts, halls };
 }

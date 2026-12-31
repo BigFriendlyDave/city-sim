@@ -373,7 +373,7 @@ function fenceMeshes(THREE: Three, kit: Kit, fences: SceneFence[], origin: Vec2)
 }
 
 /** A surface station's marker is a canopy this high (m) on posts: its node is between the tracks, and trains go through it. */
-const CANOPY_AT = 4.6, CANOPY_POST = 0.2;
+const CANOPY_AT = 5.6, CANOPY_POST = 0.2;
 /** No centre line is painted within this of the middle of a tram street (m). */
 const TRAM_MIDDLE = 0.7;
 /** Half the drawn width (m) of a railway or tram line. */

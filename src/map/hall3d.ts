@@ -8,11 +8,11 @@ import type { Three } from './street3d';
 import type { Hold, Kit } from './textures';
 
 /** The arch springs this far over the platforms, and rises this much more to its top (m). */
-const SPRING = 5.4, RISE = 9.5;
+export const SPRING = 5.4, RISE = 9.5;
 /** Its panes across and its bays along; the lowest panes on each side are lead, not glass. */
 const PANES = 16, BAYS = 16, LEAD = 2;
 /** The ribs' depth and width, and the bars between the panes (m). */
-const RIB = 0.45, RIB_W = 0.28, BAR = 0.1;
+export const RIB = 0.45, RIB_W = 0.28, BAR = 0.1;
 /** An arched opening: half its width, its foot over the floor and where its curve starts (m). */
 interface Opening { at: number; half: number; foot: number; head: number }
 const WINDOW = { half: 1.3, foot: 1.3, head: 3 }, DOOR = { half: 1.5, foot: 0, head: 2.6 };

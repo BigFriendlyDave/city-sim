@@ -12,6 +12,7 @@ import type { P3 } from './furniture3d';
 import type { Three } from './street3d';
 import type { Hold, Kit } from './textures';
 import { RAIL_TOP, decked } from './tracks3d';
+import { TRAIN_WIRE } from './wires3d';
 
 /** Half a tram's width (m): two of them pass, and the viewer stands between. */
 const HALF = 1.17;
@@ -103,6 +104,20 @@ function carriageShape(THREE: Three, colour: string, cab: boolean): ThreeNs.Buff
       const ring = (z: number): P3[] => Array.from({ length: 10 }, (_, k): P3 => [x + o + Math.cos((k / 10) * 2 * Math.PI) * 0.4, 0.4 + Math.sin((k / 10) * 2 * Math.PI) * 0.4, z]);
       f.loft('#3a3d40', ring(s * 0.7), ring(s * 0.82));
     }
+  }
+  if (!cab) {
+    // the arm up to the wire
+    const roof = TOP + 0.3, top = TRAIN_WIRE - RAIL_TOP, mid = (roof + top) / 2;
+    block(f, DARK, [-1, roof, -0.6], [1, roof + 0.1, 0.6]);
+    for (const s of [1, -1]) {
+      const bar = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): void => {
+        const end = (x: number, y: number, z: number): P3[] => [[x - 0.03, y, z - 0.03], [x + 0.03, y, z - 0.03], [x + 0.03, y, z + 0.03], [x - 0.03, y, z + 0.03]];
+        f.loft(DARK, end(x0, y0, s * z0), end(x1, y1, s * z1));
+      };
+      bar(-0.7, roof + 0.1, 0.4, 0.6, mid, 0.25);
+      bar(0.6, mid, 0.25, -0.3, top - 0.03, 0.4);
+    }
+    block(f, DARK, [-0.4, top - 0.06, -0.8], [-0.18, top, 0.8]);
   }
   if (cab) {
     const tip = LONG / 2, w = W - 0.12;

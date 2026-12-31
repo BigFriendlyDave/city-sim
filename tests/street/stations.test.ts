@@ -103,8 +103,8 @@ describe('tram poles, wires and stops', () => {
     const low = Math.min(...s.lines.flatMap((l) => l.z));
     for (let i = 0; i < p.count; i++) expect(p.getY(i)).toBeGreaterThan(low + 5);
     expect(g.children.some((o) => o.userData.kind === 'tram_pole')).toBe(true);
-    const none = scenes.find((x) => !x.lines.some((l) => l.kind === 'tram'))!;
-    expect(sceneToObject(THREE, { ...none, buildings: [] }).children.some((o) => o.userData.kind === 'wire' || o.userData.kind === 'tram_pole')).toBe(false);
+    const none = scenes.find((x) => !x.lines.length)!;
+    expect(sceneToObject(THREE, { ...none, buildings: [] }).children.some((o) => ['wire', 'tram_pole', 'rail_mast'].includes(o.userData.kind as string))).toBe(false);
   });
 
   it('stands stops and street names on the pavement, not in the road', () => {
