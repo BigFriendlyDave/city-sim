@@ -236,7 +236,8 @@ export function makeTrams(THREE: Three, kit: Kit, city: City): TramView {
   /** Those that are in at a time, none beyond the ground that is drawn. */
   const attend = (t: number, eye: Vec2): void => {
     for (const y of yards) {
-      const here = parkedAt(changesOf(city).find((c) => c.depot === y.depot)!, t);
+      // the timetable comes a little after the city does
+      const { depot } = y, here = parkedAt(changesOf(city).find((c) => c.depot === depot) ?? { depot, lines: [], berths: depot.tracks.length, period: 0, runs: [] }, t);
       y.berths.forEach((b, track) => {
         const one = here.find((h) => h.track === track);
         b.all.visible = !!one;

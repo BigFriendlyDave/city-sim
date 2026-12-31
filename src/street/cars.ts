@@ -38,11 +38,13 @@ function edgesOf(city: City): Map<number, GEdge> {
   return m;
 }
 
-const carMaps = new WeakMap<City, Map<number, ParkedCar[]>>();
+/** By the network that they keep clear of, which comes a little after the city does. */
+const carMaps = new WeakMap<City, { transit: City['transit']; on: Map<number, ParkedCar[]> }>();
 function onEdge(city: City, e: GEdge): ParkedCar[] {
   if (e.streetId === undefined) return [];
-  let m = carMaps.get(city);
-  if (!m) carMaps.set(city, (m = new Map()));
+  let c = carMaps.get(city);
+  if (!c || c.transit !== city.transit) carMaps.set(city, (c = { transit: city.transit, on: new Map() }));
+  const m = c.on;
   let l = m.get(e.id);
   if (!l) m.set(e.id, (l = furnitureOf(worldOf(city), e).cars.map((c) => ({ id: c.id, at: c.at, streetId: e.streetId!, shape: c.shape, colour: c.colour, words: carWords(c), plate: plateOf(city, c.id) }))));
   return l;

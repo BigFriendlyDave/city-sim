@@ -139,6 +139,21 @@ describe.each([[1211232, 1], [433, 3]])('the depots of city %i', (seed, count) =
     }
   }, 60_000);
 
+  it('are shown before the timetable comes, and go by it when it does', () => {
+    const early: City = { ...city, transit: null }, d = depotsOf(early)[0], mid = depotPoint(d, 100, 12), kit = makeKit(THREE), view = makeTrams(THREE, kit, early);
+    const count = (): number => { let n = 0; view.all.traverseVisible((o) => { if (o.userData.kind === 'parked_train') n++; }); return n; };
+    view.street(buildScene(early, { pos: mid } as never, 250));
+    view.place(0, { ...mid, z: d.base + 2 });
+    expect(count()).toBe((d.tracks.length > 2 ? 3 : 2) * 3);
+    early.transit = city.transit;
+    view.place(0, { ...mid, z: d.base + 2 });
+    view.place(0, { ...mid, z: d.base + 2 });
+    expect(changesOf(early).map((c) => c.depot)).toContain(d);
+    expect(count()).toBe(parkedAt(changesOf(early).find((c) => c.depot === d)!, 0).length * 3);
+    view.dispose();
+    kit.dispose();
+  }, 30_000);
+
   it('are in the street view, with no tree or mast in the way, and their trains stand in them', () => {
     for (const d of depots) {
       const mid = depotPoint(d, 100, 12), s = buildScene(city, { pos: mid }, 250);

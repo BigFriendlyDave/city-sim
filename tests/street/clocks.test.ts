@@ -10,6 +10,7 @@ import { clocksOf } from '../../src/street/clocks';
 import type { PlacedClock } from '../../src/street/clocks';
 import { emptiesOn } from '../../src/street/empties';
 import { furnitureOf } from '../../src/street/furniture';
+import { spansOf } from '../../src/street/poles';
 import { platformsOf } from '../../src/street/platforms';
 import { buildScene, worldOf } from '../../src/street/scene';
 import { middle, runningOn, trainServices } from '../../src/street/services';
@@ -73,6 +74,15 @@ describe('the clocks', () => {
     }
     const s = buildScene(city, { pos: all[0].at } as never, 150);
     expect(s.clocks!.some((c) => dist(c.at, all[0].at) < 1e-9)).toBe(true);
+  });
+
+  it('and the tram poles stand where they should though they were asked for before the timetable came', () => {
+    const early: City = { ...city, transit: null }, some = all.slice(0, 12).map((c) => city.roads.edges.find((e) => e.id === c.edge)!), tram = city.roads.edges.filter((e) => spansOf(worldOf(city), e).length).slice(0, 5);
+    for (const e of [...some, ...tram]) { clocksOf(worldOf(early), e); spansOf(worldOf(early), e); }
+    early.transit = city.transit;
+    expect(tram).toHaveLength(5);
+    for (const e of some) expect(clocksOf(worldOf(early), e)).toEqual(clocksOf(worldOf(city), e));
+    for (const e of tram) expect(spansOf(worldOf(early), e)).toEqual(spansOf(worldOf(city), e));
   });
 
   it('show the time on every face, and it reads the right way round', () => {

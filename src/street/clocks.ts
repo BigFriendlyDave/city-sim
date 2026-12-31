@@ -13,7 +13,8 @@ const IN = 0.55, CLEAR = 1.5, FROM_STOP = 9;
 /** Tried so far from the middle of the shops (m), nearest first. */
 const TRIES = Array.from({ length: 41 }, (_, k) => (k % 2 ? 1 : -1) * Math.ceil(k / 2) * 2);
 
-interface Cache { wanted: Map<number, number[]> /* by road, how far along it */; placed: Map<number, PlacedClock[]> }
+/** `transit`: what they keep clear of, which comes a little after the city does. */
+interface Cache { transit: City['transit']; wanted: Map<number, number[]> /* by road, how far along it */; placed: Map<number, PlacedClock[]> }
 const caches = new WeakMap<City, Cache>();
 /** A road has to be this long to have one (m). */
 const LONG = 24;
@@ -38,7 +39,7 @@ function wantedIn(city: City): Cache['wanted'] {
 /** The clocks along a road. They are found a place when first asked for. */
 export function clocksOf(w: World, e: GEdge): PlacedClock[] {
   let c = caches.get(w.city);
-  if (!c) { c = { wanted: wantedIn(w.city), placed: new Map() }; caches.set(w.city, c); }
+  if (!c || c.transit !== w.city.transit) { c = { transit: w.city.transit, wanted: c?.wanted ?? wantedIn(w.city), placed: new Map() }; caches.set(w.city, c); }
   const wanted = c.wanted.get(e.id);
   if (!wanted) return [];
   let out = c.placed.get(e.id);

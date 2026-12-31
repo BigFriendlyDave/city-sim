@@ -20,14 +20,15 @@ const APART = 1.2;
 /** How far from the junction's middle a street's name and a stop may stand (m). */
 const SIGN = [3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 17, 20], STOP = [9, 11, 13, 15, 8, 7, 6, 17, 20, 24];
 
-interface Cache { spans: Map<number, PlacedSpan[]>; signs: Map<number, PlacedPost | null>; stops: Map<string, PlacedPost | null>; meet: Map<number, GEdge[]> }
+/** `transit`: what it goes by, which comes a little after the city does. */
+interface Cache { transit: City['transit']; spans: Map<number, PlacedSpan[]>; signs: Map<number, PlacedPost | null>; stops: Map<string, PlacedPost | null>; meet: Map<number, GEdge[]> }
 const caches = new WeakMap<City, Cache>();
 const around = (p: Vec2, r: number): BBox => ({ minX: p.x - r, minY: p.y - r, maxX: p.x + r, maxY: p.y + r });
 
 function cacheOf(city: City): Cache {
   let c = caches.get(city);
-  if (!c) {
-    c = { spans: new Map(), signs: new Map(), stops: new Map(), meet: new Map() };
+  if (!c || c.transit !== city.transit) {
+    c = { transit: city.transit, spans: new Map(), signs: new Map(), stops: new Map(), meet: new Map() };
     for (const e of [...city.roads.edges].sort((a, b) => a.id - b.id)) for (const id of new Set([e.a, e.b])) { const l = c.meet.get(id); if (l) l.push(e); else c.meet.set(id, [e]); }
     caches.set(city, c);
   }
