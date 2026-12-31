@@ -80,7 +80,7 @@ export function makeWalkers(THREE: Three, city: City): Walkers {
   /** A limb that hangs down from its joint. */
   const limb = (top: number, end: number, long: number): ThreeNs.BufferGeometry => turned([[0.001, -long - end * 0.5], [end * 0.8, -long - end * 0.2], [end, -long + end * 0.3], [top, -top * 0.4], [top * 0.8, top * 0.4], [0.001, top * 0.75]], 1, 7);
   const TORSO = part(turned([[0.001, -0.06], [0.13, -0.05], [0.168, 0.02], [0.158, 0.2], [0.185, 0.36], [0.2, 0.45], [0.16, 0.51], [0.07, 0.545], [0.001, 0.55]], 0.62, 12));
-  const SKIRT = part(turned([[0.225, -0.42], [0.2, -0.2], [0.172, 0.02], [0.16, 0.12]], 0.72, 12));
+  const SKIRT = part(turned([[0.215, -0.42], [0.19, -0.2], [0.166, -0.06], [0.135, 0.03], [0.09, 0.11]], 0.7, 12));
   const HEAD = part(turned([[0.001, -0.02], [0.052, -0.02], [0.05, 0.07], [0.078, 0.1], [0.094, 0.17], [0.093, 0.24], [0.07, 0.3], [0.001, 0.325]], 1.08, 12));
   const SHORT = part(turned([[0.1, 0.19], [0.104, 0.24], [0.082, 0.31], [0.04, 0.34], [0.001, 0.345]], 1.08, 12).translate(-0.012, 0, 0));
   const LONG = part(new THREE.LatheGeometry([[0.085, 0.0], [0.108, 0.06], [0.112, 0.2], [0.09, 0.305], [0.04, 0.345], [0.001, 0.35]].map(([x, y]) => new THREE.Vector2(x, y)), 10, Math.PI * 1.02, Math.PI * 0.96).translate(-0.004, 0, 0));
@@ -133,15 +133,15 @@ export function makeWalkers(THREE: Three, city: City): Walkers {
     const hips = Math.max(legs[0].reach, legs[1].reach) + ANKLE;
     root.makeRotationY(-Math.atan2(dir.y, dir.x)).scale(new THREE.Vector3(f.size, f.size, f.size)).setPosition(at.x, z, at.y);
     legs.forEach(({ hip, knee }, i) => {
-      const side = i ? HIP : -HIP, kx = Math.sin(hip) * THIGH, ky = hips - Math.cos(hip) * THIGH, low = hip - knee;
-      joint(THIGHS, f.legs, hip, 0, hips, side, f.wide);
+      const side = (i ? HIP : -HIP) * (f.skirt ? 0.65 : 1), kx = Math.sin(hip) * THIGH, ky = hips - Math.cos(hip) * THIGH, low = hip - knee;
+      joint(THIGHS, f.legs, hip, 0, hips, side, f.skirt ? 0.92 : f.wide);
       joint(SHINS, f.skirt && f.skirt !== f.coat ? f.skin : f.legs, low, kx, ky, side);
       joint(FEET, f.shoes, Math.min(0.25, low * 0.7), kx + Math.sin(low) * SHIN, ky - Math.cos(low) * SHIN, side);
     });
     const lean = still ? 0 : -0.04;
     joint(TORSO, f.coat, lean, 0, hips, 0, f.wide);
     // it hangs over both legs, however far apart they are
-    if (f.skirt) joint(SKIRT, f.skirt, 0, 0, hips, 0, f.wide * 1.04, f.wide * (1.08 + 0.42 * Math.abs(Math.sin(turn)) * (still ? 0 : 1)));
+    if (f.skirt) joint(SKIRT, f.skirt, 0, 0, hips, 0, f.wide * 1.1, f.wide * (1.12 + 0.42 * Math.abs(Math.sin(turn)) * (still ? 0 : 1)));
     const top = hips + BODY;
     joint(HEAD, f.skin, 0, 0.02, top, 0);
     joint(f.head === 'long' ? LONG : f.head === 'hat' ? HAT : SHORT, f.head === 'hat' ? f.hat : f.hair, 0, 0.02, top, 0);
