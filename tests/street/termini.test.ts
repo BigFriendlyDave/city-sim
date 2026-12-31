@@ -67,11 +67,8 @@ describe('a station whose lines all end there', () => {
     const near = (p: Vec2): boolean => dist(p, hall) < 900, plots = made.plots.filter((q) => q.type !== 'gap_site' && near(q.footprint[0])), roads = made.roads.edges.filter((r) => r.cls !== 'footpath' && r.pts.some(near));
     for (const { pts } of laid.swaps) for (let i = 1; i < pts.length; i++) for (let k = 0; k < 4; k++) {
       const p = { x: pts[i - 1].x + ((pts[i].x - pts[i - 1].x) * k) / 4, y: pts[i - 1].y + ((pts[i].y - pts[i - 1].y) * k) / 4 };
-      for (const q of plots) {
-        expect(pointInPolygon(p, q.footprint)).toBe(false);
-        expect(projectToPolyline([...q.footprint, q.footprint[0]], p).dist).toBeGreaterThan(3);
-      }
-      for (const r of roads) expect(projectToPolyline(r.pts, p).dist).toBeGreaterThan(r.width / 2 + 3);
+      expect(plots.filter((q) => pointInPolygon(p, q.footprint) || projectToPolyline([...q.footprint, q.footprint[0]], p).dist <= 3)).toEqual([]);
+      expect(roads.filter((r) => projectToPolyline(r.pts, p).dist <= r.width / 2 + 3)).toEqual([]);
     }
     for (const e of city.rail.edges) if (!e.bridge && !e.tunnel && made.rail.edges.find((o) => o.id === e.id)!.pts !== e.pts) {
       for (const p of e.pts) for (const w of made.water) expect(pointInPolygon(p, w.polygon)).toBe(false);
