@@ -1,8 +1,9 @@
 // The depots of the big stations: where there is open ground beside the railway a little way out, a lead leaves the track and fans
 // out into open sidings and an engine shed. Laid out after the stations (street/termini.ts), and only drawn, like them.
-import { bbox, dist, pointAtChainage, pointInPolygon, polylineLength, projectToPolyline } from '../core/geom';
+import { bbox, dist, pointAtChainage, polylineLength, projectToPolyline } from '../core/geom';
 import type { BBox, Vec2 } from '../core/geom';
 import { SpatialGrid } from '../core/spatial';
+import { boxOf, nearLine, nearShape } from './near';
 import type { City, Depot, GEdge, Grade, Plot, RailEdge, RailNode } from '../model/types';
 import { RAIL_BED, RAIL_TRACK, dipAt } from './cuttings';
 import { BANK_REACH, GROUND_STEP, gradesIn, levelled, uncut } from './ground';
@@ -75,10 +76,10 @@ function build(city: City, w: Near, e: RailEdge, back: boolean, s0: number, side
   /** Whether nothing is at p, or so near as to matter; `own`: its own railway may be. */
   const free = (p: Vec2, own: boolean): boolean => {
     if (p.x < 60 || p.y < 60 || p.x > city.size - 60 || p.y > city.size - 60) return false;
-    for (const q of w.rail.query(around(p, RAIL))) if (!(own && q === e) && projectToPolyline(q.pts, p).dist < RAIL) return false;
-    for (const q of w.plots.query(around(p, BUILT))) if (pointInPolygon(p, q.footprint) || projectToPolyline([...q.footprint, q.footprint[0]], p).dist < BUILT) return false;
-    for (const q of w.roads.query(around(p, 25))) if (projectToPolyline(q.pts, p).dist < q.width / 2 + kerb[q.cls] + ROAD) return false;
-    return city.water.every((b) => { const c = waterBox(b); return p.x < c.minX - WET || p.x > c.maxX + WET || p.y < c.minY - WET || p.y > c.maxY + WET || (!pointInPolygon(p, b.polygon) && projectToPolyline([...b.polygon, b.polygon[0]], p).dist >= WET); });
+    for (const q of w.rail.query(around(p, RAIL))) if (!(own && q === e) && nearLine(q.pts, p, RAIL)) return false;
+    for (const q of w.plots.query(around(p, BUILT))) if (nearShape(q.footprint, p, BUILT)) return false;
+    for (const q of w.roads.query(around(p, 25))) if (nearLine(q.pts, p, q.width / 2 + kerb[q.cls] + ROAD)) return false;
+    return city.water.every((b) => !nearShape(b.polygon, p, WET));
   };
   for (const step of [30, 6]) for (let x: number = YARD.from; x <= YARD.to; x += step) for (const t of step > 6 ? [0, 1] : [0, 0.25, 0.5, 0.75, 1]) if (!free(depotPoint(d, x, FENCE + (kind.wide - FENCE) * t), false)) return null;
   // the crossover and the first of the lead: on the railway, on its own ground, with no road or path across
@@ -131,15 +132,15 @@ function build(city: City, w: Near, e: RailEdge, back: boolean, s0: number, side
   }
   for (const [k, list] of cells) {
     const i = Math.floor(k / 1e6), c = { x: i * GROUND_STEP + 5, y: (k - i * 1e6) * GROUND_STEP + 5 }, box = around(c, 5);
-    const rails = w.rail.query(around(c, 5 + BESIDE)), roads = w.roads.query(around(c, 30)), plots = w.plots.query(around(c, 7)), wet = city.water.filter((b) => { const q = waterBox(b); return box.minX < q.maxX + WET && box.maxX > q.minX - WET && box.minY < q.maxY + WET && box.maxY > q.minY - WET; });
+    const rails = w.rail.query(around(c, 5 + BESIDE)), roads = w.roads.query(around(c, 30)), plots = w.plots.query(around(c, 7)), wet = city.water.filter((b) => { const q = boxOf(b.polygon); return box.minX < q.maxX + WET && box.maxX > q.minX - WET && box.minY < q.maxY + WET && box.maxY > q.minY - WET; });
     if (!rails.length && !roads.length && !plots.length && !wet.length) continue;
     for (let u = 1; u < GROUND_STEP; u += 2) for (let v = 1; v < GROUND_STEP; v += 2) {
       const p = { x: box.minX + u, y: box.minY + v }, land = uncut(city, p);
       if (Math.abs(levelled(list, p, land) - land) < 0.001) continue;
-      if (rails.some((q) => projectToPolyline(q.pts, p).dist < BESIDE)) return null;
-      if (roads.some((q) => projectToPolyline(q.pts, p).dist < q.width / 2 + kerb[q.cls] + 0.5)) return null;
-      if (plots.some((q) => pointInPolygon(p, q.footprint) || projectToPolyline([...q.footprint, q.footprint[0]], p).dist < 1.5)) return null;
-      if (wet.some((b) => pointInPolygon(p, b.polygon) || projectToPolyline([...b.polygon, b.polygon[0]], p).dist < WET)) return null;
+      if (rails.some((q) => nearLine(q.pts, p, BESIDE))) return null;
+      if (roads.some((q) => nearLine(q.pts, p, q.width / 2 + kerb[q.cls] + 0.5))) return null;
+      if (plots.some((q) => nearShape(q.footprint, p, 1.5))) return null;
+      if (wet.some((b) => nearShape(b.polygon, p, WET))) return null;
     }
   }
   const box = (x0: number, x1: number, y0: number, y1: number): Vec2[] => [depotPoint(d, x0, y0), depotPoint(d, x1, y0), depotPoint(d, x1, y1), depotPoint(d, x0, y1)];
@@ -149,8 +150,6 @@ function build(city: City, w: Near, e: RailEdge, back: boolean, s0: number, side
     grades, cells: [...cells.keys()],
   };
 }
-const boxes = new WeakMap<object, BBox>();
-function waterBox(b: City['water'][number]): BBox { let c = boxes.get(b); if (!c) { c = bbox(b.polygon); boxes.set(b, c); } return c; }
 
 /** The depots of every big station of a city whose stations are laid out: added to them, with the levelling that they need. */
 export function addDepots(city: City): RailNode[] {

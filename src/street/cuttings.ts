@@ -1,9 +1,10 @@
-import { bbox, dist, pointAtChainage, pointInPolygon, projectToPolyline } from '../core/geom';
+import { bbox, dist, pointAtChainage } from '../core/geom';
 import type { BBox, Vec2 } from '../core/geom';
 import { SpatialGrid } from '../core/spatial';
 import type { City, GEdge, Plot, RailEdge } from '../model/types';
 import { deckAt } from './deck';
 import { GROUND_STEP, corner, gradesIn, inCell, levelled, uncut } from './ground';
+import { inShape, nearLine, nearShape } from './near';
 
 // Where a road bridge crosses the railway the city has both on the ground. Where there is room the railway dips under
 // the bridge in a cutting; where there is not it stays hidden inside the bridge. Worked out from the city, stored nowhere.
@@ -83,7 +84,7 @@ function cuttingsOf(city: City): Cuttings {
     const ends = [e.a, e.b].map((id) => { const n = node.get(id); return n?.hall ? HALL : n?.station ? STATION : 0; });
     for (let s = 0; s <= len; s += STEP) {
       const p = pointAtChainage(e.pts, s).pt;
-      if (city.water.some((w) => pointInPolygon(p, w.polygon))) level.push(s - WATER + CROSSING, s + WATER - CROSSING);
+      if (city.water.some((w) => inShape(w.polygon, p))) level.push(s - WATER + CROSSING, s + WATER - CROSSING);
     }
     const dips: Dip[] = [];
     for (const o of over) {
@@ -118,7 +119,7 @@ function clear(city: City, e: RailEdge, d: Dip, roads: SpatialGrid<GEdge>, plots
     const deep = depthOf(d, s), { pt: p, dir } = pointAtChainage(e.pts, s);
     // the ground by the water is drawn lower, which a cutting's own finer ground does not know, however shallow it is
     for (const w of city.water) {
-      if (pointInPolygon(p, w.polygon) || projectToPolyline([...w.polygon, w.polygon[0]], p).dist < FLOOR + deep * d.bank + GROUND_STEP * 1.5) return false;
+      if (nearShape(w.polygon, p, FLOOR + deep * d.bank + GROUND_STEP * 1.5)) return false;
     }
     if (deep < 0.05) continue;
     const bed = bedAt(city, e, s);
@@ -130,9 +131,9 @@ function clear(city: City, e: RailEdge, d: Dip, roads: SpatialGrid<GEdge>, plots
     }
     if (rise > RISE) return false;
     const wide = FLOOR + (deep + rise) * d.bank, near = grow(bbox([p]), wide + 20);
-    for (const q of plots.query(near)) if (pointInPolygon(p, q.footprint) || projectToPolyline([...q.footprint, q.footprint[0]], p).dist < wide + WALL) return false;
-    for (const r of roads.query(near)) if (!r.bridge && projectToPolyline(r.pts, p).dist < r.width / 2 + reach[r.cls] + wide + KERB) return false;
-    for (const o of rail.query(near)) if (o !== e && projectToPolyline(o.pts, p).dist < wide + TRACK) return false;
+    for (const q of plots.query(near)) if (nearShape(q.footprint, p, wide + WALL)) return false;
+    for (const r of roads.query(near)) if (!r.bridge && nearLine(r.pts, p, r.width / 2 + reach[r.cls] + wide + KERB)) return false;
+    for (const o of rail.query(near)) if (o !== e && nearLine(o.pts, p, wide + TRACK)) return false;
   }
   return true;
 }

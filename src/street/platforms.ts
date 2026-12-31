@@ -1,8 +1,9 @@
 // Station platforms: one on each side of the tracks at each station on the surface, where there is room for them. Worked out from the
 // city, never from the viewpoint, and kept for it.
-import { bbox, dist, pointAtChainage, pointInPolygon, polylineLength, projectToPolyline } from '../core/geom';
+import { bbox, dist, pointAtChainage, polylineLength, projectToPolyline } from '../core/geom';
 import type { BBox, Vec2 } from '../core/geom';
-import type { City, RailEdge, RailNode, WaterBody } from '../model/types';
+import { nearLine, nearShape } from './near';
+import type { City, RailEdge, RailNode } from '../model/types';
 import { RAIL_BED, dipAt } from './cuttings';
 import type { World } from './greenery';
 import { uncut } from './ground';
@@ -25,22 +26,14 @@ const ABOVE = 0.7, BELOW = 2.5;
 const caches = new WeakMap<City, Map<number, ScenePlatform[]>>();
 const around = (p: Vec2, r: number): BBox => ({ minX: p.x - r, minY: p.y - r, maxX: p.x + r, maxY: p.y + r });
 
-const waters = new WeakMap<WaterBody, BBox>();
-/** Whether p is within r of the box round some water. */
-export function nearWater(b: WaterBody, p: Vec2, r = 1): boolean {
-  let x = waters.get(b);
-  if (!x) { x = bbox(b.polygon); waters.set(b, x); }
-  return p.x > x.minX - r && p.x < x.maxX + r && p.y > x.minY - r && p.y < x.maxY + r;
-}
-
 /** Whether p, a point of a platform beside edge e, has nothing there. */
 function free(w: World, e: RailEdge, p: Vec2): boolean {
-  for (const q of w.plots.query(around(p, 1))) if (pointInPolygon(p, q.footprint) || projectToPolyline([...q.footprint, q.footprint[0]], p).dist < CLEAR) return false;
-  for (const r of w.roads.query(around(p, 20))) if (projectToPolyline(r.pts, p).dist < w.reach(r) + CLEAR) return false;
-  for (const r of w.rail.query(around(p, 5))) if (r !== e && !r.tunnel && projectToPolyline(r.pts, p).dist < PLATFORM.near - 0.05) return false;
+  for (const q of w.plots.query(around(p, 1))) if (nearShape(q.footprint, p, CLEAR)) return false;
+  for (const r of w.roads.query(around(p, 20))) if (nearLine(r.pts, p, w.reach(r) + CLEAR)) return false;
+  for (const r of w.rail.query(around(p, 5))) if (r !== e && !r.tunnel && nearLine(r.pts, p, PLATFORM.near - 0.05)) return false;
   // a bend in its own line
-  if (projectToPolyline(e.pts, p).dist < PLATFORM.near - 0.05) return false;
-  for (const b of w.city.water) if (nearWater(b, p) && (pointInPolygon(p, b.polygon) || projectToPolyline([...b.polygon, b.polygon[0]], p).dist < 1)) return false;
+  if (nearLine(e.pts, p, PLATFORM.near - 0.05)) return false;
+  for (const b of w.city.water) if (nearShape(b.polygon, p, 1)) return false;
   return true;
 }
 
