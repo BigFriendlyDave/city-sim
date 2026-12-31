@@ -387,6 +387,8 @@ export interface Hold {
 export interface Kit {
   /** A lit material that every scene shares. */
   plain(colour: string, opts?: { offset?: number; surface?: Surface }): ThreeNs.Material;
+  /** Panes to see through, in a big roof. */
+  glass(): ThreeNs.Material;
   /** A lit material that takes its colours from the shape's corners. */
   painted(): ThreeNs.Material;
   /** A thin dark line, for wires. */
@@ -489,6 +491,7 @@ export function makeKit(THREE: Three): Kit {
 
   return {
     plain: (colour, opts = {}) => shared(`p|${colour}|${opts.offset ?? 0}|${opts.surface ?? ''}`, () => lambert(colour, opts.surface ? surface(opts.surface) : null, opts.offset)),
+    glass: () => shared('glass', () => { const m = new THREE.MeshLambertMaterial({ color: '#b9d3dc', side: THREE.DoubleSide, transparent: true, opacity: 0.3, depthWrite: false }); m.userData = { kit: true }; return m; }),
     painted: () => shared('painted', () => {
       const m = new THREE.MeshLambertMaterial({ side: THREE.DoubleSide, vertexColors: true });
       m.userData = { kit: true };

@@ -16,7 +16,7 @@ const LENGTHS = [60, 45, 30, 20], GAPS = [6, 10, 16, 24];
 export const SLOPE = 4;
 const STEP = 2.5, CLEAR = 0.6;
 /** In a station whose lines all end there the platforms reach this far each way from its middle (m). */
-const HALL = 38;
+export const HALL_PLATFORM = 38;
 /** Two lines at a station that turn less than this between them (the cosine) share their platforms. */
 const IN_LINE = 0.9;
 /** The ground beside it may rise this far over the track, and fall this far below it (m). */
@@ -89,15 +89,17 @@ const meets = (f: ScenePlatform, g: ScenePlatform): boolean => {
 
 /** The platforms of a station whose lines all end there: one each side of every pair of tracks. */
 function hallPlatforms(city: City, node: RailNode, name: string): ScenePlatform[] {
-  const { along, lanes } = node.hall!, pitch = 2 * PLATFORM.far, n = Math.ceil((2 * HALL) / STEP);
+  const { along, lanes } = node.hall!, pitch = 2 * PLATFORM.far, n = Math.ceil((2 * HALL_PLATFORM) / STEP);
   return lanes.flatMap((_, lane) => ([1, -1] as const).map((side) => {
     const mid = (lane - (lanes.length - 1) / 2) * pitch, pts: Vec2[] = [], z: number[] = [], foot: number[] = [];
     for (let k = 0; k <= n; k++) {
-      const x = -HALL + (2 * HALL * k) / n, at = (o: number): Vec2 => ({ x: node.x + along.x * x - along.y * (mid + o), y: node.y + along.y * x + along.x * (mid + o) });
+      const x = -HALL_PLATFORM + (2 * HALL_PLATFORM * k) / n, at = (o: number): Vec2 => ({ x: node.x + along.x * x - along.y * (mid + o), y: node.y + along.y * x + along.x * (mid + o) });
       const land = [PLATFORM.near, 4.45, 5.45, PLATFORM.far].map((o) => uncut(city, at(o * side)));
       pts.push(at(0)); z.push(Math.max(...[0, RAIL_BED, -RAIL_BED].map((o) => uncut(city, at(o))))); foot.push(Math.min(...land));
     }
-    return { name, pts, z, foot, side };
+    // clear of the doors, half way along, and of whoever walks down the middle of two platforms back to back
+    const outer = lane + side < 0 || lane + side >= lanes.length;
+    return { name, pts, z, foot, side, board: { at: Math.round(n * (side > 0 ? 0.25 : 0.75)), back: outer ? 0.3 : 1.4 } };
   }));
 }
 

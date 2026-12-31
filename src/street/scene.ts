@@ -15,9 +15,10 @@ import { businessesAt, DOOR_W, frontNormal, loadingWidth, lookOf } from './looks
 import type { Look } from './looks';
 import { cornerPiece, insideOf, offsetRoad } from './offset';
 import type { Corner, Ends } from './offset';
-import type { Scene, SceneBuilding, SceneCar, SceneLamp, SceneLine, SceneMarker, ScenePlatform, SceneRoad, SceneSpan, SceneSteps, SceneThing, SceneWater, Viewpoint } from './types';
+import type { Scene, SceneBuilding, SceneCar, SceneHall, SceneLamp, SceneLine, SceneMarker, ScenePlatform, SceneRoad, SceneSpan, SceneSteps, SceneThing, SceneWater, Viewpoint } from './types';
 import { EYE_HEIGHT, STEP_LENGTH } from './walk';
 import { passagesOf } from './passages';
+import { ROOF, hallOf, inHall } from './hall';
 import { onPlatform, platformsOf } from './platforms';
 import { signOf, spansOf, stopPostOf } from './poles';
 import type { PlacedPost } from './poles';
@@ -580,6 +581,7 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
   };
   const signed = new Set<string>();
   for (const e of [...ctx.roads.query(box)].sort((a, b) => a.id - b.id)) {
+    if (e.within) continue; // a floor of the building's own
     const eb = boxOf(e.pts);
     if (!overlaps(eb, box)) continue;
     const name = e.streetId !== undefined ? ctx.streetName.get(e.streetId) ?? null : null;
@@ -674,10 +676,11 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     if (!at || dist(at, c) > radius) return;
     markers.push({ kind: 'station', at: { x: at.x, y: at.y }, z: ground(city, at), text, ...(door ? { entrance: true as const } : {}) });
   };
-  const platforms: ScenePlatform[] = [], buffers: Scene['buffers'] = [];
+  const platforms: ScenePlatform[] = [], buffers: Scene['buffers'] = [], halls: SceneHall[] = [], inside: RailNode[] = [];
   for (const nd of city.rail.nodes) {
     if (!nd.station) continue;
     if (dist(nd, c) <= radius) platforms.push(...platformsOf(ctx.world, nd.id));
+    if (nd.hall && dist(nd, c) <= radius + ROOF) { inside.push(nd); halls.push(hallOf(city, nd)); }
     // where its lines all end, each track stops at a pair of buffers
     for (const { edge, end } of (dist(nd, c) <= radius && nd.hall?.lanes) || []) {
       const { along } = nd.hall!, at = city.rail.edges.find((e) => e.id === edge)!.pts[0], dir = { x: along.x * end, y: along.y * end };
@@ -685,7 +688,8 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
       buffers.push({ at, dir, z: Math.max(beside(0), beside(RAIL_BED), beside(-RAIL_BED)) });
     }
     const under = nd.station.underground;
-    station(under ? ctx.doors.get(`r${nd.id}`) : { x: nd.x, y: nd.y }, nd.station.name, under);
+    // a hall has its name on its front
+    if (!nd.hall) station(under ? ctx.doors.get(`r${nd.id}`) : { x: nd.x, y: nd.y }, nd.station.name, under);
   }
   if (transit) {
     const modeOf = new Map<string, TransitMode>();
@@ -700,5 +704,5 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     }
   }
 
-  return { centre: { x: c.x, y: c.y }, radius, ground: { x0, y0, step: GROUND_STEP, n, z, fine }, buildings, roads, lines, water, markers, trees: trees(ctx.world, c, radius).filter((t) => cutAt(city, t.at) < 0.3 && !platforms.some((f) => onPlatform(f, t.at, 1.5))), fences: runs, lamps, cars, benches, bins, platforms, buffers, spans };
+  return { centre: { x: c.x, y: c.y }, radius, ground: { x0, y0, step: GROUND_STEP, n, z, fine }, buildings, roads, lines, water, markers, trees: trees(ctx.world, c, radius).filter((t) => cutAt(city, t.at) < 0.3 && !platforms.some((f) => onPlatform(f, t.at, 1.5)) && !inside.some((h) => inHall(h, t.at, 3))), fences: runs, lamps, cars, benches, bins, platforms, buffers, spans, halls };
 }

@@ -13,6 +13,7 @@ import type { Square } from './roads3d';
 import { makeKit, PLAIN_V, SIGN_ASPECT, WINDOW } from './textures';
 import type { Hold, Kit } from './textures';
 import { bridgeMeshes } from './bridges3d';
+import { hallMeshes } from './hall3d';
 import { platformMeshes } from './stations3d';
 import { wireMeshes } from './wires3d';
 import { trackMeshes } from './tracks3d';
@@ -519,7 +520,7 @@ export function sceneToObject(THREE: Three, scene: Scene, kit?: Kit, on: string 
   }
 
   // rail and tram lines
-  const tracks = [...trackMeshes(THREE, mats, scene, sq), ...bridgeMeshes(THREE, mats, scene, sq), ...platformMeshes(THREE, mats, hold, scene, sq), ...wireMeshes(THREE, mats, scene, sq)];
+  const tracks = [...trackMeshes(THREE, mats, scene, sq), ...bridgeMeshes(THREE, mats, scene, sq), ...platformMeshes(THREE, mats, hold, scene, sq), ...hallMeshes(THREE, mats, hold, scene), ...wireMeshes(THREE, mats, scene, sq)];
   if (tracks.length) root.add(...tracks);
 
   // buildings

@@ -186,6 +186,7 @@ export class TileCache {
     if (!this.edgeGrid) {
       const g = new SpatialGrid<GEdge>(this.city.size, 300);
       for (const e of this.city.roads.edges) {
+        if (e.within) continue; // inside a station
         const b = boxOf(e.pts);
         this.edgeBox.set(e, b);
         g.insert(e, b);
@@ -316,6 +317,12 @@ export class TileCache {
       trace(wb.centreline, false);
       ctx.stroke();
     }
+
+    // the big stations, under their tracks
+    ctx.fillStyle = COLORS.hall;
+    ctx.beginPath();
+    for (const n of city.rail.nodes) for (const p of n.hall?.plan ?? []) if (hits(boxOf(p), box)) trace(p, true);
+    ctx.fill();
 
     // rail
     if (!this.rail) this.rail = city.rail.edges.map((e) => ({ item: { pts: e.pts, bridge: e.bridge, tunnel: e.tunnel }, box: boxOf(e.pts) }));

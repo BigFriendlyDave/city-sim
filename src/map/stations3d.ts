@@ -39,9 +39,9 @@ export function platformMeshes(THREE: Three, kit: Kit, hold: Hold, scene: Scene,
     strip(yellow, near + YELLOW[0], near + YELLOW[1], 0.012);
     for (const off of [near, far]) ribbon(walls, 0, pts, sq, f.side * off, foot, f.side * off, top.map((z) => z - 1), 0, undefined, 1);
 
-    // the name, half way along, to be read from both sides
-    const i = Math.floor(f.pts.length / 2), a = f.pts[i - 1], b = f.pts[i], l = dist(a, b), u = { x: (b.x - a.x) / l, y: (b.y - a.y) / l };
-    const off = f.side * (far - BOARD.back), at = { x: b.x - u.y * off, y: b.y + u.x * off }, z = f.z[i] + PLATFORM.top;
+    // the name, to be read from both sides
+    const i = f.board?.at ?? Math.floor(f.pts.length / 2), a = f.pts[i - 1], b = f.pts[i], l = dist(a, b), u = { x: (b.x - a.x) / l, y: (b.y - a.y) / l };
+    const off = f.side * (far - (f.board?.back ?? BOARD.back)), at = { x: b.x - u.y * off, y: b.y + u.x * off }, z = f.z[i] + PLATFORM.top;
     if (at.x < sq.x0 || at.x > sq.x1 || at.y < sq.y0 || at.y > sq.y1) continue;
     for (const s of [1, -1]) {
       const p = { x: at.x + (u.x * s * BOARD.wide) / 2, y: at.y + (u.y * s * BOARD.wide) / 2 }, r = 0.05;

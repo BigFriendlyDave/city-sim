@@ -131,7 +131,7 @@ scope.onmessage = (e) => {
         // the map draws the railway as it is laid out; everything here goes on using it as it was generated
         const laid = relay(c);
         swaps = laid.swaps;
-        scope.postMessage({ type: 'city', jobId: m.jobId, city: swaps.length ? { ...c, rail: laid.rail, generated: { edges: c.rail.edges } } : c });
+        scope.postMessage({ type: 'city', jobId: m.jobId, city: swaps.length ? { ...c, rail: laid.rail, roads: laid.roads, generated: { edges: c.rail.edges } } : c });
       },
     });
   } catch (e) {

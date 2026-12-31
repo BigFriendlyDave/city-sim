@@ -63,6 +63,12 @@ function ctxOf(city: City): Ctx {
 }
 
 function deckZ(city: City, e: GEdge, pos: Vec2, s: number): number {
+  if (e.within) {
+    const { level } = e.within;
+    let i = 1, from = 0;
+    while (i + 1 < e.pts.length && from + dist(e.pts[i - 1], e.pts[i]) < s) { from += dist(e.pts[i - 1], e.pts[i]); i++; }
+    return level[i - 1] + (level[i] - level[i - 1]) * Math.max(0, Math.min(1, (s - from) / (dist(e.pts[i - 1], e.pts[i]) || 1))) + EYE_HEIGHT;
+  }
   if (e.bridge) return deckAt(city, e.pts, s) + EYE_HEIGHT;
   return heightAt(city.terrain, pos.x, pos.y) + EYE_HEIGHT;
 }
@@ -270,7 +276,7 @@ export function labelPlots(city: City, vp: Viewpoint): { street: string | null; 
   const ctx = ctxOf(city);
   const info = ctx.edges.get(vp.edgeId);
   const sid = info?.e.streetId;
-  const none = { street: null, left: [] as Plot[], right: [] as Plot[] };
+  const none = { street: info?.e.within?.name ?? null, left: [] as Plot[], right: [] as Plot[] };
   if (!info || sid === undefined) return none;
   const street = ctx.streetName.get(sid) ?? null;
   if (!ctx.plotGrid) {

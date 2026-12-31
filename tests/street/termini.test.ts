@@ -1,15 +1,20 @@
+import * as THREE from 'three';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { dist, pointInPolygon, polylineLength, projectToPolyline } from '../../src/core/geom';
 import type { Vec2 } from '../../src/core/geom';
 import { hashCity } from '../../src/core/hash';
 import { generateCity } from '../../src/gen/city';
+import { sceneToObject } from '../../src/map/street3d';
 import type { City, RailNode } from '../../src/model/types';
 import { carsOn } from '../../src/street/cars';
+import { FRONT, ROOF, frontAt, halfWide, hallPoint, inHall } from '../../src/street/hall';
 import { platformsOf } from '../../src/street/platforms';
 import { RAIL_TRACK, buildScene, worldOf } from '../../src/street/scene';
 import { placeOn, runningOn, trainServices } from '../../src/street/services';
 import { relay, relayPath, relayTransit } from '../../src/street/termini';
 import type { Relaid } from '../../src/street/termini';
+import { EYE_HEIGHT, placeLabel, stepsFrom, viewpointAt } from '../../src/street/walk';
+import type { Viewpoint } from '../../src/street/types';
 
 // North Westerley Central, where lines from the west, the north and the east all end
 let made: City, laid: Relaid, city: City, before: ReturnType<typeof hashCity>, hall: RailNode;
@@ -17,7 +22,7 @@ beforeAll(() => {
   made = generateCity(1211232, { size: 15000 });
   before = hashCity(made);
   laid = relay(made);
-  city = { ...made, rail: laid.rail, generated: { edges: made.rail.edges }, transit: relayTransit(made.transit!, laid.swaps) };
+  city = { ...made, rail: laid.rail, roads: laid.roads, generated: { edges: made.rail.edges }, transit: relayTransit(made.transit!, laid.swaps) };
   hall = city.rail.nodes.find((n) => n.hall)!;
 }, 120_000);
 
@@ -100,6 +105,67 @@ describe('a station whose lines all end there', () => {
     expect(near.flatMap((s) => carsOn(made, s)).length).toBeGreaterThan(20);
     for (const s of near) expect(carsOn(city, s)).toEqual(carsOn(made, s));
   }, 60_000);
+
+  it('stands on open ground', () => {
+    const near = (p: Vec2): boolean => dist(p, hall) < 200, m = hall.hall!.lanes.length;
+    for (const q of made.plots) if (q.type !== 'gap_site') for (const p of q.footprint) if (near(p)) expect(inHall(hall, p, 0)).toBe(false);
+    for (const x of [-ROOF, 0, ROOF]) for (const y of [-halfWide(m), 0, halfWide(m), hall.hall!.side * (frontAt(m) + FRONT.ramp)]) {
+      const p = hallPoint(hall, x, y);
+      for (const q of made.plots) if (q.type !== 'gap_site' && near(q.footprint[0])) expect(pointInPolygon(p, q.footprint)).toBe(false);
+      for (const w of made.water) expect(pointInPolygon(p, w.polygon)).toBe(false);
+    }
+    const s = buildScene(city, { pos: hall } as never, 150);
+    for (const t of s.trees) expect(inHall(hall, t.at, 2)).toBe(false);
+    expect(s.halls).toHaveLength(1);
+    expect(s.markers.some((k) => k.kind === 'station' && k.text === hall.station!.name)).toBe(false);
+    expect(buildScene(made, { pos: hall } as never, 150).halls).toHaveLength(0);
+  });
+
+  it('is one arch over every platform, high enough for the trains, with its name on the front', () => {
+    const s = buildScene(city, { pos: hall } as never, 150), root = sceneToObject(THREE, s), parts = root.children.filter((o) => o.userData.kind === 'hall') as THREE.Mesh[];
+    expect(new Set(parts.map((m) => m.userData.part))).toEqual(new Set(['wall', 'stone', 'glass', 'lead', 'iron', 'floor', 'clock', 'face', 'name']));
+    expect(parts.filter((m) => m.userData.text === 'North Westerley Central')).toHaveLength(2);
+    for (const m of parts) for (const v of m.geometry.getAttribute('position').array) expect(Number.isFinite(v)).toBe(true);
+    const iron = parts.find((m) => m.userData.part === 'iron')!.geometry.getAttribute('position');
+    let low = Infinity;
+    for (let i = 0; i < iron.count; i++) low = Math.min(low, iron.getY(i));
+    expect(low - Math.max(...s.lines.filter((l) => l.kind === 'rail').flatMap((l) => l.z.filter((_, i) => dist(l.pts[i], hall) < ROOF)))).toBeGreaterThan(5);
+    // nothing solid in the middle doorway, or over the tracks
+    const solid = parts.filter((m) => !['glass', 'name'].includes(m.userData.part as string));
+    root.updateMatrixWorld(true);
+    const clear = (a: Vec2, b: Vec2, z: number): number => { const d = new THREE.Vector3(b.x - a.x, 0, b.y - a.y), l = d.length(); return new THREE.Raycaster(new THREE.Vector3(a.x, z, a.y), d.normalize(), 0, l).intersectObjects(solid).length; };
+    const h = s.halls![0], out = h.side * (frontAt(3) + 4);
+    expect(clear(hallPoint(hall, 0.2, out), hallPoint(hall, 0.2, 0), h.floor + 1.7)).toBe(0);
+    expect(clear(hallPoint(hall, 9.5, out), hallPoint(hall, 9.5, 0), h.floor + 1.7)).toBeGreaterThan(0);
+    for (const y of [-12.9, 0, 12.9]) expect(clear(hallPoint(hall, -ROOF - 5, y), hallPoint(hall, ROOF + 5, y), h.floor + 1.5)).toBe(0);
+  });
+
+  it('is walked into from the street, up to every platform and back', () => {
+    const start = viewpointAt(city, { x: 6623, y: 7885 }, 5)!, key = (v: Viewpoint): string => `${v.edgeId}|${Math.round(v.s * 2)}|${v.heading.toFixed(1)}`;
+    const seen = new Map<string, Viewpoint>([[key(start), start]]), todo = [start];
+    while (todo.length && seen.size < 6000) for (const { to } of stepsFrom(city, todo.pop()!)) if (dist(to.pos, hall) < 110 && !seen.has(key(to))) { seen.set(key(to), to); todo.push(to); }
+    const inside = [...seen.values()].filter((v) => city.roads.edges[city.roads.edges.length - 1].id >= v.edgeId && city.roads.edges.find((e) => e.id === v.edgeId)!.within);
+    const { along } = hall.hall!, across = (v: Viewpoint): number => (v.pos.y - hall.y) * along.x - (v.pos.x - hall.x) * along.y;
+    for (const y of [-17.85, -6.45, 6.45, 17.85]) expect(inside.filter((v) => Math.abs(across(v) - y) < 0.1).length).toBeGreaterThan(5);
+    const tops = platformsOf(worldOf(city), hall.id).flatMap((f) => f.z), low = Math.min(...tops) + 1.05, high = Math.max(...tops) + 1.05;
+    for (const v of inside) {
+      expect(placeLabel(city, v).street).toBe('North Westerley Central');
+      if (Math.abs(across(v)) < halfWide(3)) { expect(v.z - EYE_HEIGHT).toBeGreaterThan(low - 0.05); expect(v.z - EYE_HEIGHT).toBeLessThan(high + 0.25); }
+    }
+  }, 30_000);
+
+  it('adds paths without touching the streets', () => {
+    const { nodes, edges } = city.roads, n = made.roads.edges.length;
+    expect(edges.slice(0, n)).toEqual(made.roads.edges);
+    expect(new Set(edges.map((e) => e.id)).size).toBe(edges.length);
+    const at = new Map(nodes.map((q) => [q.id, q]));
+    for (const e of edges.slice(n)) {
+      expect(e.cls).toBe('footpath');
+      expect(dist(at.get(e.a)!, e.pts[0])).toBeLessThan(0.01);
+      expect(dist(at.get(e.b)!, e.pts[e.pts.length - 1])).toBeLessThan(0.01);
+      if (e.within) expect(e.within.level).toHaveLength(e.pts.length);
+    }
+  });
 
   it('leads journeys by the new tracks, and leaves others alone', () => {
     const r = made.transit!.routes.find((q) => q.id === 'L1')!, n = city.transit!.routes.find((q) => q.id === 'L1')!;
