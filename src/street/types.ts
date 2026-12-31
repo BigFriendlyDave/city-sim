@@ -103,6 +103,8 @@ export interface SceneSteps { at: Vec2; z: number; width: number; count: number;
  * (null on a bridge) and `kerbZ` at the pavement's outer edge (null on a bridge or without a pavement). Left is +normal.
  */
 export interface SceneRoad {
+  /** The road it is part of. */
+  edge?: number;
   pts: Vec2[]; z: number[]; width: number; pavement: number; cls: RoadClass; bridge: boolean; name: string | null;
   edgeZ: { left: number[]; right: number[] } | null;
   kerbZ: { left: number[]; right: number[] } | null;

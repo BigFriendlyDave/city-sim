@@ -26,7 +26,7 @@ export interface World {
   /** From a road's centre line to the outer edge of its pavement. */
   reach(e: GEdge): number;
   /** A building's doors and steps; null where there is none. */
-  stand(p: Plot): Pick<SceneBuilding, 'doors' | 'entrance' | 'steps'> | null;
+  stand(p: Plot): (Pick<SceneBuilding, 'doors' | 'entrance' | 'steps'> & { floor: number }) | null;
 }
 
 /** Trees: at most one in each cell of this size (m), in this share of cells. */

@@ -1545,6 +1545,23 @@ try {
   }
   console.log('trams OK');
 
+  // people walk the pavements of a shopping street, by the same time as the trams, and stand still with them
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  const parade = await page.evaluate(() => window.__city.plots.filter((p) => p.type === 'shop_with_flats')[40].footprint[0]);
+  await page.click('#streetbtn');
+  await svClickAt(parade.x, parade.y);
+  await page.waitForFunction(() => window.__debug.streetView?.frames > 0, null, { timeout: 60000 });
+  const strolls = await page.evaluate(async () => {
+    const v = () => window.__debug.streetView, at = async (t) => { const n = v().frames; v().holdTrams(t); while (v().frames === n) await new Promise((r) => setTimeout(r, 5)); return v().walkers(); };
+    const a = await at(5000), b = await at(5002), c = await at(5000), later = new Map(b.map((w) => [w.id, w.at]));
+    return { n: a.length, same: JSON.stringify(a.map((w) => w.id)) === JSON.stringify(c.map((w) => w.id)), gone: a.filter((w) => later.has(w.id)).map((w) => Math.hypot(later.get(w.id).x - w.at.x, later.get(w.id).y - w.at.y)), info: v().info() };
+  });
+  assert(strolls.n > 0 && strolls.gone.length > 0 && strolls.same, `people are out: ${strolls.n}`);
+  assert(strolls.gone.every((d) => d > 0.5 && d < 4.2), `they walk: ${strolls.gone.map((d) => d.toFixed(1)).join(', ')} m in 2 s`);
+  assert(strolls.info.geometries <= strolls.info.drawn, `with people: ${strolls.info.geometries} geometries, ${strolls.info.drawn} in the scene`);
+  await page.click('#streetview .svmap');
+  console.log(`people walking OK: ${strolls.n}`);
+
   // the clocks and boards of a station go by the time here
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   const place = await page.evaluate(() => { const n = window.__city.rail.nodes.find((q) => q.hall) ?? window.__city.rail.nodes.find((q) => q.station && !q.station.underground); return { x: n.x, y: n.y }; });

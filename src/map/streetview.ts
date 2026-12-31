@@ -12,6 +12,7 @@ import { nearFirst, parkedCars, type Parked } from './parked';
 import { makeClocks } from './clocks3d';
 import type { Clocks } from './clocks3d';
 import { makeTrams } from './trams3d';
+import { makeWalkers } from './walkers3d';
 import { disposeObject, replaceCars, sceneToObject } from './street3d';
 import { makeKit, makeSky } from './textures';
 import { SUN, makeLight } from './light';
@@ -70,6 +71,8 @@ interface DebugView {
   /** The trams and trains drawn, and a way to hold them at a time (s), or let them run again (null). */
   trams(): { id: string; at: Vec2; solid: number }[];
   holdTrams(t: number | null): void;
+  /** The people drawn, who go by the same time. */
+  walkers(): { id: string; at: Vec2; z: number }[];
   /** The clocks' faces, and what the station boards say. */
   clocks(): ReturnType<Clocks['shown']>;
   /** What the GPU holds, and how many textures the kit says there should be. */
@@ -227,6 +230,8 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
     let group: ThreeNs.Group | null = null;
     const trams = makeTrams(THREE, kit, city);
     scene3.add(trams.all);
+    const walkers = makeWalkers(THREE, city);
+    scene3.add(walkers.all);
     /** The trams' time (s): it runs on from step to step, and stands still for those who ask for less motion. */
     const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     let held: number | null = still ? performance.now() / 1000 : null;
@@ -241,17 +246,23 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
     retell = () => { if (!closed && tell()) schedule(); };
     const telling = window.setInterval(() => retell(), CLOCK_LOOK);
     let drawnAt = 0, tick = 0;
-    /** Goes on drawing while a tram is in view, and otherwise looks now and then whether one has come. */
+    /** Puts everything that moves where it is now. */
+    const placeAll = (): void => {
+      const t = tramTime(), eye = { x: camera.position.x, y: camera.position.z, z: camera.position.y };
+      trams.place(t, eye);
+      walkers.place(t, eye, still);
+    };
+    /** Goes on drawing while a tram or anybody walking is in view, and otherwise looks now and then whether one has come. */
     const runTrams = (): void => {
       clearTimeout(tick);
       tick = 0;
-      if (closed || held !== null || !trams.any()) return;
-      if (trams.inView(camera)) { schedule(true); return; }
+      if (closed || held !== null) return;
+      if (trams.inView(camera) || walkers.inView(camera)) { schedule(true); return; }
       tick = window.setTimeout(() => {
         if (closed) return;
         const was = trams.shown().length;
-        trams.place(tramTime(), { x: camera.position.x, y: camera.position.z, z: camera.position.y });
-        if (trams.inView(camera) || trams.shown().length !== was) schedule(); else runTrams();
+        placeAll();
+        if (trams.inView(camera) || walkers.inView(camera) || trams.shown().length !== was) schedule(); else runTrams();
       }, TRAM_LOOK);
     };
     let arrowMeshes: ThreeNs.Mesh[] = [];
@@ -352,7 +363,7 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
     };
     const publish = (): void => {
       const d = debugRoot();
-      if (d) d.streetView = { vp: cur, plotIds, h: heading, pitch, frames, arrows: arrowInfo, setLook, info, trams: () => trams.shown(), holdTrams, clocks: () => clocks.shown(), cars: carInfo, parked: () => (parked.busy() ? 'asking' : 'known') };
+      if (d) d.streetView = { vp: cur, plotIds, h: heading, pitch, frames, arrows: arrowInfo, setLook, info, trams: () => trams.shown(), walkers: () => walkers.shown(), holdTrams, clocks: () => clocks.shown(), cars: carInfo, parked: () => (parked.busy() ? 'asking' : 'known') };
     };
     const info = (): ReturnType<DebugView['info']> => {
       const geos = new Set<ThreeNs.BufferGeometry>();
@@ -392,7 +403,7 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
       // the same size to the eye from anywhere, up to its full size
       pin.scale.setScalar(Math.min(1, camera.position.distanceTo(pin.position) / 14));
       camera.updateMatrixWorld();
-      trams.place(tramTime(), { x: camera.position.x, y: camera.position.z, z: camera.position.y });
+      placeAll();
       tell();
       renderer.render(scene3, camera);
       const where = whereabouts(city.size, cur.pos, heading);
@@ -415,6 +426,7 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
       group = next;
       scene3.add(group);
       trams.street(sc);
+      walkers.street(sc);
       clocks.street(sc);
       light.at(cur.pos.x, cur.z, cur.pos.y);
       plotIds = sc.buildings.map((b) => b.plotId);
@@ -520,6 +532,8 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
       clearInterval(telling);
       scene3.remove(clocks.all);
       clocks.dispose();
+      scene3.remove(walkers.all);
+      walkers.dispose();
       scene3.remove(trams.all);
       trams.dispose();
       kit.dispose();

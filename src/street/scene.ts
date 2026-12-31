@@ -427,7 +427,7 @@ function profileOf(city: City, e: GEdge, grid: BBox, surface: (p: Vec2) => numbe
 }
 
 /** The height a road or its pavement is drawn at, at a point `off` metres to the side of its line (+ is left). */
-function heightOn(e: GEdge, r: Profile, p: Vec2, off: number): number {
+export function heightOn(e: Pick<GEdge, 'width' | 'cls'>, r: Profile, p: Vec2, off: number): number {
   let { s } = projectToPolyline(r.pts, p), i = 0;
   while (i + 2 < r.pts.length && s > dist(r.pts[i], r.pts[i + 1])) { s -= dist(r.pts[i], r.pts[i + 1]); i++; }
   const t = Math.min(1, s / (dist(r.pts[i], r.pts[i + 1]) || 1));
@@ -594,7 +594,7 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     const profile = profileOf(city, e, grid, surface, ends);
     if (ends) join(city, ctx, e, profile, surface);
     if (e.cls !== 'footpath') profiles.push({ e, profile, box: eb });
-    roads.push({ ...profile, width: e.width, pavement: PAVEMENT[e.cls], cls: e.cls, bridge: e.bridge, name, ...(ends ? { ends } : {}) });
+    roads.push({ edge: e.id, ...profile, width: e.width, pavement: PAVEMENT[e.cls], cls: e.cls, bridge: e.bridge, name, ...(ends ? { ends } : {}) });
     const placed = furnitureOf(ctx.world, e);
     for (const l of placed.lamps) {
       if (dist(l.at, c) <= radius) lamps.push({ at: l.at, z: heightOn(e, profile, l.at, l.off), toRoad: l.toRoad, tall: l.tall });
