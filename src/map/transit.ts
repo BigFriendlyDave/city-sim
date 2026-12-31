@@ -158,10 +158,13 @@ const WALK_COLOUR = '#4a4a4a';
 /** Each drawn route's stop points, found once (routes are immutable once generated). */
 const routeStops = new WeakMap<TransitRoute, Vec2[]>();
 
+/** The middle of a big station that is laid out afresh for the map, by its stop: not where the stop was generated. */
+const hallOf = (city: City, stopId: string): RailNode | undefined => city.rail.nodes.find((n) => n.hall && `r${n.id}` === stopId);
+
 function stopPoints(r: TransitRoute, city: City): Vec2[] {
   let pts = routeStops.get(r);
   if (!pts) {
-    const at = new Map((city.transit?.stops ?? []).map((s) => [s.id, s.at]));
+    const at = new Map<string, Vec2>((city.transit?.stops ?? []).map((s) => [s.id, hallOf(city, s.id) ?? s.at]));
     pts = r.stopIds.map((id) => entranceOf(city, id)?.at ?? at.get(id)).filter((p): p is Vec2 => !!p);
     routeStops.set(r, pts);
   }
@@ -200,7 +203,8 @@ function walkStyle(ctx: CanvasRenderingContext2D): void {
 /**
  * An underground station's platform is apart from its entrance building: where a ride starts or ends there, the way on
  * foot is joined from the door to the platform (the planner's walks already end at the door, and time them there; door
- * to platform is drawn but not timed). A change of train stays below ground.
+ * to platform is drawn but not timed). A change of train stays below ground. So is the way into a big station that is laid
+ * out afresh: the walk ends at the path to its doors.
  */
 function doorWays(city: City, j: Journey): Vec2[][] {
   const legs = j.legs.filter((l) => l.kind !== 'wait');
@@ -208,6 +212,9 @@ function doorWays(city: City, j: Journey): Vec2[][] {
   legs.forEach((l, i) => {
     if (l.kind !== 'ride' || l.path.length < 2) return;
     const before = legs[i - 1], after = legs[i + 1];
+    const from = hallOf(city, l.board), to = hallOf(city, l.alight);
+    if (from && before?.kind === 'walk' && before.path.length) out.push([before.path[before.path.length - 1], from.hall!.gate, from, l.path[0]]);
+    if (to && after?.kind === 'walk' && after.path.length) out.push([l.path[l.path.length - 1], to, to.hall!.gate, after.path[0]]);
     const on = entranceOf(city, l.board)?.at, off = entranceOf(city, l.alight)?.at;
     if (on && before?.kind !== 'ride') {
       const from = before?.path[before.path.length - 1];

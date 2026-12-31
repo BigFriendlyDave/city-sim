@@ -4,6 +4,8 @@ import { dist, pointInPolygon, polylineLength, projectToPolyline } from '../../s
 import type { Vec2 } from '../../src/core/geom';
 import { hashCity } from '../../src/core/hash';
 import { generateCity } from '../../src/gen/city';
+import { Camera } from '../../src/map/camera';
+import { drawJourney, drawRoute } from '../../src/map/transit';
 import { sceneToObject } from '../../src/map/street3d';
 import type { City, RailNode } from '../../src/model/types';
 import { carsOn } from '../../src/street/cars';
@@ -11,7 +13,7 @@ import { FRONT, ROOF, frontAt, halfWide, hallPoint, inHall } from '../../src/str
 import { platformsOf } from '../../src/street/platforms';
 import { RAIL_TRACK, buildScene, worldOf } from '../../src/street/scene';
 import { placeOn, runningOn, trainServices } from '../../src/street/services';
-import { relay, relayPath, relayTransit } from '../../src/street/termini';
+import { madeAt, relay, relayPath, relayTransit, wayIn } from '../../src/street/termini';
 import type { Relaid } from '../../src/street/termini';
 import { EYE_HEIGHT, placeLabel, stepsFrom, viewpointAt } from '../../src/street/walk';
 import type { Viewpoint } from '../../src/street/types';
@@ -167,6 +169,15 @@ describe('a station whose lines all end there', () => {
     }
   });
 
+  it('is where it was to the planner, so that its journeys take as long as ever', () => {
+    const was = made.rail.nodes.find((n) => n.id === hall.id)!, far = city.rail.nodes.find((n) => n.station && n.id !== hall.id)!;
+    expect(madeAt({ x: hall.x, y: hall.y }, made, city.rail)).toEqual({ x: was.x, y: was.y });
+    expect(madeAt({ x: far.x, y: far.y }, made, city.rail)).toEqual({ x: far.x, y: far.y });
+    const walk = [{ x: 6623, y: 7887 }, { x: 6623, y: 7866 }], mid = { x: hall.x, y: hall.y };
+    expect(wayIn(walk, mid, city.rail)).toEqual([...walk, hall.hall!.gate, mid]);
+    expect(wayIn(walk, walk[1], city.rail)).toBe(walk);
+  });
+
   it('leads journeys by the new tracks, and leaves others alone', () => {
     const r = made.transit!.routes.find((q) => q.id === 'L1')!, n = city.transit!.routes.find((q) => q.id === 'L1')!;
     expect(dist(n.track[0], hall)).toBeLessThan(60);
@@ -177,5 +188,20 @@ describe('a station whose lines all end there', () => {
     expect(back).toEqual([...n.track].reverse());
     const some = [{ x: 1, y: 1 }, { x: 2, y: 2 }];
     expect(relayPath([...some], laid.swaps)).toEqual(some);
+  });
+
+  it('draws its stop, and the way in from the street, where it is laid out', () => {
+    const r = city.transit!.routes.find((q) => q.id === 'L1')!, dots: Vec2[] = [], lines: Vec2[][] = [];
+    const ctx = {
+      save() {}, restore() {}, closePath() {}, fill() {}, stroke() {}, setLineDash() {}, beginPath() { lines.push([]); },
+      moveTo(x: number, y: number) { lines[lines.length - 1].push({ x, y }); }, lineTo(x: number, y: number) { lines[lines.length - 1].push({ x, y }); }, arc(x: number, y: number) { dots.push({ x, y }); },
+    } as unknown as CanvasRenderingContext2D;
+    const cam = { mpp: 1, toScreen: (x: number, y: number) => ({ x, y }) } as unknown as Camera;
+    drawRoute(ctx, cam, r, city);
+    expect(dots.some((p) => dist(p, hall) < 0.01)).toBe(true);
+    lines.length = 0;
+    const walk = [{ x: 6623, y: 7887 }, { x: 6623, y: 7866 }], ride = [...r.track];
+    drawJourney(ctx, cam, { minutes: 9, legs: [{ kind: 'walk', path: walk, minutes: 1 }, { kind: 'ride', routeId: r.id, board: `r${hall.id}`, alight: r.stopIds.find((id) => id !== `r${hall.id}`)!, path: ride, minutes: 8 }] } as never, city);
+    expect(lines).toContainEqual([walk[1], hall.hall!.gate, { x: hall.x, y: hall.y }, ride[0]]);
   });
 });

@@ -69,7 +69,7 @@ export interface RailNode {
   station?: { name: string; terminus: boolean; underground: boolean };
   portal?: boolean; junction?: boolean;
   /** A station whose lines all end there, as laid out for the map (street/termini.ts): which way its tracks run, and the pairs of them from the left, each one's edge and the end that it leaves by. The node is its middle. */
-  hall?: { along: Vec2; side: 1 | -1 /* of its middle that the street is on, + to the right of `along` on the map */; plan: Vec2[][] /* the building's parts, for the map */; lanes: { edge: number; end: 1 | -1 }[] };
+  hall?: { along: Vec2; side: 1 | -1 /* of its middle that the street is on, + to the right of `along` on the map */; plan: Vec2[][] /* the building's parts, for the map */; gate: Vec2 /* the foot of the slope to its doors */; lanes: { edge: number; end: 1 | -1 }[] };
 }
 export interface RailEdge { id: number; a: number; b: number; pts: Vec2[]; bridge: boolean; tunnel: boolean; lineIds: string[] }
 export interface RailLine { id: string; kind: 'mainline' | 'lowlevel'; nodeIds: number[] /* in order, from the centre end (lowlevel: from one end junction to the other) */; lastResort?: true /* lowlevel, k < 1: laid under the relaxed rules (see PORTAL_CROSS_RELAXED) */ }

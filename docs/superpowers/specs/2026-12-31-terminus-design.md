@@ -11,6 +11,7 @@ from both ends, with the entrance on the street side.
 - `src/street/termini.ts` finds a level, open site near a surface station whose lines all end there and meet at an angle; each
   line gets a pair of tracks 12.9 m from the next, and a curve of 60 m radius or more back to its own way. No room: no change.
 - The worker lays it out once and sends the map the laid-out railway; people, journeys and cases use the generated one.
+- The planner knows such a station by its generated place (`madeAt`), so journeys take as long as ever; the drawn walk is led to its doors (`wayIn`).
   Parked cars also go by the generated one (`City.generated`), so that cases find them where they are drawn.
 - Journey times, clues, `GENERATOR_VERSION` and the other stations do not change.
 

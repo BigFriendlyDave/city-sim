@@ -267,11 +267,12 @@ export function relay(city: City): Relaid {
     if (arms.some((a) => a.edges.some((e) => edges.get(e.id) !== e))) continue;
     const plan = planOf(city, n, door, arms);
     if (!plan) continue;
-    const hall: RailNode = { ...n, x: plan.at.x, y: plan.at.y, hall: { along: plan.along, side: plan.side, plan: [], lanes: plan.curves.map((c) => ({ edge: arms[c.arm].edges[0].id, end: c.end })) } };
+    const hall: RailNode = { ...n, x: plan.at.x, y: plan.at.y, hall: { along: plan.along, side: plan.side, plan: [], gate: plan.at, lanes: plan.curves.map((c) => ({ edge: arms[c.arm].edges[0].id, end: c.end })) } };
     hall.hall!.plan = hallPlan(hall);
+    hall.hall!.gate = hallGate(hall);
     moved.set(n.id, hall);
     const spots = new Map<string, number>(), spot = (key: string, p: Vec2): number => { let id = spots.get(key); if (id === undefined) { id = nextNode++; spots.set(key, id); more.nodes.push({ id, x: p.x, y: p.y }); } return id; };
-    const gate = hallGate(hall);
+    const { gate } = hall.hall!;
     more.edges.push({ id: nextEdge++, a: door.id, b: spot('ramp', gate), pts: [{ x: door.x, y: door.y }, gate], cls: 'footpath', width: 3, bridge: false });
     for (const w of hallWays(city, hall)) more.edges.push({ id: nextEdge++, a: spot(w.a, w.pts[0]), b: spot(w.b, w.pts[w.pts.length - 1]), pts: w.pts, cls: 'footpath', width: 3, bridge: false, within: { name: n.station.name, level: w.level } });
     for (const c of plan.curves) {
@@ -310,6 +311,18 @@ export function relay(city: City): Relaid {
     roads: { nodes: [...city.roads.nodes, ...more.nodes], edges: [...city.roads.edges, ...more.edges] },
     swaps,
   };
+}
+
+/** Where a place on the map was as generated: only the middle of a station that is laid out afresh is somewhere else. */
+export function madeAt(p: Vec2, made: City, laid: City['rail']): Vec2 {
+  const n = laid.nodes.find((q) => q.hall && dist(q, p) < 0.01), m = n && made.rail.nodes.find((q) => q.id === n.id);
+  return m ? { x: m.x, y: m.y } : p;
+}
+
+/** A walk to where such a station was, led to its doors and in. Any other is left alone. */
+export function wayIn(path: Vec2[], to: Vec2, laid: City['rail']): Vec2[] {
+  const n = laid.nodes.find((q) => q.hall && dist(q, to) < 0.01);
+  return n && path.length ? [...path, n.hall!.gate, { x: n.x, y: n.y }] : path;
 }
 
 /** A path along the railway as it was generated, from a station's old place or to it, led by the tracks as they are laid. */

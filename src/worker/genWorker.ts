@@ -3,7 +3,7 @@ import type { Vec2 } from '../core/geom';
 import type { City, TransitNetwork } from '../model/types';
 import { buildJourneyGraph, planJourney } from '../transit/planner';
 import type { Journey, JourneyGraph } from '../transit/planner';
-import { relay, relayPath, relayTransit } from '../street/termini';
+import { madeAt, relay, relayPath, relayTransit, wayIn } from '../street/termini';
 import type { Swap } from '../street/termini';
 import { buildPopulation } from '../people/population';
 import { neighbours, personCard, residentsOfPlot, searchPeople, staffList } from '../people/query';
@@ -40,6 +40,7 @@ const scope = self as unknown as {
 
 let graph: JourneyGraph | null = null;
 let swaps: Swap[] = [];
+let laidRail: City['rail'] | null = null;
 let theCity: City | null = null;
 let pop: Population | null = null;
 let popBroken = false;
@@ -55,8 +56,16 @@ let broken = false;
 
 const answer = (m: Extract<GenRequest, { type: 'plan' }>): void => {
   try {
-    const j = planJourney(graph!, m.from, m.to);
-    if (j && swaps.length) j.legs = j.legs.map((l) => (l.kind === 'ride' ? { ...l, path: relayPath([...l.path], swaps) } : l));
+    // it knows the stations by where they were generated, and the map by where they are laid out
+    const rail = laidRail!, j = planJourney(graph!, madeAt(m.from, theCity!, rail), madeAt(m.to, theCity!, rail));
+    if (j && swaps.length) {
+      j.legs = j.legs.map((l, i) => {
+        if (l.kind === 'ride') return { ...l, path: relayPath([...l.path], swaps) };
+        if (l.kind !== 'walk') return l;
+        const path = i === j.legs.length - 1 ? wayIn(l.path, m.to, rail) : l.path;
+        return { ...l, path: i ? path : wayIn([...path].reverse(), m.from, rail).reverse() };
+      });
+    }
     scope.postMessage({ type: 'journey', jobId: m.jobId, reqId: m.reqId, journey: j });
   } catch (e) {
     scope.postMessage({ type: 'error', jobId: m.jobId, reqId: m.reqId, message: messageOf(e) });
@@ -131,6 +140,7 @@ scope.onmessage = (e) => {
         // the map draws the railway as it is laid out; everything here goes on using it as it was generated
         const laid = relay(c);
         swaps = laid.swaps;
+        laidRail = laid.rail;
         scope.postMessage({ type: 'city', jobId: m.jobId, city: swaps.length ? { ...c, rail: laid.rail, roads: laid.roads, generated: { edges: c.rail.edges } } : c });
       },
     });
