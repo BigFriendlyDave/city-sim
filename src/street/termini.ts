@@ -2,11 +2,12 @@
 // it is laid out as a real one: a pair of tracks for each line, side by side, that split up once clear of the platforms.
 // Only what is drawn is laid afresh: journeys, people and cases go on using the railway as it was generated.
 import { dcos, dsin } from '../core/dmath';
-import { bbox, dist, pointAtChainage, polylineLength } from '../core/geom';
+import { bbox, dist, pointAtChainage, polylineLength, projectToPolyline } from '../core/geom';
 import type { BBox, Vec2 } from '../core/geom';
-import type { City, RailEdge, RailNode, TransitNetwork } from '../model/types';
+import type { Journey } from '../transit/planner';
+import type { City, GEdge, RailEdge, RailNode, TransitNetwork } from '../model/types';
 import { uncut } from './ground';
-import { FRONT, PITCH, ROOF, TRACKS, WALL, frontAt, halfWide, hallGate, hallPlan, hallWays } from './hall';
+import { FRONT, PITCH, ROOF, TRACKS, WALL, frontAt, halfWide, hallGate, hallPlan, hallPoint, hallWays } from './hall';
 
 /** Half the length of the tracks beside the platforms (m). */
 const HALL = TRACKS;
@@ -22,6 +23,10 @@ const LEVEL = 1.2;
 const IN_LINE = 0.9;
 /** How many places to look at closely, of those that look best at a glance. */
 const CLOSELY = 12;
+/** A station without a path of its own has one laid from a street no further than this from its front, more or less straight out of it (the cosine). */
+const STREET = 120, AHEAD = 0.5;
+/** The lines keep this far from that path (m). */
+const PATH_CLEAR = 7;
 const TURNS = 18, SAMPLES = 24, CELL = 2;
 
 type Rail = City['rail'];
@@ -33,7 +38,7 @@ export interface Relaid { rail: Rail; roads: City['roads']; swaps: Swap[] }
 interface Arm { edges: RailEdge[]; pts: Vec2[]; starts: number[]; most: number; dir: Vec2 }
 interface Curve { arm: number; end: 1 | -1; lane: number; upTo: number; pts: Vec2[]; wet: [number, number] | null; cost: number }
 
-const BUILT = 1, ROAD = 2, WATER = 4, OTHER = 8, HALL_BUILT = 16;
+const BUILT = 1, ROAD = 2, WATER = 4, OTHER = 8, HALL_BUILT = 16, HOUSE = 32;
 /** What is around a station, on a fine grid: what is within its clearance of each cell. */
 class Ground {
   private readonly n = Math.ceil((2 * (MOST + 2 * ACROSS)) / CELL);
@@ -78,13 +83,13 @@ class Ground {
 
 const kerb = { motorway: 0, main: 2.5, local: 2, lane: 1.2, footpath: 0 } as const;
 
-function groundOf(city: City, n: Vec2, arms: Arm[]): Ground {
+function groundOf(city: City, n: Vec2, arms: Arm[], door: boolean): Ground {
   const g = new Ground(n), r = MOST + 2 * ACROSS, box: BBox = { minX: n.x - r, minY: n.y - r, maxX: n.x + r, maxY: n.y + r };
   const near = (pts: Vec2[]): boolean => { const b = bbox(pts); return b.minX < box.maxX && b.maxX > box.minX && b.minY < box.maxY && b.maxY > box.minY; };
-  for (const p of city.plots) if (p.type !== 'gap_site' && near(p.footprint)) { g.area(p.footprint, LINE_CLEAR, BUILT); g.area(p.footprint, HALL_CLEAR, HALL_BUILT); }
+  for (const p of city.plots) if (p.type !== 'gap_site' && near(p.footprint)) { g.area(p.footprint, LINE_CLEAR, BUILT); g.area(p.footprint, HALL_CLEAR, HALL_BUILT | HOUSE); }
   for (const e of city.roads.edges) if (near(e.pts)) {
     // a path may cross the lines, but not the hall; the one that leads to the station ends in the middle of it
-    if (e.cls === 'footpath') { if (!e.pts.some((p) => dist(p, n) < 1)) g.line(e.pts, e.width / 2 + HALL_CLEAR, HALL_BUILT); continue; }
+    if (e.cls === 'footpath') { if (!door || !e.pts.some((p) => dist(p, n) < 1)) g.line(e.pts, e.width / 2 + HALL_CLEAR, HALL_BUILT); continue; }
     g.line(e.pts, e.width / 2 + kerb[e.cls] + LINE_CLEAR, ROAD); g.line(e.pts, e.width / 2 + kerb[e.cls] + HALL_CLEAR, HALL_BUILT);
   }
   for (const w of city.water) if (near(w.polygon)) g.area(w.polygon, WET, WATER);
@@ -162,7 +167,9 @@ function best(g: Ground, arm: Arm, i: number, from: Vec2, way: Vec2, end: 1 | -1
 
 const orders = (n: number): number[][] => (n < 2 ? [[0]] : orders(n - 1).flatMap((o) => Array.from({ length: n }, (_, k) => [...o.slice(0, k), n - 1, ...o.slice(k)])));
 
-interface Site { at: Vec2; along: Vec2; side: 1 | -1; cost: number }
+/** Where a path from a street starts: that road, how far along it, its middle there and its kerb. */
+interface Start { edge: GEdge; s: number; mid: Vec2; kerb: Vec2 }
+interface Site { at: Vec2; along: Vec2; side: 1 | -1; cost: number; from?: Start }
 interface Plan extends Site { curves: Curve[] }
 const lanePoint = (s: Site, n: number, lane: number, x: number): Vec2 => {
   const off = (lane - (n - 1) / 2) * PITCH;
@@ -182,6 +189,8 @@ function apart(arms: Arm[], s: Site, curves: Curve[]): boolean {
     }
     return out;
   });
+  const gate = { x: s.at.x - s.along.y * s.side * (front - 3), y: s.at.y + s.along.x * s.side * (front - 3) };
+  if (s.from && ways.some((w) => w.some((p) => projectToPolyline([s.from!.kerb, gate], p).dist < PATH_CLEAR))) return false;
   return ways.every((w, i) => w.every((p) => {
     const dx = p.x - s.at.x, dy = p.y - s.at.y;
     const x = Math.abs(dx * s.along.x + dy * s.along.y), y = s.side * (dy * s.along.x - dx * s.along.y);
@@ -190,12 +199,41 @@ function apart(arms: Arm[], s: Site, curves: Curve[]): boolean {
   }));
 }
 
-function planOf(city: City, n: RailNode, door: Vec2, arms: Arm[]): Plan | null {
-  const g = groundOf(city, n, arms), m = arms.length, wide = halfWide(m), sites: Site[] = [];
+/** Streets that a path to a station may start from, near it. */
+function streetsBy(city: City, n: Vec2): GEdge[] {
+  const r = ACROSS * 1.5 + STREET + 60;
+  return city.roads.edges.filter((e) => (e.cls === 'local' || e.cls === 'main' || e.cls === 'lane') && !e.bridge && projectToPolyline(e.pts, n).dist < r).sort((a, b) => a.id - b.id);
+}
+
+/** The shortest straight path from a street to a station's gate, whose front faces `out`; null if something is in the way of them all. */
+function startOf(g: Ground, streets: GEdge[], gate: Vec2, out: Vec2): Start | null {
+  let best: Start | null = null, least = STREET;
+  for (const edge of streets) {
+    const { s, dist: far } = projectToPolyline(edge.pts, gate), reach = edge.width / 2 + kerb[edge.cls];
+    if (far >= least || far < reach + 1) continue;
+    const { pt: mid, dir } = pointAtChainage(edge.pts, s), to = { x: (mid.x - gate.x) / far, y: (mid.y - gate.y) / far };
+    // at the end of a road it would come from its corner
+    if (to.x * out.x + to.y * out.y < AHEAD || Math.abs(to.x * dir.x + to.y * dir.y) > 0.1) continue;
+    let ok = true;
+    for (let d = 0; d < far - reach && ok; d += 2) {
+      const on = g.at({ x: gate.x + to.x * d, y: gate.y + to.y * d });
+      if (on & (HOUSE | WATER | OTHER) || (on & ROAD && d < far - reach - LINE_CLEAR - 3)) ok = false;
+    }
+    if (!ok) continue;
+    least = far;
+    best = { edge, s, mid, kerb: { x: mid.x - to.x * (reach - 0.2), y: mid.y - to.y * (reach - 0.2) } };
+  }
+  return best;
+}
+
+/** Where a station goes: by its own path, that ends at `door`; or, with none, by a path from a street. */
+function planOf(city: City, n: RailNode, door: Vec2 | null, arms: Arm[]): Plan | null {
+  const streets = door ? [] : streetsBy(city, n);
+  const g = groundOf(city, n, arms, !!door), m = arms.length, wide = halfWide(m), sites: Site[] = [];
   for (let h = 0; h < TURNS; h++) {
     const a = (h * Math.PI) / TURNS, along = { x: dcos(a), y: dsin(a) };
-    for (let u = -ACROSS; u <= ACROSS; u += GRID) for (let v = -ACROSS; v <= ACROSS; v += GRID) {
-      const s: Site = { at: { x: n.x + u, y: n.y + v }, along, side: (door.y - n.y - v) * along.x - (door.x - n.x - u) * along.y >= 0 ? 1 : -1, cost: 0 };
+    for (let u = -ACROSS; u <= ACROSS; u += GRID) for (let v = -ACROSS; v <= ACROSS; v += GRID) for (const way of door ? [0] : [1, -1]) {
+      const s: Site = { at: { x: n.x + u, y: n.y + v }, along, side: (door ? (door.y - n.y - v) * along.x - (door.x - n.x - u) * along.y : way) >= 0 ? 1 : -1, cost: 0 };
       const free = (x: number, o: number): boolean => !(g.at({ x: s.at.x + along.x * x - along.y * o, y: s.at.y + along.y * x + along.x * o }) & (HALL_BUILT | WATER | OTHER));
       let ok = true;
       for (let x = -ROOF; x <= ROOF && ok; x += 6) for (let o = -8; o <= 8; o++) if (!free(x, (o * (wide + 2 * WALL)) / 8)) { ok = false; break; }
@@ -203,11 +241,17 @@ function planOf(city: City, n: RailNode, door: Vec2, arms: Arm[]): Plan | null {
       const far = frontAt(m) + FRONT.ramp;
       for (let x = -FRONT.half; x <= FRONT.half && ok; x += 4) for (let o = wide; o <= far; o += 4) if (!free(x, s.side * o)) { ok = false; break; }
       if (!ok) continue;
-      const gate = { x: s.at.x - along.y * s.side * far, y: s.at.y + along.x * s.side * far }, long = dist(gate, door);
-      if ((door.x - gate.x) * -along.y * s.side + (door.y - gate.y) * along.x * s.side < 0) continue;
-      for (let d = 0; d < long && ok; d += 2) if (g.at({ x: gate.x + ((door.x - gate.x) * d) / long, y: gate.y + ((door.y - gate.y) * d) / long }) & (HALL_BUILT | WATER | OTHER)) ok = false;
+      const gate = { x: s.at.x - along.y * s.side * far, y: s.at.y + along.x * s.side * far }, out = { x: -along.y * s.side, y: along.x * s.side };
+      if (door) {
+        const long = dist(gate, door);
+        if ((door.x - gate.x) * out.x + (door.y - gate.y) * out.y < 0) continue;
+        for (let d = 0; d < long && ok; d += 2) if (g.at({ x: gate.x + ((door.x - gate.x) * d) / long, y: gate.y + ((door.y - gate.y) * d) / long }) & (HALL_BUILT | WATER | OTHER)) ok = false;
+      } else {
+        const from = startOf(g, streets, gate, out);
+        if (from) s.from = from; else ok = false;
+      }
       if (!ok) continue;
-      s.cost = Math.sqrt(u * u + v * v) / 20;
+      s.cost = Math.sqrt(u * u + v * v) / 20 + (s.from ? dist(gate, s.from.kerb) / 40 : 0);
       for (const [i, arm] of arms.entries()) {
         let least = Infinity;
         for (const end of [1, -1] as const) least = Math.min(least, best(g, arm, i, lanePoint(s, 1, 0, end * HALL), { x: along.x * end, y: along.y * end }, end, 0, HOP, [0.35, 0.5])?.cost ?? Infinity);
@@ -222,7 +266,7 @@ function planOf(city: City, n: RailNode, door: Vec2, arms: Arm[]): Plan | null {
   for (const s of sites.map((s, i) => ({ s, i })).sort((a, b) => a.s.cost - b.s.cost || a.i - b.i).slice(0, CLOSELY).map((x) => x.s)) {
     const land = [-1, 0, 1].flatMap((x) => [-1, 0, 1].map((o) => uncut(city, { x: s.at.x + s.along.x * x * HALL - s.along.y * o * wide, y: s.at.y + s.along.y * x * HALL + s.along.x * o * wide })));
     if (Math.max(...land) - Math.min(...land) > LEVEL) continue;
-    const base = dist(s.at, n) / 20;
+    const base = dist(s.at, n) / 20 + (s.from ? dist(hallPoint({ ...s.at, hall: { along: s.along } as never }, 0, s.side * (frontAt(m) + FRONT.ramp)), s.from.kerb) / 40 : 0);
     const ways = arms.map((arm, i) => Array.from({ length: m }, (_, lane) => ([1, -1] as const).map((end) => best(g, arm, i, lanePoint(s, m, lane, end * HALL), { x: s.along.x * end, y: s.along.y * end }, end, lane, HOP, [0.35, 0.5]))));
     for (const o of order) for (let ends = 0; ends < 1 << m; ends++) {
       const curves = o.map((i, lane) => ways[i][lane][(ends >> lane) & 1]);
@@ -242,14 +286,40 @@ const cut = (pts: Vec2[], from: number, to = Infinity): Vec2[] => {
   return out;
 };
 
+/** The shortest way by road from a junction to a place `along` an edge, without that place itself; none if it is over FAR metres. */
+function routeTo(city: City, start: number | undefined, edge: GEdge, along: number): Vec2[] {
+  if (start === undefined) return [];
+  const FAR = 600, at = new Map<number, GEdge[]>(), done = new Set<number>(), from = new Map<number, { d: number; by: GEdge | null; prev: number }>([[start, { d: 0, by: null, prev: -1 }]]);
+  const home = city.roads.nodes.find((q) => q.id === start)!;
+  for (const e of city.roads.edges) if (dist(e.pts[0], home) < FAR || dist(e.pts[e.pts.length - 1], home) < FAR) for (const id of [e.a, e.b]) { const l = at.get(id); if (l) l.push(e); else at.set(id, [e]); }
+  for (;;) {
+    let id = -1, least = FAR;
+    for (const [k, v] of from) if (!done.has(k) && (v.d < least || (v.d === least && k < id))) { least = v.d; id = k; }
+    if (id < 0) break;
+    done.add(id);
+    for (const e of at.get(id) ?? []) {
+      const to = e.a === id ? e.b : e.a, d = least + polylineLength(e.pts), old = from.get(to);
+      if (!old || d < old.d) from.set(to, { d, by: e, prev: id });
+    }
+  }
+  const total = polylineLength(edge.pts), a = (from.get(edge.a)?.d ?? Infinity) + along, b = (from.get(edge.b)?.d ?? Infinity) + total - along;
+  if (a === Infinity && b === Infinity) return [];
+  const last = a <= b ? cut(edge.pts, -1, along - 0.5) : cut([...edge.pts].reverse(), -1, total - along - 0.5), out: Vec2[][] = [last];
+  for (let id = a <= b ? edge.a : edge.b; id !== start;) { const f = from.get(id)!; out.push(f.by!.b === id ? f.by!.pts : [...f.by!.pts].reverse()); id = f.prev; }
+  return out.reverse().flat().filter((p, i, l) => !i || dist(p, l[i - 1]) > 0.01);
+}
+
 /** The railway with every such station that there is room for laid out properly, and what paths along it have to change. */
 export function relay(city: City): Relaid {
   const at = new Map<number, RailEdge[]>(), nodes = new Map(city.rail.nodes.map((n) => [n.id, n]));
   for (const e of [...city.rail.edges].sort((a, b) => a.id - b.id)) for (const id of [e.a, e.b]) { const l = at.get(id); if (l) l.push(e); else at.set(id, [e]); }
   /** The way to each station from the streets, where that is a path that ends there. */
-  const ends = new Map<number, number>(), doors = new Map<number, number>(), places = new Map(city.roads.nodes.map((n) => [n.id, n]));
+  const ends = new Map<number, number>(), doors = new Map<number, number>(), near = new Map<number, number>(), places = new Map(city.roads.nodes.map((n) => [n.id, n]));
   for (const e of city.roads.edges) for (const id of [e.a, e.b]) ends.set(id, e.cls === 'footpath' && !ends.has(id) ? 1 : 2);
-  for (const t of city.transfers) if (t.kind === 'station_entrance' && t.railNode !== undefined && ends.get(t.roadNode) === 1 && !doors.has(t.railNode)) doors.set(t.railNode, t.roadNode);
+  for (const t of city.transfers) if (t.kind === 'station_entrance' && t.railNode !== undefined) {
+    if (ends.get(t.roadNode) === 1 && !doors.has(t.railNode)) doors.set(t.railNode, t.roadNode);
+    if (!near.has(t.railNode)) near.set(t.railNode, t.roadNode);
+  }
   const more: City['roads'] = { nodes: [], edges: [] };
   let nextNode = city.roads.nodes.reduce((m, n) => Math.max(m, n.id), 0) + 1, nextEdge = city.roads.edges.reduce((m, e) => Math.max(m, e.id), 0) + 1;
   const edges = new Map(city.rail.edges.map((e) => [e.id, e])), moved = new Map<number, RailNode | null>(), swaps: Swap[] = [];
@@ -257,23 +327,29 @@ export function relay(city: City): Relaid {
     if (!n.station || n.station.underground) continue;
     // every line ends here
     if (city.rail.lines.some((l) => l.nodeIds.includes(n.id) && l.nodeIds[0] !== n.id && l.nodeIds[l.nodeIds.length - 1] !== n.id)) continue;
-    const door = places.get(doors.get(n.id) ?? -1);
-    if (!door) continue;
+    const door = places.get(doors.get(n.id) ?? -1) ?? null;
     const own = at.get(n.id) ?? [];
     if (own.length < 2 || own.length > 4 || own.some((e) => e.tunnel || e.bridge || e.a === e.b)) continue;
     const arms = armsOf(city, n, at, nodes);
     if (!arms.some((a, i) => arms.some((b, j) => j < i && Math.abs(a.dir.x * b.dir.x + a.dir.y * b.dir.y) < IN_LINE))) continue;
     // one laid already has the use of a line between the two
     if (arms.some((a) => a.edges.some((e) => edges.get(e.id) !== e))) continue;
-    const plan = planOf(city, n, door, arms);
+    const plan = (door && planOf(city, n, door, arms)) ?? planOf(city, n, null, arms);
     if (!plan) continue;
-    const hall: RailNode = { ...n, x: plan.at.x, y: plan.at.y, hall: { along: plan.along, side: plan.side, plan: [], gate: plan.at, lanes: plan.curves.map((c) => ({ edge: arms[c.arm].edges[0].id, end: c.end })) } };
+    const hall: RailNode = { ...n, x: plan.at.x, y: plan.at.y, hall: { along: plan.along, side: plan.side, plan: [], gate: plan.at, way: [], lanes: plan.curves.map((c) => ({ edge: arms[c.arm].edges[0].id, end: c.end })) } };
     hall.hall!.plan = hallPlan(hall);
     hall.hall!.gate = hallGate(hall);
     moved.set(n.id, hall);
     const spots = new Map<string, number>(), spot = (key: string, p: Vec2): number => { let id = spots.get(key); if (id === undefined) { id = nextNode++; spots.set(key, id); more.nodes.push({ id, x: p.x, y: p.y }); } return id; };
     const { gate } = hall.hall!;
-    more.edges.push({ id: nextEdge++, a: door.id, b: spot('ramp', gate), pts: [{ x: door.x, y: door.y }, gate], cls: 'footpath', width: 3, bridge: false });
+    if (plan.from) {
+      const { edge, s: along, mid, kerb: at } = plan.from;
+      more.edges.push({ id: nextEdge++, a: spot('kerb', at), b: spot('ramp', gate), pts: [at, gate], cls: 'footpath', width: 3, bridge: false, meets: { edge: edge.id, s: along } });
+      hall.hall!.way = [...routeTo(city, near.get(n.id), edge, along), mid, at, gate];
+    } else {
+      more.edges.push({ id: nextEdge++, a: door!.id, b: spot('ramp', gate), pts: [{ x: door!.x, y: door!.y }, gate], cls: 'footpath', width: 3, bridge: false });
+      hall.hall!.way = [gate];
+    }
     for (const w of hallWays(city, hall)) more.edges.push({ id: nextEdge++, a: spot(w.a, w.pts[0]), b: spot(w.b, w.pts[w.pts.length - 1]), pts: w.pts, cls: 'footpath', width: 3, bridge: false, within: { name: n.station.name, level: w.level } });
     for (const c of plan.curves) {
       const arm = arms[c.arm], k = edgeAt(arm, c.upTo), last = arm.edges[k];
@@ -319,10 +395,32 @@ export function madeAt(p: Vec2, made: City, laid: City['rail']): Vec2 {
   return m ? { x: m.x, y: m.y } : p;
 }
 
-/** A walk to where such a station was, led to its doors and in. Any other is left alone. */
+/** A walk to where such a station was, led to its doors and in, without going anywhere only to turn back. Any other is left alone. */
 export function wayIn(path: Vec2[], to: Vec2, laid: City['rail']): Vec2[] {
   const n = laid.nodes.find((q) => q.hall && dist(q, to) < 0.01);
-  return n && path.length ? [...path, n.hall!.gate, { x: n.x, y: n.y }] : path;
+  if (!n || !path.length) return path;
+  const out = [...path];
+  for (const p of [...n.hall!.way, { x: n.x, y: n.y }]) {
+    if (dist(out[out.length - 1], p) < 0.01) continue;
+    if (out.length > 1 && dist(out[out.length - 2], p) < 0.01) out.pop(); else out.push(p);
+  }
+  return out;
+}
+
+/** A journey planned on the city as generated, from and to these places on the map, as it is drawn there. */
+export function relayJourney(j: Journey, from: Vec2, to: Vec2, { rail, swaps }: Pick<Relaid, 'rail' | 'swaps'>): Journey {
+  const halls = new Map(rail.nodes.flatMap((n) => (n.hall ? [[`r${n.id}`, { x: n.x, y: n.y }]] : []))), moves = j.legs.filter((l) => l.kind !== 'wait');
+  return {
+    ...j,
+    legs: j.legs.map((l) => {
+      if (l.kind === 'ride') return { ...l, path: relayPath([...l.path], swaps) };
+      if (l.kind !== 'walk') return l;
+      const k = moves.indexOf(l), before = moves[k - 1], after = moves[k + 1];
+      const start = before?.kind === 'ride' ? halls.get(before.alight) : before ? undefined : from, end = after?.kind === 'ride' ? halls.get(after.board) : after ? undefined : to;
+      const path = end ? wayIn(l.path, end, rail) : l.path;
+      return { ...l, path: start ? wayIn([...path].reverse(), start, rail).reverse() : path };
+    }),
+  };
 }
 
 /** A path along the railway as it was generated, from a station's old place or to it, led by the tracks as they are laid. */

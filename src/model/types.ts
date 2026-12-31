@@ -58,7 +58,7 @@ export interface Terrain {
 export interface ValleyFloor { id: Course['id']; s: number[]; level: number[] }
 export type RoadClass = 'motorway' | 'main' | 'local' | 'lane' | 'footpath';
 export interface GNode { id: number; x: number; y: number }
-export interface GEdge { id: number; a: number; b: number; pts: Vec2[] /* includes endpoints */; cls: RoadClass; width: number; bridge: boolean; streetId?: string; /** Inside a station laid out for the map (street/termini.ts): its name, and the height of the floor at each point (m). */ within?: { name: string; level: number[] } }
+export interface GEdge { id: number; a: number; b: number; pts: Vec2[] /* includes endpoints */; cls: RoadClass; width: number; bridge: boolean; streetId?: string; /** A path laid out for the map whose start is at the kerb of another road, part of the way along that: which, and how far along. */ meets?: { edge: number; s: number }; /** Inside a station laid out for the map (street/termini.ts): its name, and the height of the floor at each point (m). */ within?: { name: string; level: number[] } }
 export interface Graph { nodes: GNode[]; edges: GEdge[] }
 export type WaterKind = 'river' | 'tributary' | 'canal' | 'dock';
 export interface WaterBody { id: string; kind: WaterKind; centreline: Vec2[]; width: number[] /* per vertex */; polygon: Vec2[]; name?: string; level?: number[] /* water level (m) per centreline vertex, non-increasing downstream; river bodies */; nameUpstream?: string /* Pittsburgh-like 'river': the name of river A above splitS */; splitS?: number /* chainage of the confluence on this centreline */ }
@@ -69,7 +69,7 @@ export interface RailNode {
   station?: { name: string; terminus: boolean; underground: boolean };
   portal?: boolean; junction?: boolean;
   /** A station whose lines all end there, as laid out for the map (street/termini.ts): which way its tracks run, and the pairs of them from the left, each one's edge and the end that it leaves by. The node is its middle. */
-  hall?: { along: Vec2; side: 1 | -1 /* of its middle that the street is on, + to the right of `along` on the map */; plan: Vec2[][] /* the building's parts, for the map */; gate: Vec2 /* the foot of the slope to its doors */; lanes: { edge: number; end: 1 | -1 }[] };
+  hall?: { along: Vec2; side: 1 | -1 /* of its middle that the street is on, + to the right of `along` on the map */; plan: Vec2[][] /* the building's parts, for the map */; gate: Vec2 /* the foot of the slope to its doors */; way: Vec2[] /* how a walk to where the station was goes on, up to the gate */; lanes: { edge: number; end: 1 | -1 }[] };
 }
 export interface RailEdge { id: number; a: number; b: number; pts: Vec2[]; bridge: boolean; tunnel: boolean; lineIds: string[] }
 export interface RailLine { id: string; kind: 'mainline' | 'lowlevel'; nodeIds: number[] /* in order, from the centre end (lowlevel: from one end junction to the other) */; lastResort?: true /* lowlevel, k < 1: laid under the relaxed rules (see PORTAL_CROSS_RELAXED) */ }

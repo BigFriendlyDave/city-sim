@@ -165,6 +165,7 @@ function carFits(w: World, c: Cache, e: GEdge, p: Vec2, along: Vec2, size: { len
     if (d > e.width / 2 - 0.05 || d < e.width / 2 - KERB_GAP - size.width - 0.35) return false;
   }
   for (const { o, d, joint } of others(w, c, e, p, 25)) {
+    if (o.meets) continue; // nor do they know a path laid out for the map
     if (d < o.width / 2 + (joint ? CAR_JOINT : o.cls === 'footpath' ? CAR_PATH : CAR_JUNCTION)) return false;
   }
   // cases know the parked cars by the railway as it was generated

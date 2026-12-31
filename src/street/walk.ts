@@ -29,6 +29,8 @@ interface Ctx {
   edges: Map<number, EdgeInfo>;
   /** node id -> ids of edges with an end there, ascending (a loop appears once). */
   atNode: Map<number, number[]>;
+  /** edge id -> the paths that meet it part of the way along, and where. */
+  joints: Map<number, { s: number; path: EdgeInfo; gap: number }[]>;
   streetName: Map<string, string>;
   plotGrid: SpatialGrid<Plot> | null;
 }
@@ -40,6 +42,7 @@ function ctxOf(city: City): Ctx {
   const grid = new SpatialGrid<Seg>(city.size, CELL);
   const edges = new Map<number, EdgeInfo>();
   const atNode = new Map<number, number[]>();
+  const joints: Ctx['joints'] = new Map();
   const edgeList = [...city.roads.edges].sort((p, q) => p.id - q.id);
   for (const e of edgeList) {
     const cum = [0];
@@ -55,9 +58,15 @@ function ctxOf(city: City): Ctx {
       if (l) l.push(e.id); else atNode.set(n, [e.id]);
     }
   }
+  for (const path of edges.values()) {
+    const { meets } = path.e, on = meets && edges.get(meets.edge);
+    if (!on) continue;
+    const j = { s: meets.s, path, gap: dist(path.e.pts[0], pointAtChainage(on.e.pts, meets.s).pt) }, l = joints.get(meets.edge);
+    if (l) l.push(j); else joints.set(meets.edge, [j]);
+  }
   const streetName = new Map<string, string>();
   for (const s of city.streets) streetName.set(s.id, s.name);
-  c = { grid, edges, atNode, streetName, plotGrid: null };
+  c = { grid, edges, atNode, joints, streetName, plotGrid: null };
   cache.set(city, c);
   return c;
 }
@@ -183,10 +192,21 @@ function walk(city: City, ctx: Ctx, info: EdgeInfo, s: number, dir: 1 | -1, d: n
     return left > 0 ? walk(city, ctx, f, x, way, (way > 0 ? p.to - x : x - p.from) + OUTSIDE, left - 1) : [];
   };
   const target = s + dir * d;
-  if (target >= 0 && target <= info.len) return stop(info, target, dir);
+  const out: Viewpoint[] = [];
+  // onto the paths that leave it on the way
+  for (const j of ctx.joints.get(info.e.id) ?? []) {
+    const far = (j.s - s) * dir;
+    if (far > 0 && far < d || far === 0 && dir > 0) out.push(...stop(j.path, Math.max(0, Math.min(d - far - j.gap, j.path.len)), 1));
+  }
+  if (target >= 0 && target <= info.len) return [...stop(info, target, dir), ...out];
   const node = dir > 0 ? info.e.b : info.e.a;
   const rem = d - (dir > 0 ? info.len - s : s);
-  const out: Viewpoint[] = [];
+  if (dir < 0 && info.e.meets) {
+    // out on the street, either way
+    const f = ctx.edges.get(info.e.meets.edge)!, { s: at } = info.e.meets, { gap } = ctx.joints.get(f.e.id)!.find((j) => j.path === info)!;
+    for (const way of [1, -1] as const) out.push(...stop(f, Math.max(0, Math.min(f.len, at + way * Math.max(0, rem - gap))), way));
+    return out;
+  }
   for (const id of ctx.atNode.get(node) ?? []) {
     if (id === info.e.id) continue;
     const f = ctx.edges.get(id)!;
@@ -215,7 +235,7 @@ export function stepsFrom(city: City, vp: Viewpoint): Step[] {
     const sameEdge = along >= 0 && along <= info.len;
     for (const to of walk(city, ctx, info, vp.s, dir, STEP_LENGTH)) {
       let heading: number;
-      if (sameEdge) {
+      if (sameEdge && to.edgeId === vp.edgeId) {
         const t = pointAtChainage(info.e.pts, vp.s).dir;
         heading = datan2(t.y * dir, t.x * dir);
       } else if (dist(vp.pos, to.pos) > 1e-6) heading = datan2(to.pos.y - vp.pos.y, to.pos.x - vp.pos.x);

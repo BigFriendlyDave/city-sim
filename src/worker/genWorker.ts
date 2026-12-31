@@ -3,7 +3,7 @@ import type { Vec2 } from '../core/geom';
 import type { City, TransitNetwork } from '../model/types';
 import { buildJourneyGraph, planJourney } from '../transit/planner';
 import type { Journey, JourneyGraph } from '../transit/planner';
-import { madeAt, relay, relayPath, relayTransit, wayIn } from '../street/termini';
+import { madeAt, relay, relayJourney, relayTransit } from '../street/termini';
 import type { Swap } from '../street/termini';
 import { buildPopulation } from '../people/population';
 import { neighbours, personCard, residentsOfPlot, searchPeople, staffList } from '../people/query';
@@ -58,15 +58,7 @@ const answer = (m: Extract<GenRequest, { type: 'plan' }>): void => {
   try {
     // it knows the stations by where they were generated, and the map by where they are laid out
     const rail = laidRail!, j = planJourney(graph!, madeAt(m.from, theCity!, rail), madeAt(m.to, theCity!, rail));
-    if (j && swaps.length) {
-      j.legs = j.legs.map((l, i) => {
-        if (l.kind === 'ride') return { ...l, path: relayPath([...l.path], swaps) };
-        if (l.kind !== 'walk') return l;
-        const path = i === j.legs.length - 1 ? wayIn(l.path, m.to, rail) : l.path;
-        return { ...l, path: i ? path : wayIn([...path].reverse(), m.from, rail).reverse() };
-      });
-    }
-    scope.postMessage({ type: 'journey', jobId: m.jobId, reqId: m.reqId, journey: j });
+    scope.postMessage({ type: 'journey', jobId: m.jobId, reqId: m.reqId, journey: j && swaps.length ? relayJourney(j, m.from, m.to, { rail, swaps }) : j });
   } catch (e) {
     scope.postMessage({ type: 'error', jobId: m.jobId, reqId: m.reqId, message: messageOf(e) });
   }

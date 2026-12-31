@@ -13,7 +13,7 @@ import { FRONT, ROOF, frontAt, halfWide, hallPoint, inHall } from '../../src/str
 import { platformsOf } from '../../src/street/platforms';
 import { RAIL_TRACK, buildScene, worldOf } from '../../src/street/scene';
 import { placeOn, runningOn, trainServices } from '../../src/street/services';
-import { madeAt, relay, relayPath, relayTransit, wayIn } from '../../src/street/termini';
+import { madeAt, relay, relayJourney, relayPath, relayTransit, wayIn } from '../../src/street/termini';
 import type { Relaid } from '../../src/street/termini';
 import { EYE_HEIGHT, placeLabel, stepsFrom, viewpointAt } from '../../src/street/walk';
 import type { Viewpoint } from '../../src/street/types';
@@ -198,7 +198,9 @@ describe('a station whose lines all end there', () => {
     expect(dots.some((p) => dist(p, hall) < 0.01)).toBe(true);
     lines.length = 0;
     const walk = [{ x: 6623, y: 7887 }, { x: 6623, y: 7866 }], ride = [...r.track];
-    drawJourney(ctx, cam, { minutes: 9, legs: [{ kind: 'walk', path: walk, minutes: 1 }, { kind: 'ride', routeId: r.id, board: `r${hall.id}`, alight: r.stopIds.find((id) => id !== `r${hall.id}`)!, path: ride, minutes: 8 }] } as never, city);
-    expect(lines).toContainEqual([walk[1], hall.hall!.gate, { x: hall.x, y: hall.y }, ride[0]]);
+    const j = relayJourney({ minutes: 9, legs: [{ kind: 'walk', path: walk, minutes: 1 }, { kind: 'ride', routeId: r.id, board: `r${hall.id}`, alight: r.stopIds.find((id) => id !== `r${hall.id}`)!, path: ride, minutes: 8 }] } as never, walk[0], ride[ride.length - 1], laid);
+    expect((j.legs[0] as { path: Vec2[] }).path).toEqual([...walk, hall.hall!.gate, { x: hall.x, y: hall.y }]);
+    drawJourney(ctx, cam, j, city);
+    expect(lines).toContainEqual([{ x: hall.x, y: hall.y }, ride[0]]);
   });
 });

@@ -13,7 +13,9 @@ generator: ends open cases; (c) let the front face a street, and level the groun
 - Wires (`src/street/masts.ts`, `src/map/wires3d.ts`): masts beside open track, 45 m apart, one each side or one for both tracks;
   a contact wire over each track with a sagging cable above it. In a hall they hang from the arch. They stop with the rails at
   tunnels, and dip under road bridges. The middle carriage has the arm up to the wire.
-- Entrances: a path from the nearest street to the front. A station that has its footpath keeps its layout as it is.
+- Entrances: a path from the nearest street (`GEdge.meets`: it starts at the kerb, part of the way along) to the front. A station that
+  has its footpath keeps its layout as it is; one that a public path runs through is left alone. Walks are led to the doors by the
+  streets (`relayJourney`). Parked cars are as the cases know them, so one may stand at the mouth of the path.
 - Level ground: the site is drawn at a middle height with banks round it, and the tracks ease to it.
 - Nothing generated changes: people, journeys and cases are as before.
 

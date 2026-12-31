@@ -204,7 +204,7 @@ function walkStyle(ctx: CanvasRenderingContext2D): void {
  * An underground station's platform is apart from its entrance building: where a ride starts or ends there, the way on
  * foot is joined from the door to the platform (the planner's walks already end at the door, and time them there; door
  * to platform is drawn but not timed). A change of train stays below ground. So is the way into a big station that is laid
- * out afresh: the walk ends at the path to its doors.
+ * out afresh: the walk ends in the middle of it.
  */
 function doorWays(city: City, j: Journey): Vec2[][] {
   const legs = j.legs.filter((l) => l.kind !== 'wait');
@@ -213,8 +213,8 @@ function doorWays(city: City, j: Journey): Vec2[][] {
     if (l.kind !== 'ride' || l.path.length < 2) return;
     const before = legs[i - 1], after = legs[i + 1];
     const from = hallOf(city, l.board), to = hallOf(city, l.alight);
-    if (from && before?.kind === 'walk' && before.path.length) out.push([before.path[before.path.length - 1], from.hall!.gate, from, l.path[0]]);
-    if (to && after?.kind === 'walk' && after.path.length) out.push([l.path[l.path.length - 1], to, to.hall!.gate, after.path[0]]);
+    if (from && before?.kind === 'walk' && before.path.length) out.push([before.path[before.path.length - 1], l.path[0]]);
+    if (to && after?.kind === 'walk' && after.path.length) out.push([l.path[l.path.length - 1], after.path[0]]);
     const on = entranceOf(city, l.board)?.at, off = entranceOf(city, l.alight)?.at;
     if (on && before?.kind !== 'ride') {
       const from = before?.path[before.path.length - 1];
