@@ -11,7 +11,7 @@ import { RIB, RISE, SPRING } from './hall3d';
 import type { Square } from './roads3d';
 import type { Three } from './street3d';
 import type { Kit } from './textures';
-import { decked, undrawn } from './tracks3d';
+import { decked, joins, undrawn } from './tracks3d';
 
 /** The wire over a track, what holds it, and a pole's top, above the road (m). */
 export const WIRE = 5.6;
@@ -80,6 +80,17 @@ export function wireMeshes(THREE: Three, kit: Kit, scene: Scene, sq: Square): Th
   for (const l of scene.lines) {
     if (l.kind !== 'rail') continue;
     const cut = decked(scene, l), { wire, cable } = railWires(scene, l);
+    // over the way from one track to the other too, as high as the line's own
+    for (const j of joins(l)) {
+      let k = 0, s0 = l.from ?? 0;
+      const up = (h: number[], s: number): number => {
+        for (; k + 2 < l.pts.length; k++) { const len = Math.hypot(l.pts[k + 1].x - l.pts[k].x, l.pts[k + 1].y - l.pts[k].y); if (s <= s0 + len) break; s0 += len; }
+        const len = Math.hypot(l.pts[k + 1].x - l.pts[k].x, l.pts[k + 1].y - l.pts[k].y) || 1;
+        return h[k] + (h[k + 1] - h[k]) * Math.max(0, Math.min(1, (s - s0) / len));
+      };
+      const at = j.s.map((s) => [up(wire, s), up(cable, s)]);
+      for (let i = 1; i < j.pts.length; i++) if (!cut?.(j.pts[i - 1]) && !cut?.(j.pts[i])) for (const h of [0, 1]) line(j.pts[i - 1], j.z[i - 1] + at[i - 1][h], j.pts[i], j.z[i] + at[i][h]);
+    }
     for (const side of [RAIL_TRACK, -RAIL_TRACK]) {
       const { into, out: from } = offsetRoad(l.pts, side);
       let s0 = l.from ?? 0;

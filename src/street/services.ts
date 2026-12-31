@@ -3,6 +3,8 @@ import { dist, projectToPolyline } from '../core/geom';
 import type { Vec2 } from '../core/geom';
 import { deriveSeed, makeRng } from '../core/rng';
 import type { City, RailNode, TransitRoute, TransitStop } from '../model/types';
+import { across, crossoversOf } from './crossovers';
+import type { Crossover } from './crossovers';
 import { platformsOf, wayOf } from './platforms';
 import { RAIL_TRACK, TRAM_TRACK, rounded, worldOf } from './scene';
 
@@ -36,8 +38,10 @@ const ALIKE = 0.8;
 const BESIDE = 300;
 /** Where a branch crosses the oncoming track: tracks nearer than this touch (m), within this of a junction; looked for so often. */
 const TOUCH = 3.1, JUNCTION = 300, FINE = 3;
-/** So many moves are tried before a timetable is given up. */
-const STEPS = 800;
+/** So many moves are tried before a timetable is given up; one with trains that turn round is begun afresh so many times. */
+const STEPS = 800, AFRESH = 4;
+/** A train that turns round stands this long at the least, and none leaves on its pair of tracks this shortly before it comes in (s). */
+const STAND = 51, BEFORE = 42;
 
 /** One direction of a route: its line, the way it goes, and the places and times of its stops from its start. */
 export interface Service {
@@ -50,6 +54,19 @@ export interface Service {
   every: number; phase: number;
   /** A railway's track, by its pieces: the edge each is of, how far along that it starts, and whether it goes against it; null in a tunnel. */
   track: ({ edge: number; from: number; back: boolean } | null)[] | null;
+  /**
+   * Where its trains turn round: it leaves with one that came in on another service, or its own stay (until so long after they
+   * set off) to leave as another's. `over`: that one stands on the other track, and crosses between `a` and `b` metres along.
+   */
+  begins?: { over: boolean; a: number; b: number };
+  ends?: { over: boolean; a: number; b: number; till: number };
+}
+/** How far to the left of the line's middle a tram or train is, `s` along (m). */
+export function besideAt(v: Service, s: number): number {
+  let k = 1;
+  if (v.begins?.over) k *= -across((s - v.begins.a) / (v.begins.b - v.begins.a));
+  if (v.ends?.over) k *= across((s - v.ends.a) / (v.ends.b - v.ends.a));
+  return KIND[v.kind].side * k;
 }
 /** A tram or train: its middle is `s` along its line; `there` is 1, or less while it comes into being or goes. */
 export interface Running { service: Service; id: string; s: number; there: number }
@@ -148,32 +165,36 @@ function serviceOf(city: City, r: TransitRoute, way: 1 | -1): Service {
   return { id: `${r.id}${way > 0 ? '>' : '<'}`, kind, route: r, way, to: places.get(ids[ids.length - 1])!.name, pts, along, stops, every: r.headway * 60, phase: 0, track: kind === 'rail' ? piecesOf(city, pts) : null };
 }
 
+/** How long after it sets off a tram or train is gone, or has become another (s). */
+const lifeOf = (v: Service): number => v.ends?.till ?? v.stops[v.stops.length - 1].till;
+
 /** The one that left `age` seconds ago. */
 function at(v: Service, age: number, n = 0): Running {
-  const end = v.stops[v.stops.length - 1].till;
+  const end = lifeOf(v);
   let k = 0;
   while (k + 1 < v.stops.length && age >= v.stops[k + 1].from) k++;
   const here = v.stops[k], next = v.stops[k + 1];
   const s = !next || age <= here.till ? here.s : here.s + ridden(next.s - here.s, next.from - here.till, age - here.till);
-  return { service: v, id: `${v.id}${n}`, s, there: Math.max(0, Math.min(1, age / FADE, (end - age) / FADE)) };
+  return { service: v, id: `${v.id}${n}`, s, there: Math.max(0, Math.min(1, v.begins ? 1 : age / FADE, v.ends ? 1 : (end - age) / FADE)) };
 }
 
 /** What runs on one service at a time. */
 export function runningOn(v: Service, t: number): Running[] {
-  const out: Running[] = [], end = v.stops[v.stops.length - 1].till;
+  const out: Running[] = [], end = lifeOf(v);
   // number n leaves at phase + n * every
   for (let n = Math.floor((t - v.phase) / v.every); ; n--) {
     const age = t - v.phase - n * v.every;
-    if (age > end) break;
+    if (age > end || (v.ends && age === end)) break;
     out.push(at(v, age, n));
   }
   return out;
 }
 
-/** Where a tram's middle is: on its own side of the street. */
-const middle = (r: Running): { at: Vec2; dir: Vec2 } => {
+/** Where a tram's or a train's middle is: on its own side of the line, unless it has crossed over. */
+export const middle = (r: Running): { at: Vec2; dir: Vec2 } => {
   const { at, dir } = placeOn(r.service, r.s);
-  return { at: { x: at.x + dir.y * KIND[r.service.kind].side, y: at.y - dir.x * KIND[r.service.kind].side }, dir };
+  const side = besideAt(r.service, r.s);
+  return { at: { x: at.x + dir.y * side, y: at.y - dir.x * side }, dir };
 };
 
 /** Every tram service, timed so that routes keep out of each other's way. */
@@ -268,6 +289,60 @@ function crossingsOf(city: City, all: Service[]): Map<string, [number, number][]
   return out;
 }
 
+/** When each of the services leaves, by what clashes with what, so that nothing does; null if it is not found. */
+function settle(pair: (Uint8Array | null)[][], n: number, rng: ReturnType<typeof makeRng>): number[] | null {
+  const phases = pair.map(() => rng.int(0, n - 1));
+  const meets = (i: number, k: number): number => pair[i].reduce((m, c, j) => m + (c ? c[(((k - phases[j]) % n) + n) % n] : 0), 0);
+  // one that meets another moves to when it meets the fewest, over and over
+  for (let step = 0; step < STEPS; step++) {
+    const bad = pair.map((_, i) => i).filter((i) => meets(i, phases[i]) > 0);
+    if (!bad.length) return phases;
+    const i = bad[rng.int(0, bad.length - 1)];
+    let least = Infinity, times: number[] = [];
+    for (let k = 0; k < n; k++) { const m = meets(i, k); if (m < least) { least = m; times = [k]; } else if (m === least) times.push(k); }
+    phases[i] = times[rng.int(0, times.length - 1)];
+  }
+  return null;
+}
+
+/** A pair of tracks that trains turn round on, and the services that end and start there, by their places in the list. */
+interface End { x: Crossover; comes: number[]; goes: number[] }
+function endsOf(all: Service[], over: Crossover[]): End[] {
+  return over.flatMap((x) => {
+    const on = (v: Service, first: boolean): boolean => (first === v.way > 0 ? v.route.stopIds[0] : v.route.stopIds[v.route.stopIds.length - 1]) === `r${x.node}` && v.track![first ? 0 : v.track!.length - 1]?.edge === x.edge;
+    const places = all.map((_, i) => i), comes = places.filter((i) => on(all[i], false)), goes = places.filter((i) => on(all[i], true));
+    return comes.length && comes.length === goes.length ? [{ x, comes, goes }] : [];
+  });
+}
+
+/** Which train leaves as which, and from which track, for a timetable: what to note on each service; null if there is not room for them all. */
+function turnsOf(all: Service[], phases: number[], every: number, { x, comes, goes }: End): (() => void)[] | null {
+  const period = every * LOOK, wrap = (t: number): number => ((t % period) + period) % period;
+  const events = [...comes.map((i) => ({ i, in: true, t: wrap(phases[i] * LOOK + all[i].stops[all[i].stops.length - 1].from) })), ...goes.map((i) => ({ i, in: false, t: wrap(phases[i] * LOOK + all[i].stops[0].till) }))].sort((a, b) => a.t - b.t || a.i - b.i);
+  // begin when there are the fewest: none
+  let count = 0, least = 0, start = 0;
+  events.forEach((e, k) => { count += e.in ? 1 : -1; if (count < least) { least = count; start = k + 1; } });
+  const out: (() => void)[] = [], here: { i: number; over: boolean }[] = [];
+  for (let k = 0; k < events.length; k++) {
+    const e = events[(start + k) % events.length], v = all[e.i], total = v.along[v.along.length - 1];
+    if (e.in) {
+      if (here.length > 1) return null;
+      here.push({ i: e.i, over: here.some((h) => !h.over) });
+      continue;
+    }
+    const first = here.shift()!, w = all[first.i], long = w.along[w.along.length - 1], last = w.stops[w.stops.length - 1], from = v.stops[0];
+    // both stand at the platform on that track
+    const place = first.over ? from.s : long - last.s;
+    out.push(() => {
+      w.ends = { over: first.over, a: long - x.to, b: long - x.from, till: last.from + wrap(phases[e.i] * LOOK - phases[first.i] * LOOK - last.from) };
+      v.begins = { over: !first.over, a: x.from, b: x.to };
+      last.s = long - place;
+      from.s = Math.min(place, total);
+    });
+  }
+  return out;
+}
+
 /**
  * Every train service, timed so that no two trains touch: both ways on every line, as often as that allows. If they cannot
  * all be fitted in, as many as can be.
@@ -295,20 +370,28 @@ export function trainServices(city: City): Service[] {
   });
   const cross = crossingsOf(city, made), rng = makeRng(deriveSeed(city.seed, 'trains'));
   let best: (number | null)[] = [], every = OFTEN / LOOK;
-  for (; every <= SELDOM / LOOK; every += LESS / LOOK) {
+  // with trains that turn round, wherever that can be done; else at the big stations alone
+  const over = crossoversOf(worldOf(city)), turning = makeRng(deriveSeed(city.seed, 'turning'));
+  for (const some of [over, over.filter((x) => x.hall)]) {
+    const ends = endsOf(made, some), pairs = made.map((_, i) => made.map((_, j) => (i === j ? null : clashes(paths[i], paths[j], cross.get(`${i}|${j}`) ?? [], every))));
+    if (!ends.length) break;
+    for (const { comes, goes } of ends) for (const a of comes) for (const d of goes) {
+      // none leaves shortly before another comes in, nor before that one has stood a while
+      const gap = Math.round((made[a].stops[made[a].stops.length - 1].from - made[d].stops[0].till) / LOOK);
+      for (let w = -Math.floor(BEFORE / LOOK); w * LOOK < STAND; w++) { const k = gap + w; pairs[d][a]![((k % every) + every) % every] = 1; pairs[a][d]![((-k % every) + every) % every] = 1; }
+    }
+    for (let k = 0; k < AFRESH && !best.length; k++) {
+      const phases = settle(pairs, every, turning), plans = phases && ends.map((e) => turnsOf(made, phases, every, e));
+      if (!phases || !plans!.every((p) => p)) continue;
+      best = phases;
+      for (const p of plans!) for (const t of p!) t();
+    }
+    if (best.length) break;
+  }
+  for (; !best.length && every <= SELDOM / LOOK; every += LESS / LOOK) {
     const n = every, pair = made.map((_, i) => made.map((_, j) => (i === j ? null : clashes(paths[i], paths[j], cross.get(`${i}|${j}`) ?? [], n))));
     if (pair.some((l) => l.some((c) => c !== null && c.every((x) => x === 1)))) continue; // these two meet whatever they do
-    const phases = made.map(() => rng.int(0, n - 1));
-    const meets = (i: number, k: number): number => pair[i].reduce((m, c, j) => m + (c ? c[(((k - phases[j]) % n) + n) % n] : 0), 0);
-    // one that meets another moves to when it meets the fewest, over and over
-    for (let step = 0; step < STEPS && !best.length; step++) {
-      const bad = made.map((_, i) => i).filter((i) => meets(i, phases[i]) > 0);
-      if (!bad.length) { best = phases; break; }
-      const i = bad[rng.int(0, bad.length - 1)];
-      let least = Infinity, times: number[] = [];
-      for (let k = 0; k < n; k++) { const m = meets(i, k); if (m < least) { least = m; times = [k]; } else if (m === least) times.push(k); }
-      phases[i] = times[rng.int(0, times.length - 1)];
-    }
+    best = settle(pair, n, rng) ?? [];
     if (best.length) break;
   }
   if (!best.length) {

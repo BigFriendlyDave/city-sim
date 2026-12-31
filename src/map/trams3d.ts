@@ -4,7 +4,7 @@ import type * as ThreeNs from 'three';
 import type { Vec2 } from '../core/geom';
 import type { City } from '../model/types';
 import { TRAM_REACH, TRAM_TRACK } from '../street/scene';
-import { KIND, placeOn, runningOn, trainServices, tramServices } from '../street/services';
+import { KIND, besideAt, placeOn, runningOn, trainServices, tramServices } from '../street/services';
 import type { Kind, Service } from '../street/services';
 import type { Scene, SceneLine } from '../street/types';
 import { Faces, block } from './furniture3d';
@@ -229,7 +229,8 @@ export function makeTrams(THREE: Three, kit: Kit, city: City): TramView {
     const z = heightAt(v, s);
     if (z === null) return null;
     const { at } = placeOn(v, s), a = placeOn(v, s - 1).at, b = placeOn(v, s + 1).at, l = Math.hypot(b.x - a.x, b.y - a.y) || 1;
-    return { x: at.x + ((b.y - a.y) / l) * KIND[v.kind].side, y: at.y - ((b.x - a.x) / l) * KIND[v.kind].side, z };
+    const side = besideAt(v, s);
+    return { x: at.x + ((b.y - a.y) / l) * side, y: at.y - ((b.x - a.x) / l) * side, z };
   };
 
   /** How much of a carriage from `s0` to `s1` there is to see: none of it in a tunnel or a bridge, and less just before one. */

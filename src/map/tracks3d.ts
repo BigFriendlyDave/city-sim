@@ -2,6 +2,7 @@
 import type * as ThreeNs from 'three';
 import { projectToPolyline } from '../core/geom';
 import type { Vec2 } from '../core/geom';
+import { across } from '../street/crossovers';
 import { RAIL_BED, RAIL_FOOT, RAIL_TRACK, ROAD_LIFT, TRAM_REACH, TRAM_TRACK } from '../street/scene';
 import type { Scene, SceneLine } from '../street/types';
 import { Builder, ribbon } from './roads3d';
@@ -28,6 +29,27 @@ const SETTS = 1, TRAM_RAIL = 0.06, GROOVE = 0.05;
 /** Buffers: how far the beam stands from the end of the track, its height over the rails, and its size (m). */
 const BUFFER = { on: 1.6, up: 0.95, wide: 2.5, tall: 0.42, deep: 0.3 } as const;
 const TRAM_LIFT = ROAD_LIFT + 0.02;
+
+/** The ways over between a line's two tracks: each by its middle, and the line's height there and how far along it is. */
+export function joins(l: SceneLine): { pts: Vec2[]; z: number[]; s: number[] }[] {
+  const out: ReturnType<typeof joins> = [];
+  for (const [a, b] of l.cross ?? []) for (const k of [1, -1]) {
+    const run: ReturnType<typeof joins>[number] = { pts: [], z: [], s: [] };
+    let from = l.from ?? 0, i = 1;
+    for (let s = a; s <= b + 0.01; s += (b - a) / 24) {
+      if (s < from - 0.01) continue;
+      let len = 0;
+      for (; i < l.pts.length; i++) { len = Math.hypot(l.pts[i].x - l.pts[i - 1].x, l.pts[i].y - l.pts[i - 1].y); if (s <= from + len + 0.02) break; from += len; }
+      if (i >= l.pts.length) break;
+      const p = l.pts[i - 1], q = l.pts[i], t = len ? Math.max(0, Math.min(1, (s - from) / len)) : 0, off = k * RAIL_TRACK * across((s - a) / (b - a)), dx = (q.x - p.x) / (len || 1), dy = (q.y - p.y) / (len || 1);
+      run.pts.push({ x: p.x + (q.x - p.x) * t - dy * off, y: p.y + (q.y - p.y) * t + dx * off });
+      run.z.push(l.z[i - 1] + (l.z[i] - l.z[i - 1]) * t);
+      run.s.push(s);
+    }
+    if (run.pts.length > 1) out.push(run);
+  }
+  return out;
+}
 
 const share = (a: number[], b: number[], t: number): number[] => a.map((z, i) => z + (b[i] - z) * t);
 
@@ -115,17 +137,24 @@ export function trackMeshes(THREE: Three, kit: Kit, scene: Scene, sq: Square): T
       ribbon(steel, 0, l.pts, sq, a, l.z, b, l.z, RAIL_TOP, cut);
       for (const x of [a, b]) ribbon(rust, 0, l.pts, sq, x, l.z, x, l.z, BED_TOP, cut, RAIL_TOP - BED_TOP);
     }
+    for (const j of joins(l)) for (const s of [1, -1]) {
+      const a = s * RAIL_AT - RAIL_W / 2, b = a + RAIL_W;
+      ribbon(steel, 0, j.pts, sq, a, j.z, b, j.z, RAIL_TOP, cut);
+      for (const x of [a, b]) ribbon(rust, 0, j.pts, sq, x, j.z, x, j.z, BED_TOP, cut, RAIL_TOP - BED_TOP);
+    }
     let s0 = l.from ?? 0;
     for (let i = 1; i < l.pts.length; i++) {
       const a = l.pts[i - 1], b = l.pts[i], len = Math.hypot(b.x - a.x, b.y - a.y), start = s0;
       s0 += len;
       if (len < 1e-6) continue;
       const dx = (b.x - a.x) / len, dy = (b.y - a.y) / len;
-      for (let k = Math.ceil(start / SLEEPER_GAP); k * SLEEPER_GAP < s0; k++) for (const track of [RAIL_TRACK, -RAIL_TRACK]) {
+      for (let k = Math.ceil(start / SLEEPER_GAP); k * SLEEPER_GAP < s0; k++) for (const track of (l.cross ?? []).some(([f, to]) => k * SLEEPER_GAP > f && k * SLEEPER_GAP < to) ? [0] : [RAIL_TRACK, -RAIL_TRACK]) {
+        // where the tracks are joined one goes under both
+        const long = track ? SLEEPER_LONG : SLEEPER_LONG + 2 * RAIL_TRACK;
         const t = k * SLEEPER_GAP - start, p = { x: a.x + dx * t - dy * track, y: a.y + dy * t + dx * track };
         if (Math.hypot(p.x - scene.centre.x, p.y - scene.centre.y) > SLEEPERS_TO || cut?.(p, SLEEPER_WIDE)) continue;
         const z = l.z[i - 1] + ((l.z[i] - l.z[i - 1]) * t) / len;
-        const v = (f: number, r: number, h: number): number => sleepers.vert(p.x + (dx * f * SLEEPER_WIDE - dy * r * SLEEPER_LONG) / 2, p.y + (dy * f * SLEEPER_WIDE + dx * r * SLEEPER_LONG) / 2, z + h);
+        const v = (f: number, r: number, h: number): number => sleepers.vert(p.x + (dx * f * SLEEPER_WIDE - dy * r * long) / 2, p.y + (dy * f * SLEEPER_WIDE + dx * r * long) / 2, z + h);
         sleepers.quad(0, v(-1, -1, SLEEPER_TOP), v(1, -1, SLEEPER_TOP), v(1, 1, SLEEPER_TOP), v(-1, 1, SLEEPER_TOP));
         for (const f of [1, -1]) sleepers.quad(0, v(f, -1, BED_TOP), v(f, 1, BED_TOP), v(f, 1, SLEEPER_TOP), v(f, -1, SLEEPER_TOP));
       }

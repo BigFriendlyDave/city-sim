@@ -1,7 +1,8 @@
-import { bbox, dist, pointAtChainage, pointInPolygon, projectToPolyline } from '../core/geom';
+import { bbox, dist, pointAtChainage, pointInPolygon, projectToPolyline, polylineLength } from '../core/geom';
 import type { BBox, Vec2 } from '../core/geom';
 import { SpatialGrid } from '../core/spatial';
 import type { City, GEdge, Plot, RailEdge, RailNode, RoadClass, TransitMode, WaterBody } from '../model/types';
+import { crossoversOf } from './crossovers';
 import { RAIL_BED, RAIL_TRACK, cutAt, dipAt, fineCell, surfaceAt } from './cuttings';
 import { CUT_BELOW_BANK, deckAt, waterInfo } from './deck';
 import { GROUND_STEP, gradesIn, ground, overCell, uncut } from './ground';
@@ -645,7 +646,8 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
         const over = (m.both ? [side, -side] : [side]).map((k) => ({ x: pt.x - dir.y * k * RAIL_TRACK, y: pt.y + dir.x * k * RAIL_TRACK }));
         masts.push({ at: m.at, z: m.on === 'platform' ? line + PLATFORM.top : e.bridge ? line : surface(m.at), line, over });
       }
-      lines.push({ kind: 'rail', held: held.at, hung: held.hung, pts, z, sides: { left: foot(RAIL_FOOT), right: foot(-RAIL_FOOT) }, from, route: `${e.id}`, ...(e.bridge ? { bridge: true as const } : {}) });
+      const cross = crossoversOf(ctx.world).filter((x) => x.edge === e.id).map((x): [number, number] => { const l = polylineLength(e.pts); return x.back ? [l - x.to, l - x.from] : [x.from, x.to]; });
+      lines.push({ kind: 'rail', ...(cross.length ? { cross } : {}), held: held.at, hung: held.hung, pts, z, sides: { left: foot(RAIL_FOOT), right: foot(-RAIL_FOOT) }, from, route: `${e.id}`, ...(e.bridge ? { bridge: true as const } : {}) });
     }
   }
   const transit = city.transit;

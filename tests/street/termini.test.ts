@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { dist, pointInPolygon, polylineLength, projectToPolyline } from '../../src/core/geom';
+import { dist, pointAtChainage, pointInPolygon, polylineLength, projectToPolyline } from '../../src/core/geom';
 import type { Vec2 } from '../../src/core/geom';
 import { hashCity } from '../../src/core/hash';
 import { generateCity } from '../../src/gen/city';
@@ -10,9 +10,11 @@ import { sceneToObject } from '../../src/map/street3d';
 import type { City, RailNode } from '../../src/model/types';
 import { carsOn } from '../../src/street/cars';
 import { FRONT, ROOF, frontAt, halfWide, hallPoint, inHall } from '../../src/street/hall';
+import { joins } from '../../src/map/tracks3d';
 import { platformsOf } from '../../src/street/platforms';
 import { RAIL_TRACK, buildScene, worldOf } from '../../src/street/scene';
-import { placeOn, runningOn, trainServices } from '../../src/street/services';
+import { crossoversOf } from '../../src/street/crossovers';
+import { besideAt, middle, placeOn, runningOn, trainServices } from '../../src/street/services';
 import { madeAt, relay, relayJourney, relayPath, relayTransit, wayIn } from '../../src/street/termini';
 import type { Relaid } from '../../src/street/termini';
 import { EYE_HEIGHT, placeLabel, stepsFrom, viewpointAt } from '../../src/street/walk';
@@ -94,9 +96,56 @@ describe('a station whose lines all end there', () => {
       v.track!.forEach((t, i) => { if (!t) expect(dist(v.pts[i], v.pts[i + 1])).toBeLessThan(0.01); });
     }
     for (let t = 0; t < 450; t += 2) {
-      const on = here.flatMap((v) => runningOn(v, t).map((r) => placeOn(v, r.s))).filter((p) => dist(p.at, hall) < 600).map(({ at, dir }) => ({ x: at.x + dir.y * RAIL_TRACK, y: at.y - dir.x * RAIL_TRACK, dir }));
+      const on = here.flatMap((v) => runningOn(v, t).map(middle)).filter((p) => dist(p.at, hall) < 600).map((p) => p.at);
       on.forEach((a, i) => on.slice(0, i).forEach((b) => expect(dist(a, b)).toBeGreaterThan(3.3)));
     }
+  });
+
+  it('has trains that turn round in it: they stand, and go out again as the next ones, over a crossover', () => {
+    const all = trainServices(city), here = (v: typeof all[number], k: number): boolean => dist(v.pts[k ? v.pts.length - 1 : 0], hall) < 60;
+    const comes = all.filter((v) => here(v, 1)), goes = all.filter((v) => here(v, 0)), over = crossoversOf(worldOf(city)).filter((x) => x.node === hall.id);
+    expect(over.map((x) => x.edge).sort()).toEqual(lanes().map((l) => l.edge).sort());
+    expect(comes).toHaveLength(7);
+    for (const v of comes) { expect(v.ends!.till - v.stops[v.stops.length - 1].from).toBeGreaterThan(25); expect(v.begins).toBeUndefined(); }
+    for (const v of goes) expect(v.begins).toBeDefined();
+    // some need the other track, and are on it at the platform and on their own beyond the crossover
+    const cross = [...comes.filter((v) => v.ends!.over), ...goes.filter((v) => v.begins!.over)];
+    expect(cross.length).toBeGreaterThan(0);
+    for (const v of cross) {
+      const e = v.ends ?? v.begins!, [own, other] = v.ends ? [e.a, e.b] : [e.b, e.a];
+      expect(besideAt(v, own)).toBeCloseTo(RAIL_TRACK, 6);
+      expect(besideAt(v, other)).toBeCloseTo(-RAIL_TRACK, 6);
+      expect(inHall(hall, placeOn(v, own).at, -1) || inHall(hall, placeOn(v, other).at, -1)).toBe(false);
+    }
+    const at = (t: number): Map<string, Vec2> => new Map(all.flatMap((v) => runningOn(v, t)).map((r) => { if (dist(middle(r).at, hall) < 400) expect(r.there).toBe(1); return [r.id, middle(r).at] as const; }).filter(([, p]) => dist(p, hall) < 400));
+    let was = at(0), turned = 0;
+    for (let t = 1; t <= 900; t++) {
+      const now = at(t);
+      for (const [id, p] of was) {
+        if (now.has(id)) { expect(dist(p, now.get(id)!)).toBeLessThan(23); continue; }
+        if (dist(p, hall) > 350) continue;
+        // another stands where it stood
+        expect([...now.entries()].some(([o, q]) => !was.has(o) && dist(p, q) < 0.01)).toBe(true);
+        turned++;
+      }
+      expect([...now.values()].filter((p) => dist(p, hall) < 5 + halfWide(3)).length).toBeLessThanOrEqual(6);
+      was = now;
+    }
+    expect(turned).toBe(14);
+  });
+
+  it('has the rails, sleepers and wires of its crossovers', () => {
+    const [x] = crossoversOf(worldOf(city)).filter((o) => o.node === hall.id), e = city.rail.edges.find((o) => o.id === x.edge)!, mid = pointAtChainage(e.pts, (x.from + x.to) / 2).pt;
+    const s = buildScene(city, { pos: mid }, 120), line = s.lines.find((l) => l.route === `${x.edge}`)!;
+    expect(line.cross).toEqual([[x.from, x.to]]);
+    const two = joins(line);
+    expect(two).toHaveLength(2);
+    for (const j of two) {
+      expect(projectToPolyline(e.pts, j.pts[0]).dist).toBeCloseTo(RAIL_TRACK, 1);
+      expect(projectToPolyline(e.pts, j.pts[j.pts.length - 1]).dist).toBeCloseTo(RAIL_TRACK, 1);
+      expect(Math.min(...j.pts.map((p) => dist(p, mid)))).toBeLessThan(0.7);
+    }
+    expect(joins({ ...line, cross: undefined })).toEqual([]);
   });
 
   it('keeps every parked car where it was', () => {
