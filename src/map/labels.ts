@@ -2,7 +2,7 @@ import type { Camera } from './camera';
 import { bbox, dist, pointAtChainage } from '../core/geom';
 import type { Vec2 } from '../core/geom';
 import { SpatialGrid } from '../core/spatial';
-import { COLORS, STATION_MIN_Z, STATION_NAME_MIN_Z, STATION_R_PX, UNDERGROUND_MIN_Z } from './style';
+import { COLORS, STATION_MIN_Z, DEPOT_NAME_MIN_Z, STATION_NAME_MIN_Z, STATION_R_PX, UNDERGROUND_MIN_Z } from './style';
 import { stationAt } from './picking';
 import type { City, District, Plot, RailNode, Street, WaterBody } from '../model/types';
 
@@ -425,6 +425,18 @@ export function drawLabels(ctx: CanvasRenderingContext2D, city: City, cam: Camer
       ctx.save();
       ctx.translate(s.x + dx, s.y);
       halo(ctx, n.station!.name, COLORS.stationText);
+      ctx.restore();
+    }
+    // the depots of the big ones
+    ctx.textAlign = 'center';
+    ctx.font = `10.5px ${FONT}`;
+    if (z >= DEPOT_NAME_MIN_Z) for (const n of data.stations) for (const d of n.hall?.depots ?? []) {
+      const [a, , c] = d.plan.yard, s = cam.toScreen((a.x + c.x) / 2, (a.y + c.y) / 2), w = textWidth(ctx, d.name), box = { x0: s.x - w / 2 - 2, y0: s.y - 8, x1: s.x + w / 2 + 2, y1: s.y + 8 };
+      if (!onScreen(box, cam) || !placed.free(box)) continue;
+      placed.add(box);
+      ctx.save();
+      ctx.translate(s.x, s.y);
+      halo(ctx, d.name, COLORS.stationText);
       ctx.restore();
     }
     ctx.textAlign = 'center';

@@ -1,6 +1,6 @@
 import type { Ends } from './offset';
 import type { Vec2 } from '../core/geom';
-import type { RoadClass } from '../model/types';
+import type { Depot, RoadClass } from '../model/types';
 
 /** An eye position on the road graph. */
 export interface Viewpoint {
@@ -172,4 +172,6 @@ export interface Scene {
   spans?: SceneSpan[];
   masts?: SceneMast[];
   halls?: SceneHall[];
+  /** Those of the big stations that reach into it, whole. */
+  depots?: Depot[];
 }

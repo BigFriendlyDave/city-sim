@@ -3,6 +3,7 @@
 import { dist, pointAtChainage, pointInPolygon, polylineLength, projectToPolyline } from '../core/geom';
 import type { BBox, Vec2 } from '../core/geom';
 import type { City, RailEdge } from '../model/types';
+import { depotsOf, inDepot } from './depots';
 import type { World } from './greenery';
 import { ROOF, inHall } from './hall';
 import { PLATFORM, nearWater, onPlatform, platformsOf } from './platforms';
@@ -26,6 +27,7 @@ const around = (p: Vec2, r: number): BBox => ({ minX: p.x - r, minY: p.y - r, ma
 
 function free(w: World, e: RailEdge, p: Vec2): boolean {
   if (projectToPolyline(e.pts, p).dist < BESIDE - 0.3) return false;
+  if (depotsOf(w.city).some((d) => dist(d.at, p) < 300 && inDepot(d, p, 0.6))) return false;
   for (const o of w.rail.query(around(p, 5))) if (o !== e && !o.tunnel && projectToPolyline(o.pts, p).dist < TRACK) return false;
   for (const r of w.roads.query(around(p, 20))) if (projectToPolyline(r.pts, p).dist < w.reach(r) + KERB) return false;
   if (e.bridge) return true;

@@ -16,6 +16,7 @@ export const COLORS = {
   rail: '#555',
   railTunnel: '#7d7d7d',
   hall: '#c3cbd6',
+  yard: '#ded9d0',
   station: '#2f5d8c',
   stationFill: '#ffffff',
   stationText: '#2f5d8c',
@@ -57,6 +58,8 @@ export const ROAD_ORDER: RoadClassName[] = ['footpath', 'lane', 'local', 'main',
 
 /** First z at which tunnels are drawn, surface station markers show, and underground markers and all station names show. */
 export const TUNNEL_MIN_Z = 2;
+/** The big stations' depots. */
+export const DEPOT_MIN_Z = 1, DEPOT_NAME_MIN_Z = 4;
 export const STATION_MIN_Z = 3;
 export const UNDERGROUND_MIN_Z = 5;
 export const STATION_NAME_MIN_Z = 5;

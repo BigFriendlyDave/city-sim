@@ -7,6 +7,7 @@ import { TRAM_REACH, TRAM_TRACK } from '../street/scene';
 import { KIND, besideAt, placeOn, runningOn, trainServices, tramServices } from '../street/services';
 import type { Kind, Service } from '../street/services';
 import type { Scene, SceneLine } from '../street/types';
+import { berthsOf, depotPoint } from '../street/depots';
 import { Faces, block } from './furniture3d';
 import type { P3 } from './furniture3d';
 import type { Three } from './street3d';
@@ -140,7 +141,7 @@ export interface TramView {
   /** What to put in the scene. */
   all: ThreeNs.Group;
   /** Takes up the lines of a new street. */
-  street(scene: Pick<Scene, 'lines' | 'roads'>): void;
+  street(scene: Pick<Scene, 'lines' | 'roads' | 'depots'>): void;
   /** Puts every tram and train in its place at a time (s), for an eye at `eye`; says whether any is within sight's reach. */
   place(t: number, eye: Vec2 & { z: number }): boolean;
   /** Whether the camera sees one, were nothing in the way. */
@@ -196,6 +197,38 @@ export function makeTrams(THREE: Three, kit: Kit, city: City): TramView {
     return { sections };
   };
 
+  // those in the depots only stand there
+  const parked = new THREE.Group(), idle = new THREE.MeshLambertMaterial({ side: THREE.DoubleSide, vertexColors: true });
+  const stable = (depots: NonNullable<Scene['depots']>): void => {
+    parked.clear();
+    if (depots.length) all.add(parked); else all.remove(parked);
+    for (const d of depots) {
+      // of the lines that go by
+      const colours = [...new Set(trainServices(city).filter((v) => v.track!.some((t) => t?.edge === d.edge)).map((v) => v.route.colour))], { sections: N, length } = KIND.rail, tilt = Math.atan(d.rise);
+      if (!colours.length) continue;
+      berthsOf(d).forEach(({ track, x }, i) => {
+        for (let k = 0; k < N; k++) {
+          const cab = k === 0 || k === N - 1, u = x + ((N - 1) / 2 - k) * length, p = depotPoint(d, u, d.tracks[track].y), body = new THREE.Mesh(shape('rail', colours[i % colours.length], cab), idle), group = new THREE.Group();
+          if (k === N - 1) body.rotation.y = Math.PI;
+          body.castShadow = body.receiveShadow = true;
+          body.userData = { kind: 'parked_train' };
+          group.add(body);
+          if (cab) {
+            const hung = BOARD.rail;
+            if (!boards.has('rail')) boards.set('rail', new THREE.PlaneGeometry(...hung.size).rotateY(Math.PI / 2));
+            const board = new THREE.Mesh(boards.get('rail')!, hold.board('Not in service', '#15181a', '#ffc64a', false));
+            board.position.set(length / 2 - hung.back, hung.up, 0);
+            board.rotation.z = hung.lean;
+            body.add(board);
+          }
+          group.position.set(p.x, d.base + d.rise * u + RAIL_TOP, p.y);
+          group.rotation.set(0, -Math.atan2(d.along.y, d.along.x), tilt, 'YXZ');
+          parked.add(group);
+        }
+      });
+    }
+  };
+
   /** The rails' height `s` along a service's line, on its own side; null where the scene does not reach, in a tunnel, or inside a bridge. */
   const heightAt = (v: Service, s: number): number | null => {
     let along = v.way > 0 ? s : v.along[v.along.length - 1] - s, route = v.route.id;
@@ -248,6 +281,8 @@ export function makeTrams(THREE: Three, kit: Kit, city: City): TramView {
     shown = [];
     if (!lines.length) { all.visible = false; return false; }
     all.visible = true;
+    // none stands beyond the ground that is drawn
+    for (const g of parked.children) g.visible = Math.hypot(g.position.x - eye.x, g.position.z - eye.y) < FAR;
     for (const v of services()) {
       const { sections: SECTIONS, length: SECTION } = KIND[v.kind], HALF = WIDE[v.kind];
       let pool = pools.get(v), used = 0;
@@ -297,6 +332,7 @@ export function makeTrams(THREE: Three, kit: Kit, city: City): TramView {
     all, place,
     street(scene) {
       lines = scene.lines.filter((l) => l.pts.length > 1);
+      stable(scene.depots ?? []);
       hidden = new Map();
       for (const l of lines) { const inside = l.kind === 'rail' ? decked(scene, l) : undefined; if (inside) hidden.set(l, inside); }
       // where no service runs a pool of an earlier street is not looked at again
@@ -307,13 +343,14 @@ export function makeTrams(THREE: Three, kit: Kit, city: City): TramView {
     inView(camera) {
       if (!shown.length) return false;
       frustum.setFromProjectionMatrix(basis.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
-      return all.children.some((g) => g.visible && frustum.intersectsSphere(sphere.set(g.position, 10)));
+      return all.children.some((g) => g !== parked && g.visible && frustum.intersectsSphere(sphere.set(g.position, 10)));
     },
     shown: () => shown,
     dispose() {
       for (const p of pools.values()) for (const x of p) for (const s of x.sections) { s.paint.dispose(); s.dark.dispose(); }
       for (const g of shapes.values()) g.dispose();
       for (const g of [...shades.values(), ...boards.values()]) g.dispose();
+      idle.dispose();
       hold.release();
     },
   };

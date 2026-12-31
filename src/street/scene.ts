@@ -3,6 +3,7 @@ import type { BBox, Vec2 } from '../core/geom';
 import { SpatialGrid } from '../core/spatial';
 import type { City, GEdge, Plot, RailEdge, RailNode, RoadClass, TransitMode, WaterBody } from '../model/types';
 import { crossoversOf } from './crossovers';
+import { YARD, depotPoint, depotsOf, inDepot } from './depots';
 import { RAIL_BED, RAIL_TRACK, cutAt, dipAt, fineCell, surfaceAt } from './cuttings';
 import { CUT_BELOW_BANK, deckAt, waterInfo } from './deck';
 import { GROUND_STEP, gradesIn, ground, overCell, uncut } from './ground';
@@ -647,6 +648,7 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
         masts.push({ at: m.at, z: m.on === 'platform' ? line + PLATFORM.top : e.bridge ? line : surface(m.at), line, over });
       }
       const cross = crossoversOf(ctx.world).filter((x) => x.edge === e.id).map((x): [number, number] => { const l = polylineLength(e.pts); return x.back ? [l - x.to, l - x.from] : [x.from, x.to]; });
+      for (const d of depotsOf(city)) if (d.edge === e.id) cross.push(d.cross);
       lines.push({ kind: 'rail', ...(cross.length ? { cross } : {}), held: held.at, hung: held.hung, pts, z, sides: { left: foot(RAIL_FOOT), right: foot(-RAIL_FOOT) }, from, route: `${e.id}`, ...(e.bridge ? { bridge: true as const } : {}) });
     }
   }
@@ -688,6 +690,7 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     if (!at || dist(at, c) > radius) return;
     markers.push({ kind: 'station', at: { x: at.x, y: at.y }, z: ground(city, at), text, ...(door ? { entrance: true as const } : {}) });
   };
+  const depots = depotsOf(city).filter((d) => dist(depotPoint(d, (YARD.from + YARD.to) / 2, d.wide / 2), c) <= radius * 1.45 + YARD.end / 2);
   const platforms: ScenePlatform[] = [], buffers: Scene['buffers'] = [], halls: SceneHall[] = [], inside: RailNode[] = [];
   for (const nd of city.rail.nodes) {
     if (!nd.station) continue;
@@ -716,5 +719,5 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     }
   }
 
-  return { centre: { x: c.x, y: c.y }, radius, ground: { x0, y0, step: GROUND_STEP, n, z, fine }, buildings, roads, lines, water, markers, trees: trees(ctx.world, c, radius).filter((t) => cutAt(city, t.at) < 0.3 && !platforms.some((f) => onPlatform(f, t.at, 1.5)) && !inside.some((h) => inHall(h, t.at, 3))), fences: runs, lamps, cars, benches, bins, platforms, buffers, spans, masts, halls };
+  return { centre: { x: c.x, y: c.y }, radius, ground: { x0, y0, step: GROUND_STEP, n, z, fine }, buildings, roads, lines, water, markers, trees: trees(ctx.world, c, radius).filter((t) => cutAt(city, t.at) < 0.3 && !platforms.some((f) => onPlatform(f, t.at, 1.5)) && !inside.some((h) => inHall(h, t.at, 3)) && !depots.some((d) => inDepot(d, t.at, 4))), fences: runs, lamps, cars, benches, bins, platforms, buffers, spans, masts, halls, depots };
 }

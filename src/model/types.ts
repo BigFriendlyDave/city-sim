@@ -66,12 +66,22 @@ export interface WaterNode { id: number; x: number; y: number; kind: 'landing' |
 export interface WaterEdge { id: number; a: number; b: number; pts: Vec2[]; kind: 'river' | 'canal' }
 /** A strip of ground made level across, from height za at a to zb at b, wa to wb metres each way; `square` ends, or round. */
 export interface Grade { a: Vec2; b: Vec2; za: number; zb: number; wa: number; wb: number; square?: true }
+/**
+ * Where trains are kept, beside a pair of tracks that leads to a big station (street/depots.ts). In its own directions: `along` the
+ * sidings, away from the station, and across them away from the railway, `side` of `along`; `at` is on the railway about where its
+ * lead leaves it. Heights are the rails' foot: `z` per point of each track, and `rise` for each metre along the level part, `base` at 0.
+ */
+export interface Depot {
+  name: string; edge: number; cross: [number, number] /* the crossover beside it, metres along the edge */;
+  at: Vec2; along: Vec2; side: 1 | -1; base: number; rise: number; wide: number /* how far across its fence is */;
+  tracks: { pts: Vec2[]; z: number[]; y: number }[]; shed: { y0: number; y1: number } /* what is between these is under its roof */; plan: { yard: Vec2[]; shed: Vec2[] } /* for the map */;
+}
 export interface RailNode {
   id: number; x: number; y: number;
   station?: { name: string; terminus: boolean; underground: boolean };
   portal?: boolean; junction?: boolean;
   /** A station whose lines all end there, as laid out for the map (street/termini.ts): which way its tracks run, and the pairs of them from the left, each one's edge and the end that it leaves by. The node is its middle. */
-  hall?: { along: Vec2; side: 1 | -1 /* of its middle that the street is on, + to the right of `along` on the map */; plan: Vec2[][] /* the building's parts, for the map */; gate: Vec2 /* the foot of the slope to its doors */; way: Vec2[] /* how a walk to where the station was goes on, up to the gate */; lanes: { edge: number; end: 1 | -1 }[]; grades?: Grade[] /* how the ground is levelled for it, on a slope */ };
+  hall?: { along: Vec2; side: 1 | -1 /* of its middle that the street is on, + to the right of `along` on the map */; plan: Vec2[][] /* the building's parts, for the map */; gate: Vec2 /* the foot of the slope to its doors */; way: Vec2[] /* how a walk to where the station was goes on, up to the gate */; lanes: { edge: number; end: 1 | -1 }[]; grades?: Grade[] /* how the ground is levelled for it, on a slope, and for its depots */; depots?: Depot[] };
 }
 export interface RailEdge { id: number; a: number; b: number; pts: Vec2[]; bridge: boolean; tunnel: boolean; lineIds: string[] }
 export interface RailLine { id: string; kind: 'mainline' | 'lowlevel'; nodeIds: number[] /* in order, from the centre end (lowlevel: from one end junction to the other) */; lastResort?: true /* lowlevel, k < 1: laid under the relaxed rules (see PORTAL_CROSS_RELAXED) */ }

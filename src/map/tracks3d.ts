@@ -11,11 +11,12 @@ import type { Three } from './street3d';
 import type { Kit } from './textures';
 
 /** From the middle of a track to the middle of each rail, and a rail's width (m). */
-const RAIL_AT = 0.7525, RAIL_W = 0.07;
+export const RAIL_AT = 0.7525, RAIL_W = 0.07;
 /** The tops of the stones, the sleepers, the rails and a crossing's boards above the line's own height (m). */
 export const RAIL_TOP = 0.34;
-const BED_TOP = 0.16, SLEEPER_TOP = 0.2, BOARD_TOP = 0.325;
-const SLEEPER_GAP = 0.65, SLEEPER_LONG = 2.5, SLEEPER_WIDE = 0.25;
+export const BED_TOP = 0.16, SLEEPER_TOP = 0.2;
+const BOARD_TOP = 0.325;
+export const SLEEPER_GAP = 0.65, SLEEPER_LONG = 2.5, SLEEPER_WIDE = 0.25;
 /** Sleepers further than this from the middle of the scene are not told from the stones (m). */
 const SLEEPERS_TO = 150;
 /** A crossing's boards reach this far to each side, and its ramps down to the path further still (m). */

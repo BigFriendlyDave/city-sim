@@ -1,7 +1,7 @@
 import type { BBox, Vec2 } from '../core/geom';
 import { SpatialGrid } from '../core/spatial';
 import type { City, GEdge, Plot, TransitNetwork, TransitRoute } from '../model/types';
-import { CAMPUS_TYPES, CIVIC_TYPES, COLORS, FOOTPRINT_MIN_Z, NEUTRAL_TYPES, ROAD_ORDER, ROAD_STYLE, SHOP_TYPES, TINT_FADE_Z, TUNNEL_MIN_Z, PORTAL_TICK_PX, WATER_MIN_PX, TRAM_SIDE_PX, TRAM_STOP_BORDER, TRAM_STOP_EDGE, TRAM_STOP_MIN_Z, TRAM_STOP_PX, TRAM_TRACK_W, BUS_MIN_Z, BUS_LINE_W, BUS_STOP_R, BUS_STOP_RING } from './style';
+import { CAMPUS_TYPES, CIVIC_TYPES, COLORS, FOOTPRINT_MIN_Z, NEUTRAL_TYPES, ROAD_ORDER, ROAD_STYLE, SHOP_TYPES, TINT_FADE_Z, DEPOT_MIN_Z, TUNNEL_MIN_Z, PORTAL_TICK_PX, WATER_MIN_PX, TRAM_SIDE_PX, TRAM_STOP_BORDER, TRAM_STOP_EDGE, TRAM_STOP_MIN_Z, TRAM_STOP_PX, TRAM_TRACK_W, BUS_MIN_Z, BUS_LINE_W, BUS_STOP_R, BUS_STOP_RING } from './style';
 import { stopMode } from './search';
 import { stopAt } from './picking';
 
@@ -323,6 +323,17 @@ export class TileCache {
     ctx.beginPath();
     for (const n of city.rail.nodes) for (const p of n.hall?.plan ?? []) if (hits(boxOf(p), box)) trace(p, true);
     ctx.fill();
+
+    // the depots: the yard, its shed and its sidings
+    for (const n of city.rail.nodes) for (const d of n.hall?.depots ?? []) if (z >= DEPOT_MIN_Z && hits(boxOf([...d.plan.yard, d.at]), box)) {
+      for (const [part, colour] of [[d.plan.yard, COLORS.yard], [d.plan.shed, COLORS.hall]] as const) { ctx.fillStyle = colour; ctx.beginPath(); trace(part, true); ctx.fill(); }
+      ctx.strokeStyle = COLORS.rail;
+      ctx.lineWidth = Math.max(0.7, 1.5 * k);
+      ctx.lineCap = 'butt';
+      ctx.beginPath();
+      for (const t of d.tracks) trace(t.pts, false);
+      ctx.stroke();
+    }
 
     // rail
     if (!this.rail) this.rail = city.rail.edges.map((e) => ({ item: { pts: e.pts, bridge: e.bridge, tunnel: e.tunnel }, box: boxOf(e.pts) }));
