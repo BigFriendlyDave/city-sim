@@ -20,12 +20,13 @@ const over = (f: ScenePlatform): Vec2[] => f.pts.flatMap((p, i) => {
 
 describe('station platforms', () => {
   it('stand beside the track at every surface station, clear of buildings, streets, paths, trees and tracks', () => {
-    let stations = 0, platforms = 0;
+    let stations = 0, platforms = 0, both = 0;
     for (const n of city.rail.nodes) {
       if (!n.station || n.station.underground) continue;
       stations++;
-      const s = buildScene(city, { pos: { x: n.x, y: n.y } }, 90), f = s.platforms!.find((x) => x.name === n.station!.name);
-      if (!f) continue;
+      const s = buildScene(city, { pos: { x: n.x, y: n.y } }, 90), mine = s.platforms!.filter((x) => x.name === n.station!.name);
+      if (mine.length >= 2) both++;
+      for (const f of mine) {
       platforms++;
       expect(dist(f.pts[0], n)).toBeLessThan(30);
       for (const p of over(f)) {
@@ -35,9 +36,13 @@ describe('station platforms', () => {
         for (const t of [...s.trees, ...s.lamps, ...s.bins, ...s.benches]) expect(dist(t.at, p), n.station.name).toBeGreaterThan(0.5);
         for (const w of s.water) expect(pointInPolygon(p, w.polygon)).toBe(false);
         for (const w of s.fences) expect(projectToPolyline(w.pts, p).dist, n.station.name).toBeGreaterThan(0.2);
+        // and of the other platform
+        for (const g of mine) if (g !== f) expect(projectToPolyline(g.pts, p).dist).toBeGreaterThan(PLATFORM.near - 0.05);
+      }
       }
     }
-    console.log(`${platforms} platforms at ${stations} stations`);
+    console.log(`${platforms} platforms at ${stations} stations, ${both} with both`);
+    expect(both).toBeGreaterThan(stations * 0.8);
     expect(platforms).toBeGreaterThan(stations * 0.9);
   }, 120_000);
 
@@ -46,8 +51,8 @@ describe('station platforms', () => {
     const g = sceneToObject(THREE, { ...s, buildings: [] }), parts = g.children.filter((o) => o.userData.kind === 'platform');
     for (const k of ['top', 'side', 'edge', 'line', 'post']) expect(parts.some((o) => o.userData.part === k), k).toBe(true);
     const names = parts.filter((o) => o.userData.text === n.station!.name);
-    expect(names).toHaveLength(2);
-    const [a, b] = names.map((o) => new THREE.Vector3(0, 0, 1).applyQuaternion(o.quaternion));
+    expect(names).toHaveLength(2 * s.platforms!.filter((x) => x.name === n.station!.name).length);
+    const [a, b] = names.slice(0, 2).map((o) => new THREE.Vector3(0, 0, 1).applyQuaternion(o.quaternion));
     expect(a.dot(b)).toBeCloseTo(-1, 6);
     const track = projectToPolyline(f.pts, { x: names[0].position.x, y: names[0].position.z });
     expect(track.dist).toBeGreaterThan(3.5);

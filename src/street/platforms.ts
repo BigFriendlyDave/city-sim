@@ -1,4 +1,4 @@
-// Station platforms: one beside the track at each station on the surface, where there is room for it. Worked out from the
+// Station platforms: one on each side of the tracks at each station on the surface, where there is room for them. Worked out from the
 // city, never from the viewpoint, and kept for it.
 import { bbox, dist, pointAtChainage, pointInPolygon, polylineLength, projectToPolyline } from '../core/geom';
 import type { BBox, Vec2 } from '../core/geom';
@@ -15,10 +15,12 @@ const LENGTHS = [60, 45, 30, 20], GAPS = [6, 10, 16, 24];
 /** At each end it slopes down to the ground (m). */
 export const SLOPE = 4;
 const STEP = 2.5, CLEAR = 0.6;
+/** Two lines at a station that turn less than this between them (the cosine) share their platforms. */
+const IN_LINE = 0.9;
 /** The ground beside it may rise this far over the track, and fall this far below it (m). */
 const ABOVE = 0.7, BELOW = 2.5;
 
-const caches = new WeakMap<City, Map<number, ScenePlatform | null>>();
+const caches = new WeakMap<City, Map<number, ScenePlatform[]>>();
 const around = (p: Vec2, r: number): BBox => ({ minX: p.x - r, minY: p.y - r, maxX: p.x + r, maxY: p.y + r });
 
 const waters = new WeakMap<WaterBody, BBox>();
@@ -39,12 +41,17 @@ function free(w: World, e: RailEdge, p: Vec2): boolean {
   return true;
 }
 
-function build(w: World, node: { id: number; station: { name: string } }): ScenePlatform | null {
-  const { city } = w, edges = city.rail.edges.filter((e) => !e.tunnel && !e.bridge && (e.a === node.id || e.b === node.id)).sort((a, b) => a.id - b.id);
-  for (const length of LENGTHS) for (const gap of GAPS) for (const e of edges) {
+interface Built { f: ScenePlatform; e: RailEdge; gap: number }
+/** One of a station's platforms; the second is for trains the other way, and facing the first if it can. */
+function build(w: World, node: { id: number; station: { name: string } }, on: RailEdge[], first?: Built): Built | null {
+  const { city } = w, edges = on.filter((e) => !e.tunnel && !e.bridge && (e.a === node.id || e.b === node.id)).sort((a, b) => a.id - b.id);
+  const gaps = first ? [first.gap, ...GAPS.filter((g) => g !== first.gap)] : GAPS;
+  if (first) edges.sort((a, b) => Number(b === first.e) - Number(a === first.e) || a.id - b.id);
+  for (const length of LENGTHS) for (const gap of gaps) for (const e of edges) {
     const back = e.a !== node.id, pts = back ? [...e.pts].reverse() : e.pts, total = polylineLength(pts);
     if (total < gap + length + SLOPE) continue;
     for (const side of [1, -1] as const) {
+      if (first) { const a = wayOf(first.f), b = wayOf({ pts, side }); if (a.x * b.x + a.y * b.y >= 0) continue; }
       const line: Vec2[] = [], z: number[] = [], foot: number[] = [];
       const n = Math.ceil(length / STEP);
       let ok = true;
@@ -56,20 +63,52 @@ function build(w: World, node: { id: number; station: { name: string } }): Scene
         if (dipAt(city, e, back ? total - s : s) > 0.02 || Math.max(...land) > bed + ABOVE || Math.min(...land) < bed - BELOW || !own.every((p) => free(w, e, p))) { ok = false; break; }
         line.push(pt); z.push(bed); foot.push(Math.min(...land));
       }
-      if (ok) return { name: node.station.name, pts: line, z, foot, side };
+      if (ok) return { f: { name: node.station.name, pts: line, z, foot, side }, e, gap };
     }
   }
   return null;
 }
 
-/** The platform of the station at a railway node; null where there is no room, or the station is underground. */
-export function platformOf(w: World, id: number): ScenePlatform | null {
+/** The way that trains go which stop at a platform: they keep left, so it is on their left. */
+export function wayOf(f: Pick<ScenePlatform, 'pts' | 'side'>): Vec2 {
+  const [a, b] = f.pts;
+  return { x: (a.x - b.x) * f.side, y: (a.y - b.y) * f.side };
+}
+
+/** Whether two platforms lie over each other. */
+const meets = (f: ScenePlatform, g: ScenePlatform): boolean => {
+  const over = (p: ScenePlatform): Vec2[] => p.pts.flatMap((a, i) => {
+    const u = wayOf(p), l = dist(u, { x: 0, y: 0 }), at = (o: number): Vec2 => ({ x: a.x + (u.y / l) * o, y: a.y - (u.x / l) * o });
+    return i % 2 ? [] : [at(PLATFORM.near), at(PLATFORM.far)];
+  });
+  const b = over(g);
+  return over(f).some((p) => b.some((q) => dist(p, q) < 3));
+};
+
+/** The platforms of the station at a railway node, one for each way; fewer where there is no room, none underground. */
+export function platformsOf(w: World, id: number): ScenePlatform[] {
   let c = caches.get(w.city);
   if (!c) { c = new Map(); caches.set(w.city, c); }
   let p = c.get(id);
   if (p === undefined) {
     const node = w.city.rail.nodes.find((n) => n.id === id);
-    p = node?.station && !node.station.underground ? build(w, { id, station: node.station }) : null;
+    p = [];
+    if (node?.station && !node.station.underground) {
+      const at = { id, station: node.station }, edges = w.city.rail.edges.filter((e) => e.a === id || e.b === id).sort((a, b) => a.id - b.id);
+      // lines that go straight through each other share a pair; where some meet at an angle, each way has its own if there is room
+      const from = (e: RailEdge): Vec2 => { const [a, b] = e.a === id ? e.pts : [...e.pts].reverse(), l = dist(a, b); return { x: (b.x - a.x) / l, y: (b.y - a.y) / l }; };
+      const ways: RailEdge[][] = [];
+      for (const e of edges) {
+        const d = from(e), way = ways.find(([o]) => { const q = from(o); return Math.abs(d.x * q.x + d.y * q.y) > IN_LINE; });
+        if (way) way.push(e); else ways.push([e]);
+      }
+      const all: Built[] = [];
+      for (const on of ways) {
+        const one = build(w, at, on), two = one && build(w, at, on, one);
+        for (const x of [one, two]) if (x && !all.some((o) => meets(x.f, o.f))) all.push(x);
+      }
+      p = all.map((x) => x.f);
+    }
     c.set(id, p);
   }
   return p;

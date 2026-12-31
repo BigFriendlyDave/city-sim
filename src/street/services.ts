@@ -3,7 +3,7 @@ import { dist, projectToPolyline } from '../core/geom';
 import type { Vec2 } from '../core/geom';
 import { deriveSeed, makeRng } from '../core/rng';
 import type { City, TransitRoute, TransitStop } from '../model/types';
-import { platformOf } from './platforms';
+import { platformsOf, wayOf } from './platforms';
 import { RAIL_TRACK, TRAM_TRACK, rounded, worldOf } from './scene';
 
 /**
@@ -72,16 +72,17 @@ function ridden(d: number, T: number, t: number): number {
   return (top * up) / 2 + top * (t - up);
 }
 
-/** Where along its line a train's middle stands at a station: half way along the platform, if that is on its line. */
+/** Where along its line a train's middle stands at a station: half way along the platform on its side, if that is on its line. */
 function besidePlatform(city: City, stop: TransitStop, pts: Vec2[], along: number[], node: number): number {
-  const f = stop.railNode === undefined ? null : platformOf(worldOf(city), stop.railNode);
-  if (!f) return along[node];
-  const mid = f.pts[Math.floor(f.pts.length / 2)];
-  let best = along[node], near = 1;
-  for (let i = 1; i < pts.length; i++) {
-    if (along[i] < along[node] - 120 || along[i - 1] > along[node] + 120) continue;
-    const pr = projectToPolyline([pts[i - 1], pts[i]], mid);
-    if (pr.dist < near) { near = pr.dist; best = along[i - 1] + pr.s; }
+  let best = along[node];
+  for (const f of stop.railNode === undefined ? [] : platformsOf(worldOf(city), stop.railNode)) {
+    const mid = f.pts[Math.floor(f.pts.length / 2)], way = wayOf(f);
+    let near = 1;
+    for (let i = 1; i < pts.length; i++) {
+      if (along[i] < along[node] - 120 || along[i - 1] > along[node] + 120) continue;
+      const a = pts[i - 1], b = pts[i], pr = projectToPolyline([a, b], mid);
+      if (pr.dist < near && (b.x - a.x) * way.x + (b.y - a.y) * way.y > 0) { near = pr.dist; best = along[i - 1] + pr.s; }
+    }
   }
   return best;
 }

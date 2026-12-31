@@ -10,7 +10,7 @@ import type { TramView } from '../../src/map/trams3d';
 import type { City } from '../../src/model/types';
 import { buildScene, worldOf } from '../../src/street/scene';
 import { KIND, placeOn, runningOn, trainServices, tramServices } from '../../src/street/services';
-import { platformOf } from '../../src/street/platforms';
+import { platformsOf } from '../../src/street/platforms';
 import type { Scene } from '../../src/street/types';
 
 let city: City;
@@ -165,13 +165,14 @@ describe('where the trains are', () => {
     let beside = 0, all = 0;
     for (const v of trainServices(city)) v.stops.forEach((s, i) => {
       const id = v.way > 0 ? v.route.stopIds[i] : v.route.stopIds[v.route.stopIds.length - 1 - i], stop = city.transit!.stops.find((x) => x.id === id)!;
-      const f = platformOf(worldOf(city), stop.railNode!);
+      const at = placeOn(v, s.s), here = platformsOf(worldOf(city), stop.railNode!);
       all++;
-      if (f && dist(placeOn(v, s.s).at, f.pts[Math.floor(f.pts.length / 2)]) < 10) beside++;
+      // the platform is on the train's left
+      if (here.some((f) => dist(at.at, f.pts[Math.floor(f.pts.length / 2)]) < 10 && ((f.pts[1].x - f.pts[0].x) * at.dir.x + (f.pts[1].y - f.pts[0].y) * at.dir.y) * f.side < 0)) beside++;
       expect(s.till - s.from).toBeGreaterThan(8);
     });
     console.log(`${beside} of ${all} calls beside the platform`);
-    expect(beside / all).toBeGreaterThan(0.85);
+    expect(beside / all).toBeGreaterThan(0.95); // where three lines meet there is not room for all six
   });
 
   it('are drawn on the rails, below a bridge and not faded for someone on it, and through nobody', () => {

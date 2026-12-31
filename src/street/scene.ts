@@ -18,7 +18,7 @@ import type { Corner, Ends } from './offset';
 import type { Scene, SceneBuilding, SceneCar, SceneLamp, SceneLine, SceneMarker, ScenePlatform, SceneRoad, SceneSpan, SceneSteps, SceneThing, SceneWater, Viewpoint } from './types';
 import { EYE_HEIGHT, STEP_LENGTH } from './walk';
 import { passagesOf } from './passages';
-import { onPlatform, platformOf } from './platforms';
+import { onPlatform, platformsOf } from './platforms';
 import { signOf, spansOf, stopPostOf } from './poles';
 import type { PlacedPost } from './poles';
 import { dcos, dsin } from '../core/dmath';
@@ -675,7 +675,7 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
   const platforms: ScenePlatform[] = [];
   for (const nd of city.rail.nodes) {
     if (!nd.station) continue;
-    if (dist(nd, c) <= radius) { const f = platformOf(ctx.world, nd.id); if (f) platforms.push(f); }
+    if (dist(nd, c) <= radius) platforms.push(...platformsOf(ctx.world, nd.id));
     const under = nd.station.underground;
     station(under ? ctx.doors.get(`r${nd.id}`) : { x: nd.x, y: nd.y }, nd.station.name, under);
   }
