@@ -12,8 +12,8 @@ import { GROUND_STEP, corner, inCell, uncut } from './ground';
 const HEADROOM = 5.2;
 /** The slope down to the track and back takes this long at the most, and there is no cutting for less than the least (m). */
 const RAMP_MOST = 110, RAMP_LEAST = 45;
-/** The cutting's floor, from the middle of the track to where its banks start, and how far under the track it is (m). */
-const FLOOR = 2.9, UNDER = 0.15;
+/** The cutting's floor, from the middle of the line to where its banks start, and how far under the track it is (m). */
+const FLOOR = 4.6, UNDER = 0.15;
 /** Metres out for each metre up a bank: the gentlest that there is room for. */
 const BANKS = [1.3, 0.8, 0.35];
 /** The railway is back on the ground this far from a station's middle, a level crossing and water (m). */
@@ -114,9 +114,13 @@ function cuttingsOf(city: City): Cuttings {
 /** Whether a dip's banks stay clear of everything beside the railway. */
 function clear(city: City, e: RailEdge, d: Dip, roads: SpatialGrid<GEdge>, plots: SpatialGrid<Plot>, rail: SpatialGrid<RailEdge>): boolean {
   for (let s = d.from - d.up; s <= d.to + d.down; s += STEP) {
-    const deep = depthOf(d, s);
+    const deep = depthOf(d, s), { pt: p, dir } = pointAtChainage(e.pts, s);
+    // the ground by the water is drawn lower, which a cutting's own finer ground does not know, however shallow it is
+    for (const w of city.water) {
+      if (pointInPolygon(p, w.polygon) || projectToPolyline([...w.polygon, w.polygon[0]], p).dist < FLOOR + deep * d.bank + GROUND_STEP * 1.5) return false;
+    }
     if (deep < 0.05) continue;
-    const { pt: p, dir } = pointAtChainage(e.pts, s), bed = bedAt(city, e, s);
+    const bed = bedAt(city, e, s);
     // on a hillside the upper bank goes further up
     let rise = 0;
     for (const k of [1, -1]) for (const m of [1, 1.5]) {
@@ -128,15 +132,14 @@ function clear(city: City, e: RailEdge, d: Dip, roads: SpatialGrid<GEdge>, plots
     for (const q of plots.query(near)) if (pointInPolygon(p, q.footprint) || projectToPolyline([...q.footprint, q.footprint[0]], p).dist < wide + WALL) return false;
     for (const r of roads.query(near)) if (!r.bridge && projectToPolyline(r.pts, p).dist < r.width / 2 + reach[r.cls] + wide + KERB) return false;
     for (const o of rail.query(near)) if (o !== e && projectToPolyline(o.pts, p).dist < wide + TRACK) return false;
-    for (const w of city.water) {
-      if (pointInPolygon(p, w.polygon) || projectToPolyline([...w.polygon, w.polygon[0]], p).dist < wide + GROUND_STEP * 1.5) return false;
-    }
   }
   return true;
 }
 
+/** The railway has two tracks, trains keeping left: from the middle of the line to the middle of each (m). */
+export const RAIL_TRACK = 1.7;
 /** Half the flat top of the railway's bed (m): it is level across, on the higher side's ground. */
-export const RAIL_BED = 1.6;
+export const RAIL_BED = 3.3;
 /** The height the railway's bed is on, before any dip, `s` metres along. */
 function bedAt(city: City, e: RailEdge, s: number): number {
   const { pt, dir } = pointAtChainage(e.pts, s);
@@ -151,7 +154,7 @@ function pieces(city: City, c: Cuttings, e: RailEdge, dips: Dip[]): void {
     const n = Math.ceil((d.to + d.down - d.from + d.up) / STEP);
     for (let k = 0; k <= n; k++) {
       const s = d.from - d.up + ((d.to + d.down - d.from + d.up) * k) / n, p = pointAtChainage(e.pts, s).pt;
-      const b = { p, z: bedAt(city, e, s) - depthOf(d, s) - UNDER };
+      const deep = depthOf(d, s), b = { p, z: bedAt(city, e, s) - deep - Math.min(UNDER, deep) }; // it ends without a step
       if (a) {
         const piece: Piece = { a: a.p, b: p, za: a.z, zb: b.z, bank: d.bank };
         const box = grow(bbox([a.p, p]), FLOOR + (d.deep + 2 * RISE) * d.bank);

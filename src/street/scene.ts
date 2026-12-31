@@ -3,7 +3,7 @@ import type { BBox, Vec2 } from '../core/geom';
 import { SpatialGrid } from '../core/spatial';
 import { heightAt } from '../gen/terrain';
 import type { City, GEdge, Plot, RailEdge, RailNode, RoadClass, TransitMode, WaterBody } from '../model/types';
-import { RAIL_BED, cutAt, dipAt, fineCell, surfaceAt } from './cuttings';
+import { RAIL_BED, RAIL_TRACK, cutAt, dipAt, fineCell, surfaceAt } from './cuttings';
 import { CUT_BELOW_BANK, deckAt, waterInfo } from './deck';
 import { GROUND_STEP, ground, overCell, uncut } from './ground';
 import { furnitureOf } from './furniture';
@@ -43,9 +43,9 @@ const WAY_CLEAR = 0.8;
 /** How far above its heights a carriageway and a pavement are drawn (m), and the least either may stand above the ground. */
 export const ROAD_LIFT = 0.1, PAVEMENT_LIFT = ROAD_LIFT + 0.12;
 const CLEARANCE = 0.05;
-export { RAIL_BED };
+export { RAIL_BED, RAIL_TRACK };
 /** From the middle of the railway to its bed's foot (m). */
-export const RAIL_FOOT = 2.3;
+export const RAIL_FOOT = 4;
 /** From the middle of the street to the middle of each tram track, and to its outer rail (m). */
 export const TRAM_TRACK = 1.5, TRAM_REACH = TRAM_TRACK + 0.72;
 /** Trams take a corner in a curve that starts this far before it (m), where the street turns more than this (its cosine). */

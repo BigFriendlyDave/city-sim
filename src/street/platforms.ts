@@ -8,8 +8,8 @@ import type { World } from './greenery';
 import { uncut } from './ground';
 import type { ScenePlatform } from './types';
 
-/** A platform's edge and its back, from the middle of the track, and its top above the line's own height (m). */
-export const PLATFORM = { near: 1.75, far: 4.75, top: 1.05 } as const;
+/** A platform's edge and its back, from the middle of the line, and its top above the line's own height (m). */
+export const PLATFORM = { near: 3.45, far: 6.45, top: 1.05 } as const;
 /** Its length, the longest that there is room for, and how far from the station's middle it starts: clear of the canopy (m). */
 const LENGTHS = [60, 45, 30, 20], GAPS = [6, 10, 16, 24];
 /** At each end it slopes down to the ground (m). */
@@ -52,7 +52,7 @@ function build(w: World, node: { id: number; station: { name: string } }): Scene
         const s = gap + (k * length) / n, { pt, dir } = pointAtChainage(pts, s);
         const at = (off: number): Vec2 => ({ x: pt.x - dir.y * off, y: pt.y + dir.x * off });
         const bed = Math.max(uncut(city, pt), uncut(city, at(RAIL_BED)), uncut(city, at(-RAIL_BED)));
-        const own = [PLATFORM.near, 2.75, 3.75, PLATFORM.far].map((o) => at(o * side)), land = own.map((p) => uncut(city, p));
+        const own = [PLATFORM.near, 4.45, 5.45, PLATFORM.far].map((o) => at(o * side)), land = own.map((p) => uncut(city, p));
         if (dipAt(city, e, back ? total - s : s) > 0.02 || Math.max(...land) > bed + ABOVE || Math.min(...land) < bed - BELOW || !own.every((p) => free(w, e, p))) { ok = false; break; }
         line.push(pt); z.push(bed); foot.push(Math.min(...land));
       }

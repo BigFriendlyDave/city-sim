@@ -4,7 +4,7 @@ import type { Vec2 } from '../core/geom';
 import { deriveSeed, makeRng } from '../core/rng';
 import type { City, TransitRoute, TransitStop } from '../model/types';
 import { platformOf } from './platforms';
-import { TRAM_TRACK, rounded, worldOf } from './scene';
+import { RAIL_TRACK, TRAM_TRACK, rounded, worldOf } from './scene';
 
 /**
  * What runs: so many sections of a length, end to end, `side` to the left of the line's middle; it waits this long at
@@ -12,7 +12,7 @@ import { TRAM_TRACK, rounded, worldOf } from './scene';
  */
 export const KIND = {
   tram: { sections: 3, length: 7, side: TRAM_TRACK, wait: 15 },
-  rail: { sections: 3, length: 17, side: 0, wait: 25 },
+  rail: { sections: 3, length: 17, side: RAIL_TRACK, wait: 25 },
 } as const;
 export type Kind = keyof typeof KIND;
 const halfOf = (k: Kind): number => (KIND[k].sections * KIND[k].length) / 2;

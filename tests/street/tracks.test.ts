@@ -7,8 +7,8 @@ import { sceneToObject } from '../../src/map/street3d';
 import { FINE, cutAt, dipAt, dipsOf } from '../../src/street/cuttings';
 import { crossings } from '../../src/map/tracks3d';
 import type { City } from '../../src/model/types';
-import { buildScene } from '../../src/street/scene';
-import type { Scene, SceneRoad } from '../../src/street/types';
+import { RAIL_TRACK, buildScene } from '../../src/street/scene';
+import type { Scene, SceneLine, SceneRoad } from '../../src/street/types';
 
 /** A bridge's height at p. */
 const deckHeightAt = (r: SceneRoad, p: Vec2): number => {
@@ -153,5 +153,23 @@ describe('the railway', () => {
     }
     expect(dips).toBeGreaterThan(20);
     expect(cells).toBeGreaterThan(200);
+  });
+});
+
+describe('the second track', () => {
+  it('lies beside the first, four rails in all, and a path over both has boards that follow it', () => {
+    const pts = [{ x: 0, y: 0 }, { x: 60, y: 0 }], flat = [5, 5];
+    const l: SceneLine = { kind: 'rail', pts, z: flat, sides: { left: flat, right: flat } };
+    const slant: SceneRoad = { pts: [{ x: 26, y: -8 }, { x: 34, y: 8 }], z: flat, left: flat, right: flat, width: 2, pavement: 0, cls: 'footpath', bridge: false, name: null } as never;
+    const s: Scene = { ...rails[0], buildings: [], water: [], trees: [], markers: [], platforms: [], centre: { x: 30, y: 0 }, lines: [l], roads: [slant] };
+    const root = sceneToObject(THREE, s), steel = part(root, 'rails')!, boards = part(root, 'boards')!;
+    const at = new Set<number>(), p = steel.geometry.getAttribute('position');
+    for (let i = 0; i < p.count; i++) at.add(Math.round(p.getZ(i) * 100) / 100);
+    expect(at.size).toBe(8);
+    for (const z of at) expect(Math.min(...[1, -1].map((k) => Math.abs(Math.abs(z - k * RAIL_TRACK) - 0.7525)))).toBeLessThan(0.05);
+    const b = boards.geometry.getAttribute('position');
+    let out = 0;
+    for (let i = 0; i < b.count; i++) out = Math.max(out, projectToPolyline(slant.pts, { x: b.getX(i), y: b.getZ(i) }).dist);
+    expect(out).toBeLessThan(slant.width / 2 + 0.3);
   });
 });

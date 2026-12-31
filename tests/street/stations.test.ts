@@ -15,7 +15,7 @@ const walls = (p: Vec2, ring: Vec2[]): number => (pointInPolygon(p, ring) ? 0 : 
 /** Points over a platform, from its edge to its back. */
 const over = (f: ScenePlatform): Vec2[] => f.pts.flatMap((p, i) => {
   const a = f.pts[Math.max(0, i - 1)], b = f.pts[Math.min(f.pts.length - 1, i + 1)], l = dist(a, b);
-  return [PLATFORM.near + 0.1, 3, PLATFORM.far].map((o) => ({ x: p.x - ((b.y - a.y) / l) * o * f.side, y: p.y + ((b.x - a.x) / l) * o * f.side }));
+  return [PLATFORM.near + 0.1, 5, PLATFORM.far].map((o) => ({ x: p.x - ((b.y - a.y) / l) * o * f.side, y: p.y + ((b.x - a.x) / l) * o * f.side }));
 });
 
 describe('station platforms', () => {
@@ -31,7 +31,7 @@ describe('station platforms', () => {
       for (const p of over(f)) {
         for (const b of s.buildings) expect(walls(p, b.footprint), n.station.name).toBeGreaterThan(0.4);
         for (const r of s.roads) expect(projectToPolyline(r.pts, p).dist, n.station.name).toBeGreaterThan(r.width / 2 + r.pavement + 0.3);
-        for (const l of s.lines) if (l.kind === 'rail') expect(projectToPolyline(l.pts, p).dist, n.station.name).toBeGreaterThan(1.6);
+        for (const l of s.lines) if (l.kind === 'rail') expect(projectToPolyline(l.pts, p).dist, n.station.name).toBeGreaterThan(3.3);
         for (const t of [...s.trees, ...s.lamps, ...s.bins, ...s.benches]) expect(dist(t.at, p), n.station.name).toBeGreaterThan(0.5);
         for (const w of s.water) expect(pointInPolygon(p, w.polygon)).toBe(false);
         for (const w of s.fences) expect(projectToPolyline(w.pts, p).dist, n.station.name).toBeGreaterThan(0.2);

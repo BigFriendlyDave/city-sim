@@ -11,7 +11,7 @@ import type { Kit } from './textures';
 /** How far a parapet stands above the road and how thick it is, and how far the deck goes down below it (m). */
 const HIGH = 1.05, THICK = 0.25, DECK = 0.8;
 /** Half the width of a railway bridge (m). */
-const RAIL_HALF = 2.7;
+const RAIL_HALF = 4.4;
 /** A road within this height of a bridge's meets it, and its way through is left open; others pass over or under (m). */
 const SAME_LEVEL = 2;
 

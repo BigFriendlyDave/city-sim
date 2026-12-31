@@ -2,7 +2,7 @@
 import type * as ThreeNs from 'three';
 import { projectToPolyline } from '../core/geom';
 import type { Vec2 } from '../core/geom';
-import { RAIL_BED, RAIL_FOOT, ROAD_LIFT, TRAM_REACH, TRAM_TRACK } from '../street/scene';
+import { RAIL_BED, RAIL_FOOT, RAIL_TRACK, ROAD_LIFT, TRAM_REACH, TRAM_TRACK } from '../street/scene';
 import type { Scene, SceneLine } from '../street/types';
 import { Builder, ribbon } from './roads3d';
 import type { Square } from './roads3d';
@@ -18,9 +18,11 @@ const SLEEPER_GAP = 0.65, SLEEPER_LONG = 2.5, SLEEPER_WIDE = 0.25;
 /** Sleepers further than this from the middle of the scene are not told from the stones (m). */
 const SLEEPERS_TO = 150;
 /** A crossing's boards reach this far to each side, and its ramps down to the path further still (m). */
-const BOARDS = 1.5, RAMP = 2.9, PLANK = 0.24, SPLIT = 0.02;
+const BOARDS = RAIL_TRACK + 1.5, RAMP = BOARDS + 1.4, PLANK = 0.24, SPLIT = 0.02;
 /** However slantwise a path crosses, its boards are no longer than this along the track (m). */
 const LONGEST = 7;
+/** Nor do they lean along it further than this for each metre across. */
+const LEAN = 1;
 /** A tram track's paving, half its width; its rails, and the groove beside each (m). */
 const SETTS = 1, TRAM_RAIL = 0.06, GROOVE = 0.05;
 const TRAM_LIFT = ROAD_LIFT + 0.02;
@@ -41,18 +43,20 @@ export function decked(scene: Pick<Scene, 'roads'>, l: SceneLine): ((p: Vec2, wi
   return (p, within = 0) => decks.some((r) => projectToPolyline(r.pts, p).dist < r.width / 2 + r.pavement + within);
 }
 
-interface Crossing { at: Vec2; dir: Vec2; z: number; half: number; sides: [number, number] }
+/** `lean` is how far along the line the path has got for each metre to the left. */
+interface Crossing { at: Vec2; dir: Vec2; z: number; half: number; lean: number; sides: [number, number] }
 /** Where footpaths cross a railway line or end on it. */
 export function crossings(scene: Pick<Scene, 'roads' | 'lines'>, l: SceneLine): Crossing[] {
   const out: Crossing[] = [];
   const add = (at: Vec2, i: number, t: number, path: Vec2, width: number): void => {
     const a = l.pts[i - 1], b = l.pts[i], len = Math.hypot(b.x - a.x, b.y - a.y) || 1, dir = { x: (b.x - a.x) / len, y: (b.y - a.y) / len };
-    const sin = Math.abs(dir.x * path.y - dir.y * path.x) / (Math.hypot(path.x, path.y) || 1);
+    const over = dir.x * path.y - dir.y * path.x, sin = Math.abs(over) / (Math.hypot(path.x, path.y) || 1);
+    const lean = Math.max(-LEAN, Math.min(LEAN, (dir.x * path.x + dir.y * path.y) / over));
     const half = Math.min(LONGEST, width / Math.max(sin, 0.2)) / 2;
     const old = out.find((c) => Math.hypot(c.at.x - at.x, c.at.y - at.y) < c.half + half);
     if (old) { old.half = Math.max(old.half, half); return; }
     const z = (list: number[]): number => list[i - 1] + (list[i] - list[i - 1]) * t;
-    out.push({ at, dir, z: z(l.z), half, sides: l.sides ? [z(l.sides.left), z(l.sides.right)] : [z(l.z), z(l.z)] });
+    out.push({ at, dir, z: z(l.z), half, lean, sides: l.sides ? [z(l.sides.left), z(l.sides.right)] : [z(l.z), z(l.z)] });
   };
   for (const r of scene.roads) {
     if (r.cls !== 'footpath' || r.bridge) continue;
@@ -104,8 +108,8 @@ export function trackMeshes(THREE: Three, kit: Kit, scene: Scene, sq: Square): T
     const down = (z: number[]): number[] => z.map((h) => h - BED_TOP - 0.1);
     ribbon(stones, 0, l.pts, sq, RAIL_BED, l.z, RAIL_FOOT, down(sides.left), BED_TOP, cut);
     ribbon(stones, 0, l.pts, sq, -RAIL_FOOT, down(sides.right), -RAIL_BED, l.z, BED_TOP, cut);
-    for (const s of [1, -1]) {
-      const a = s * RAIL_AT - RAIL_W / 2, b = a + RAIL_W;
+    for (const track of [RAIL_TRACK, -RAIL_TRACK]) for (const s of [1, -1]) {
+      const a = track + s * RAIL_AT - RAIL_W / 2, b = a + RAIL_W;
       ribbon(steel, 0, l.pts, sq, a, l.z, b, l.z, RAIL_TOP, cut);
       for (const x of [a, b]) ribbon(rust, 0, l.pts, sq, x, l.z, x, l.z, BED_TOP, cut, RAIL_TOP - BED_TOP);
     }
@@ -115,8 +119,8 @@ export function trackMeshes(THREE: Three, kit: Kit, scene: Scene, sq: Square): T
       s0 += len;
       if (len < 1e-6) continue;
       const dx = (b.x - a.x) / len, dy = (b.y - a.y) / len;
-      for (let k = Math.ceil(start / SLEEPER_GAP); k * SLEEPER_GAP < s0; k++) {
-        const t = k * SLEEPER_GAP - start, p = { x: a.x + dx * t, y: a.y + dy * t };
+      for (let k = Math.ceil(start / SLEEPER_GAP); k * SLEEPER_GAP < s0; k++) for (const track of [RAIL_TRACK, -RAIL_TRACK]) {
+        const t = k * SLEEPER_GAP - start, p = { x: a.x + dx * t - dy * track, y: a.y + dy * t + dx * track };
         if (Math.hypot(p.x - scene.centre.x, p.y - scene.centre.y) > SLEEPERS_TO || cut?.(p, SLEEPER_WIDE)) continue;
         const z = l.z[i - 1] + ((l.z[i] - l.z[i - 1]) * t) / len;
         const v = (f: number, r: number, h: number): number => sleepers.vert(p.x + (dx * f * SLEEPER_WIDE - dy * r * SLEEPER_LONG) / 2, p.y + (dy * f * SLEEPER_WIDE + dx * r * SLEEPER_LONG) / 2, z + h);
@@ -127,13 +131,14 @@ export function trackMeshes(THREE: Three, kit: Kit, scene: Scene, sq: Square): T
     for (const c of crossings(scene, l)) {
       if (cut?.(c.at)) continue;
       const strip = (b: Builder, o0: number, z0: number, o1: number, z1: number): void => {
-        const v = (f: number, off: number, z: number): number => { const x = c.at.x + c.dir.x * f * c.half - c.dir.y * off, y = c.at.y + c.dir.y * f * c.half + c.dir.x * off; return b.vert(x, y, z, f * c.half, off); };
+        const v = (f: number, off: number, z: number): number => { const u = f * c.half + c.lean * off, x = c.at.x + c.dir.x * u - c.dir.y * off, y = c.at.y + c.dir.y * u + c.dir.x * off; return b.vert(x, y, z, f * c.half, off); };
         b.quad(0, v(-1, o0, z0), v(1, o0, z0), v(1, o1, z1), v(-1, o1, z1));
         // its ends go down into the stones
         for (const f of [-1, 1]) b.quad(0, v(f, o0, Math.min(z0, c.z)), v(f, o1, Math.min(z1, c.z)), v(f, o1, z1), v(f, o0, z0));
       };
       const top = c.z + BOARD_TOP, outer = RAIL_AT + RAIL_W / 2, inner = RAIL_AT - RAIL_W;
-      for (const [from, to] of [[-inner, inner], [outer, BOARDS], [-BOARDS, -outer]]) {
+      const T = RAIL_TRACK;
+      for (const [from, to] of [[-BOARDS, -T - outer], [-T - inner, -T + inner], [-T + outer, T - outer], [T - inner, T + inner], [T + outer, BOARDS]]) {
         const n = Math.max(1, Math.round((to - from) / PLANK)), w = (to - from) / n;
         for (let k = 0; k < n; k++) strip(boards, from + k * w + SPLIT / 2, top, from + (k + 1) * w - SPLIT / 2, top);
       }

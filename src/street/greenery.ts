@@ -36,7 +36,7 @@ const FIELD_EDGE = 8;
 const CLEAR = 2;
 /** And this clear of the way into a station: its door and the ground before it, or the station on the line. */
 const DOORWAY_CLEAR = 3, DOORWAY_AHEAD = 12, STATION_CLEAR = 6;
-const HALF_TRACK = { rail: 1.2, tram: 0.7 } as const;
+const HALF_TRACK = { rail: 2.9, tram: 0.7 } as const;
 
 /** A garden fence runs this far behind the pavement. */
 const BEHIND = 0.4;

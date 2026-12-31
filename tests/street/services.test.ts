@@ -175,7 +175,7 @@ describe('where the trains are', () => {
   });
 
   it('are drawn on the rails, below a bridge and not faded for someone on it, and through nobody', () => {
-    const v = trainServices(city)[0], view = makeTrams(THREE, makeKit(THREE), city), s0 = v.stops[1], p = placeOn(v, s0.s + 120).at;
+    const v = trainServices(city)[0], view = makeTrams(THREE, makeKit(THREE), city), s0 = v.stops[1], m = placeOn(v, s0.s + 120), p = { x: m.at.x + m.dir.y * KIND.rail.side, y: m.at.y - m.dir.x * KIND.rail.side };
     const s = buildScene(city, { pos: p }, 250);
     view.street(s);
     let t = 0;
@@ -190,7 +190,7 @@ describe('where the trains are', () => {
     const rails = s.lines.filter((l) => l.kind === 'rail');
     for (const g of view.all.children) if (g.visible) {
       const q = { x: g.position.x, y: g.position.z }, l = rails.map((k) => ({ k, d: projectToPolyline(k.pts, q).dist })).sort((a, b) => a.d - b.d)[0];
-      expect(l.d).toBeLessThan(1);
+      expect(Math.abs(l.d - KIND.rail.side)).toBeLessThan(0.3); // on its own track
       const i = l.k.pts.reduce((best, x, j) => (dist(x, q) < dist(l.k.pts[best], q) ? j : best), 0);
       expect(Math.abs(g.position.y - l.k.z[i] - 0.34)).toBeLessThan(0.7);
     }

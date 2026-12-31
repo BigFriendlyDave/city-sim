@@ -4,7 +4,7 @@ import type * as ThreeNs from 'three';
 import { projectToPolyline } from '../core/geom';
 import type { Vec2 } from '../core/geom';
 import { DOOR_W, frontNormal, loadingWidth } from '../street/looks';
-import { PAVEMENT_LIFT, ROAD_LIFT, TRAM_REACH } from '../street/scene';
+import { PAVEMENT_LIFT, RAIL_TRACK, ROAD_LIFT, TRAM_REACH } from '../street/scene';
 import type { Scene, SceneCar, SceneBuilding, SceneFence, SceneTree } from '../street/types';
 import { offsetLine } from '../street/offset';
 import { carMeshes, furnitureMeshes } from './furniture3d';
@@ -229,7 +229,7 @@ function buildingMesh(THREE: Three, kit: Kit, hold: Hold, bd: SceneBuilding): Th
 }
 
 const MARKER: Record<string, { size: [number, number, number]; colour: string }> = {
-  station: { size: [8, 0.4, 6], colour: '#8c8f96' },
+  station: { size: [8, 0.4, 9.2], colour: '#8c8f96' },
   tram_stop: { size: [0.12, 3, 0.12], colour: '#b8452f' },
   bus_stop: { size: [0.12, 3, 0.12], colour: '#2f6fb8' },
   street_sign: { size: [0.08, 2.4, 0.08], colour: '#5a5f66' },
@@ -371,12 +371,12 @@ function fenceMeshes(THREE: Three, kit: Kit, fences: SceneFence[], origin: Vec2)
   return out;
 }
 
-/** A surface station's marker is a canopy this high (m) on posts: its node is on the track, and is walked through. */
-const CANOPY_AT = 3.2, CANOPY_POST = 0.2;
+/** A surface station's marker is a canopy this high (m) on posts: its node is between the tracks, and trains go through it. */
+const CANOPY_AT = 4.6, CANOPY_POST = 0.2;
 /** No centre line is painted within this of the middle of a tram street (m). */
 const TRAM_MIDDLE = 0.7;
 /** Half the drawn width (m) of a railway or tram line. */
-const HALF_LINE = { rail: 1.2, tram: TRAM_REACH } as const;
+const HALF_LINE = { rail: RAIL_TRACK + 1.2, tram: TRAM_REACH } as const;
 
 /**
  * A station canopy's heading (along its track, from +x towards +y) and its posts, in its own axes. Each corner's post

@@ -390,8 +390,8 @@ describe('station entrances', () => {
       else central++;
       for (const p of posts) {
         const q = { x: p.x, y: p.z };
-        expect(dist(q, nd), nd.station.name).toBeLessThan(5);
-        for (const l of s.lines) expect(projectToPolyline(l.pts, q).dist, `${nd.station.name}: ${l.kind}`).toBeGreaterThan(l.kind === 'rail' ? 1.3 : 0.8);
+        expect(dist(q, nd), nd.station.name).toBeLessThan(6.2);
+        for (const l of s.lines) expect(projectToPolyline(l.pts, q).dist, `${nd.station.name}: ${l.kind}`).toBeGreaterThan(l.kind === 'rail' ? 3 : 0.8);
         for (const e of s.roads) expect(projectToPolyline(e.pts, q).dist, `${nd.station.name}: road`).toBeGreaterThan(e.width / 2 + e.pavement + 0.1);
       }
       // its long side lies along one of the lines through the node

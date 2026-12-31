@@ -6,6 +6,7 @@ import { deriveSeed, makeRng } from '../core/rng';
 import { SpatialGrid } from '../core/spatial';
 import type { City, GEdge, Plot, RailEdge } from '../model/types';
 import { fences } from './greenery';
+import { RAIL_TRACK } from './cuttings';
 import type { World } from './greenery';
 import { frontNormal } from './looks';
 import type { SceneBuilding, SceneCar } from './types';
@@ -134,7 +135,7 @@ const nearTrack = (w: World, c: Cache, p: Vec2, tram: number, rail: number): boo
 function lampFits(w: World, c: Cache, e: GEdge, p: Vec2, inside = LAMP_IN - 0.05): boolean {
   for (const { o, d } of others(w, c, e, p, 20)) if (d < o.width / 2 + LAMP_ROAD) return false;
   if (toLine(p, e.pts) < e.width / 2 + inside) return false; // inside a bend
-  if (nearTrack(w, c, p, 0.7 + LAMP_TRACK, 1.2 + LAMP_TRACK)) return false;
+  if (nearTrack(w, c, p, 0.7 + LAMP_TRACK, RAIL_TRACK + 1.2 + LAMP_TRACK)) return false;
   for (const { a, b } of c.ways.query(around(p, LAMP_WAY))) if (toLine(p, [a, b]) < LAMP_WAY) return false;
   for (const q of w.plots.query(around(p, 12))) {
     if (toPolygon(p, q.footprint) < LAMP_WALL) return false;
