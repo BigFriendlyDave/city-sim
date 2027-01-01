@@ -1,0 +1,31 @@
+# Stations below the street
+
+**Why.** At Finfield Central (seed 1) Finfield Street crosses the railway 8 m from the station's middle, both at ground level: the platforms look as if
+they lie on the street, and the front of a standing train is inside the road. In 12 cities 45 stations have a street over the tracks within 72 m of their
+middle at track level. Cuttings exist already (`src/street/cuttings.ts`) but none comes within 45 m of a station.
+
+## Approaches
+1. **Dig the railway down (picked).** The street stays as it is, which is already drawn as a bridge, and the tracks and platforms lie in a cutting under
+   it. Uses the cuttings that there are. Measured room: 34 of the 45, Finfield among them.
+2. Raise the railway on arches. Streets, drawn as bridges now, would have to come down, and the long ramps would block level streets further along.
+3. Move the platforms away from the bridge. Trains would no longer hide, but the station would still be level with its street. Kept as the fallback.
+
+## Design
+- A sunken station's tracks and platforms are level about 5.5 m below the street for some 72 m each way along every line, then come back up over 45 to 110 m. All
+  the lines at a station go down together. Steep stone walls line the platforms, grass banks the rest, with a railing along the top.
+- The street crosses on its bridge, with the railway open to both sides of it. The pavement keeps its parapet, with a gap at each stair.
+- Stairs go down from the street to every platform. The name, clocks and boards are on the platforms; the canopy covers part of each platform and no longer the road.
+- People use the stairs, so platforms across the line can be reached from the street over the bridge, and fewer stand empty.
+- Trains, wires, masts and the view from the train side follow the lower tracks. You can walk down in street view.
+- Where there is no room (11 of 45) the platforms and the stopping place move along the line clear of the street where they can, so that no train stands inside a road.
+- Not changed: the city, journeys, times, residents, saves, big arched stations, underground stations. Only what is drawn.
+
+## Steps (stop and report after each)
+1. The cutting, tracks, trains and platforms below the street.
+2. Stairs, walls and railings, canopy, and walking down.
+3. People on the stairs, and the stations without room.
+4. Speed, full tests, final review.
+
+## Checks
+At every such station in several cities: no part of a standing train within a road or the ground; at least 4.8 m from rail to bridge; no building, level street or
+water cut into; every platform that is served has stairs from a street; the heights of ground, platforms and trains agree.
