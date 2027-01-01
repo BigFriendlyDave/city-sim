@@ -12,7 +12,7 @@ import { addStairs } from './sunken';
 import { riseAt, shareCuttings } from './cuttings';
 import { inShape } from './near';
 import { FRONT, PITCH, ROOF, TRACKS, WALL, entranceOf, frontAt, halfWide, hallGate, hallPlan, hallPoint, hallWays, stairReach } from './hall';
-import { PLATFORM } from './platforms';
+import { PLATFORM } from './platformsize';
 
 /** Half the length of the tracks beside the platforms (m). */
 const HALL = TRACKS;

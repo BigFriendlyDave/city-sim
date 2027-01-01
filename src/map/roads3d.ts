@@ -2,7 +2,7 @@
 import type * as ThreeNs from 'three';
 import { dist, projectToPolyline } from '../core/geom';
 import type { Vec2 } from '../core/geom';
-import { offsetRoad } from '../street/offset';
+import { furtherOut, offsetRoad } from '../street/offset';
 import type { Ends } from '../street/offset';
 import { ROAD_LIFT } from '../street/scene';
 import type { Scene } from '../street/types';
@@ -113,12 +113,13 @@ interface Span { a0: Vec2; b0: Vec2; a1: Vec2; b1: Vec2; z0: [number, number]; z
  * Adds a ribbon along a polyline (clipped to the square) between the side offsets `off0` and `off1` (+ is left), mitred
  * at the bends, each side at its own per-point height, all `lift` above it, and the `off1` side `rise` higher still (a
  * kerb's face, where the two offsets are the same). `cut` says where another carriageway is: the ribbon stops at its
- * edge. UVs are metres: u along the polyline from its start, v across it (up it, on a face).
+ * edge. `wide` moves each side further to the left per point, `by` times `k0` or `k1`. UVs are metres: u along the polyline from its start, v across it (up it, on a face).
  */
-export function ribbon(b: Builder, g: number, pts: Vec2[], sq: Square, off0: number, z0: number[], off1: number, z1: number[], lift: number, cut?: (p: Vec2, within?: number) => boolean, rise = 0, ends?: Ends): void {
+export function ribbon(b: Builder, g: number, pts: Vec2[], sq: Square, off0: number, z0: number[], off1: number, z1: number[], lift: number, cut?: (p: Vec2, within?: number) => boolean, rise = 0, ends?: Ends, wide?: { by: number[]; k0: number; k1: number }): void {
   const cl = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
-  const face = off0 === off1, wide = face ? rise : Math.abs(off1 - off0);
-  const side0 = offsetRoad(pts, off0, ends), side1 = offsetRoad(pts, off1, ends);
+  const face = off0 === off1, across = face ? rise : Math.abs(off1 - off0);
+  let side0 = offsetRoad(pts, off0, ends), side1 = offsetRoad(pts, off1, ends);
+  if (wide) { side0 = furtherOut(pts, side0, wide.by, wide.k0); side1 = furtherOut(pts, side1, wide.by, wide.k1); }
   const clamped = (p: Vec2): Vec2 => ({ x: cl(p.x, sq.x0, sq.x1), y: cl(p.y, sq.y0, sq.y1) });
   /** Draws the part of a span between the shares `from` and `to` of its length. */
   const draw = (sp: Span, from: number, to: number): void => {
@@ -128,7 +129,7 @@ export function ribbon(b: Builder, g: number, pts: Vec2[], sq: Square, off0: num
     const vert = (u: number, w: number): number => {
       const s = share(u), p = spot(u, w);
       const za = sp.z0[0] + (sp.z0[1] - sp.z0[0]) * s, zb = sp.z1[0] + (sp.z1[1] - sp.z1[0]) * s;
-      return b.vert(p.x, p.y, za + (zb - za) * w + rise * w + lift, sp.u[0] + (sp.u[1] - sp.u[0]) * s, w * wide);
+      return b.vert(p.x, p.y, za + (zb - za) * w + rise * w + lift, sp.u[0] + (sp.u[1] - sp.u[0]) * s, w * across);
     };
     const quad = (q: [number, number][]): void => {
       const [q0, q1, q2, q3] = q.map(([u, w]) => vert(u, w));

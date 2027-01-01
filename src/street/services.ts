@@ -6,7 +6,8 @@ import type { City, RailNode, TransitRoute, TransitStop } from '../model/types';
 import { crossoversOf } from './crossovers';
 import type { Crossover } from './crossovers';
 import { addChanges } from './empties';
-import { platformsOf, wayOf } from './platforms';
+import { islandOf } from './islands';
+import { platformsOf, standOf } from './platforms';
 import { KIND, at, middle, placeOn, rideOf, runningOn } from './running';
 import type { Kind, Service } from './running';
 import { rounded, worldOf } from './scene';
@@ -42,7 +43,7 @@ const caches = new WeakMap<City, Service[]>(), railways = new WeakMap<City, Serv
 function besidePlatform(city: City, stop: TransitStop, pts: Vec2[], along: number[], node: number): number {
   let best = along[node];
   for (const f of stop.railNode === undefined ? [] : platformsOf(worldOf(city), stop.railNode)) {
-    const mid = f.pts[Math.floor(f.pts.length / 2)], way = wayOf(f);
+    const { mid, way } = standOf(f);
     let near = 1;
     for (let i = 1; i < pts.length; i++) {
       if (along[i] < along[node] - 120 || along[i - 1] > along[node] + 120) continue;
@@ -86,7 +87,7 @@ function serviceOf(city: City, r: TransitRoute, way: 1 | -1): Service {
   const along = [0];
   for (let i = 1; i < pts.length; i++) along.push(along[i - 1] + dist(pts[i - 1], pts[i]));
   const total = along[along.length - 1], places = new Map(city.transit!.stops.map((s) => [s.id, s])), halls = hallsOf(city);
-  const stops: Service['stops'] = [];
+  const stops: Service['stops'] = [], islands: NonNullable<Service['islands']> = [];
   let i = 0;
   ids.forEach((id, k) => {
     // the first place from here on where the line comes to the stop: it may pass the same junction again later
@@ -97,6 +98,8 @@ function serviceOf(city: City, r: TransitRoute, way: 1 | -1): Service {
       else if (dist(pts[best], at) < 12 && along[j] - along[best] > 40) break;
     }
     i = best;
+    const node = stop.railNode === undefined ? undefined : city.rail.nodes.find((n) => n.id === stop.railNode), island = node && islandOf(worldOf(city), node);
+    if (kind === 'rail' && island) islands.push({ at: along[best], full: island.full });
     const beside = kind === 'rail' ? besidePlatform(city, places.get(id)!, pts, along, best) : along[best] - SHORT - HALF;
     const s = Math.max(HALF, Math.min(total - HALF, beside)), ride = k ? minutes[k - 1] * 60 : 0;
     const wait = Math.min(KIND[kind].wait, k ? ride / 4 : KIND[kind].wait);
@@ -105,7 +108,7 @@ function serviceOf(city: City, r: TransitRoute, way: 1 | -1): Service {
     const from = !k ? 0 : kind === 'tram' ? stops[k - 1].from + ride : stops[k - 1].till + rideOf(far);
     stops.push({ s: stand, from, till: from + (kind === 'tram' ? wait : KIND.rail.wait) });
   });
-  return { id: `${r.id}${way > 0 ? '>' : '<'}`, kind, route: r, way, to: places.get(ids[ids.length - 1])!.name, pts, along, stops, every: r.headway * 60, phase: 0, track: kind === 'rail' ? piecesOf(city, pts) : null };
+  return { id: `${r.id}${way > 0 ? '>' : '<'}`, kind, route: r, way, to: places.get(ids[ids.length - 1])!.name, pts, along, stops, every: r.headway * 60, phase: 0, track: kind === 'rail' ? piecesOf(city, pts) : null, ...(islands.length ? { islands } : {}) };
 }
 
 /** Every tram service, timed so that routes keep out of each other's way. */

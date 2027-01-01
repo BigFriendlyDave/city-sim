@@ -1,0 +1,28 @@
+# Island platforms, and the stations that are cut off
+
+## Why
+
+The user: to save space, one platform between the two tracks, with a single way on to it. And a few stations have no way in from the street.
+
+## Approaches
+
+1. Only where a platform is missing: one or two in a city.
+2. Wherever a line ends and there is room (chosen). People walk on past the buffers, so they need no footbridge.
+3. Everywhere: stations on the way would need a bridge still, and most of the new footbridges would go.
+
+## Steps
+
+1. Spread the tracks and build the platforms. 2. Passengers and the viewer on them. 3. Ways in to the stations that are cut off: long paths
+are walked, and paths that cross the line stay on one side of it where there is room. 4. Speed, full tests, review.
+
+## As built, step 1
+
+- `src/street/islands.ts` finds the place: `islandOf` a station, `wideBy` how much further out an edge's tracks are at a point. Everything
+  that has to do with the tracks asks that: trains (`outAt`), rails, wires, masts, trees, fences, lamps.
+- An island is two platforms back to back, each as one beside a line on its own track's side, so that doors, boards and riders need no
+  rules of their own. Its roof, in place of the canopy over the line, is on posts down its middle.
+- 41 of the 52 stations in 7 cities where a line ends have one, 3 to 7 in a city. At the others a path runs where it would be, or the
+  railway runs along the edge of the map. Corcross in city 22, on the way, has none: its path comes to the line where the platform would be,
+  and so it is at every station on the way. They are left as they were.
+- The ends of lines are at the edge of the map. Trains came into being and went there; where there is an island they now turn round,
+  as at the big stations, as often as before.

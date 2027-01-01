@@ -4,11 +4,12 @@ import { polylineLength, projectToPolyline } from '../core/geom';
 import type { City } from '../model/types';
 import type { World } from './greenery';
 import { ROOF, TRACKS } from './hall';
+import { RAMP, islandOf } from './islands';
 import { SLOPE, platformsOf } from './platforms';
 
 /** From one track to the other takes this long along them, and starts this far from the platforms or the roof (m). */
 const LONG = 30, CLEAR = 4;
-/** At the edge of the map a line runs on out of the city: nothing turns round this near it (m). */
+/** At the edge of the map a line runs on out of the city: nothing turns round this near it, but at an island (m). */
 const OUT = 200;
 
 /** Between `from` and `to` metres from the end of an edge at a station `node`; `back`: that is the edge's last point. */
@@ -33,7 +34,14 @@ export function crossoversOf(w: World): Crossover[] {
       continue;
     }
     const here = city.rail.edges.filter((e) => e.a === n.id || e.b === n.id), e = here[0];
-    if (here.length !== 1 || e.a === e.b || e.bridge || e.tunnel || Math.min(n.x, n.y, city.size - n.x, city.size - n.y) < OUT) continue;
+    if (here.length !== 1 || e.a === e.b || e.bridge || e.tunnel) continue;
+    const island = islandOf(w, n);
+    if (island) {
+      const from = island.full + RAMP + CLEAR;
+      out.push({ node: n.id, edge: e.id, from, to: from + LONG, back: island.back, hall: false });
+      continue;
+    }
+    if (Math.min(n.x, n.y, city.size - n.x, city.size - n.y) < OUT) continue;
     const back = e.a !== n.id, pts = back ? [...e.pts].reverse() : e.pts, platforms = platformsOf(w, n.id);
     // one for each track
     if (platforms.length < 2) continue;

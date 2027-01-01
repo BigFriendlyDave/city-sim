@@ -3,7 +3,7 @@
 import type * as ThreeNs from 'three';
 import { projectToPolyline } from '../core/geom';
 import type { Vec2 } from '../core/geom';
-import { offsetRoad } from '../street/offset';
+import { furtherOut, offsetRoad } from '../street/offset';
 import { WALL } from '../street/hall';
 import { RAIL_TRACK, TRAM_TRACK } from '../street/scene';
 import type { Scene, SceneLine } from '../street/types';
@@ -11,7 +11,7 @@ import { RIB, RISE, SPRING } from './hall3d';
 import type { Square } from './roads3d';
 import type { Three } from './street3d';
 import type { Kit } from './textures';
-import { decked, joins, undrawn } from './tracks3d';
+import { decked, joins, laid, undrawn } from './tracks3d';
 
 /** The wire over a track, what holds it, and a pole's top, above the road (m). */
 export const WIRE = 5.6;
@@ -77,8 +77,10 @@ export function wireMeshes(THREE: Three, kit: Kit, scene: Scene, sq: Square): Th
   }
   /** Bars from one point to another, and how thick. */
   const bars: [Vec2, number, Vec2, number, number][] = [], masts = scene.masts ?? [];
-  for (const l of scene.lines) {
-    if (l.kind !== 'rail') continue;
+  for (const whole of scene.lines) {
+    if (whole.kind !== 'rail') continue;
+    const l = laid(whole);
+    if (l.pts.length < 2) continue;
     const cut = decked(scene, l), { wire, cable } = railWires(scene, l);
     // over the way from one track to the other too, as high as the line's own
     for (const j of joins(l)) {
@@ -92,7 +94,7 @@ export function wireMeshes(THREE: Three, kit: Kit, scene: Scene, sq: Square): Th
       for (let i = 1; i < j.pts.length; i++) if (!cut?.(j.pts[i - 1]) && !cut?.(j.pts[i])) for (const h of [0, 1]) line(j.pts[i - 1], j.z[i - 1] + at[i - 1][h], j.pts[i], j.z[i] + at[i][h]);
     }
     for (const side of [RAIL_TRACK, -RAIL_TRACK]) {
-      const { into, out: from } = offsetRoad(l.pts, side);
+      const beside = offsetRoad(l.pts, side), { into, out: from } = l.wide ? furtherOut(l.pts, beside, l.wide, Math.sign(side)) : beside;
       let s0 = l.from ?? 0;
       for (let i = 1; i < l.pts.length; i++) {
         const a = from[i - 1], b = into[i], len = Math.hypot(l.pts[i].x - l.pts[i - 1].x, l.pts[i].y - l.pts[i - 1].y), start = s0;

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { islandOf } from '../../src/street/islands';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { generateCity } from '../../src/gen/city';
 import { relay } from '../../src/street/termini';
@@ -446,6 +447,8 @@ describe('station entrances', () => {
     for (const node of city.rail.nodes) {
       // one below the street has roofs over its platforms instead
       if (!node.station || node.station.underground || sunkBy(city, node.id) > 0) continue;
+      // nor has one with an island platform, whose roof is on that (tests/street/islands.test.ts)
+      if (islandOf(worldOf(city), node)) continue;
       stations++;
       const nd = { ...node, station: node.station };
       const s = buildScene(city, { pos: { x: nd.x, y: nd.y } }, 60);

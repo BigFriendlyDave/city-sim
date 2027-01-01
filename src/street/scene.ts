@@ -16,7 +16,7 @@ import { centreOf } from './centre';
 import { officeOf } from './office';
 import { businessesAt, DOOR_W, frontNormal, loadingWidth, lookOf } from './looks';
 import type { Look } from './looks';
-import { cornerPiece, insideOf, offsetRoad } from './offset';
+import { cornerPiece, furtherOut, insideOf, offsetRoad } from './offset';
 import type { Corner, Ends } from './offset';
 import type { Scene, SceneBuilding, SceneCar, SceneFootbridge, SceneHall, SceneLamp, SceneLine, SceneMarker, SceneMast, ScenePlatform, SceneRoad, SceneSpan, SceneSteps, SceneThing, SceneWater, Viewpoint } from './types';
 import { EYE_HEIGHT, STEP_LENGTH } from './walk';
@@ -27,6 +27,7 @@ import { STAIR, awningsOf, stairPoint, wallsOf as pitWallsOf } from './sunken';
 import { PLATFORM, onPlatform, platformsOf } from './platforms';
 import { heldOf } from './masts';
 import { footbridgeOf, underBridge } from './footbridges';
+import { SPREAD, islandOf, islandsAt, wideBy } from './islands';
 import { signOf, spansOf, stopPostOf } from './poles';
 import type { PlacedPost } from './poles';
 import { dcos, dsin } from '../core/dmath';
@@ -37,6 +38,8 @@ const ARROW_LIFT = 0.12;
 const CELL = 100;
 /** Roads and lines get a point at least this often, so their height follows rising ground. */
 const ROAD_STEP = 5;
+/** The middle of the roof over an island platform: this many of its points from the end that people come in at. */
+const ROOFED = 5;
 /** Ground inside water is cut this far below the water surface. */
 const BED = 0.5;
 /** A floor is never further than this below the building's highest corner. */
@@ -378,8 +381,8 @@ export function standOf(city: City, plot: Plot, look: Look): Pick<SceneBuilding,
 }
 
 /** The drawn ground at the points `off` metres to the side of the road (+ is left), where it is drawn. */
-function edgeHeights(pts: Vec2[], z: number[], off: number, surface: (p: Vec2) => number, ends?: Ends): number[] {
-  const { into, out } = offsetRoad(pts, off, ends);
+function edgeHeights(pts: Vec2[], z: number[], off: number, surface: (p: Vec2) => number, ends?: Ends, wide?: number[]): number[] {
+  const line = offsetRoad(pts, off, ends), { into, out } = wide ? furtherOut(pts, line, wide, Math.sign(off)) : line;
   return z.map((h, i) => (into[i] === pts[i] && off !== 0 ? h : into[i] === out[i] ? surface(into[i]) : Math.max(surface(into[i]), surface(out[i]))));
 }
 
@@ -669,9 +672,10 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
       for (let i = 1; e.pts[i - 1] !== run[0]; i++) from += dist(e.pts[i - 1], e.pts[i]);
       const along = chainages(pts).map((s) => from + s);
       const flat = pts.map((p, i) => (e.bridge ? deckAt(city, e.pts, along[i]) : uncut(city, p)));
-      const beside = (off: number): number[] => (e.bridge ? flat : edgeHeights(pts, flat, off, (p) => uncut(city, p)));
+      const islands = islandsAt(ctx.world, e), total = polylineLength(e.pts), more = along.map((s) => wideBy(ctx.world, e, s)), wide = more.some((x) => x > 0) ? more : undefined;
+      const beside = (off: number): number[] => (e.bridge ? flat : edgeHeights(pts, flat, off, (p) => uncut(city, p), undefined, wide));
       /** The ground at the foot of its bed, down in a cutting too. */
-      const foot = (off: number): number[] => (e.bridge ? flat : edgeHeights(pts, flat, off, surface).map((h, i) => (dip[i] < -0.3 ? z[i] : h)));
+      const foot = (off: number): number[] => (e.bridge ? flat : edgeHeights(pts, flat, off, surface, undefined, wide).map((h, i) => (dip[i] < -0.3 ? z[i] : h)));
       const bed = [beside(RAIL_BED), beside(-RAIL_BED)];
       const dip = along.map((s) => dipAt(city, e, s));
       // level across, on the higher side's ground
@@ -679,13 +683,13 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
       for (const m of held.masts) {
         const i = along.findIndex((s, k) => k > 0 && m.s >= along[k - 1] && m.s < s);
         if (i < 0 || dist(m.at, c) > radius) continue;
-        const line = z[i - 1] + ((z[i] - z[i - 1]) * (m.s - along[i - 1])) / (along[i] - along[i - 1]), { pt, dir } = pointAtChainage(e.pts, m.s), side = Math.sign(m.off);
-        const over = (m.both ? [side, -side] : [side]).map((k) => ({ x: pt.x - dir.y * k * RAIL_TRACK, y: pt.y + dir.x * k * RAIL_TRACK }));
+        const line = z[i - 1] + ((z[i] - z[i - 1]) * (m.s - along[i - 1])) / (along[i] - along[i - 1]), { pt, dir } = pointAtChainage(e.pts, m.s), side = Math.sign(m.off), T = RAIL_TRACK + wideBy(ctx.world, e, m.s);
+        const over = (m.both ? [side, -side] : [side]).map((k) => ({ x: pt.x - dir.y * k * T, y: pt.y + dir.x * k * T }));
         masts.push({ at: m.at, z: m.on === 'platform' ? line + PLATFORM.top : e.bridge || dipAt(city, e, m.s) < 0 ? line : surface(m.at), line, over });
       }
       const cross = crossoversOf(ctx.world).filter((x) => x.edge === e.id).map((x): [number, number] => { const l = polylineLength(e.pts); return x.back ? [l - x.to, l - x.from] : [x.from, x.to]; });
       for (const d of depotsOf(city)) if (d.edge === e.id) cross.push(d.cross);
-      lines.push({ kind: 'rail', ...(cross.length ? { cross } : {}), held: held.at, hung: held.hung, pts, z, sides: { left: foot(RAIL_FOOT), right: foot(-RAIL_FOOT) }, from, route: `${e.id}`, ...(e.bridge ? { bridge: true as const } : {}) });
+      lines.push({ kind: 'rail', ...(cross.length ? { cross } : {}), held: held.at, hung: held.hung, pts, z, sides: { left: foot(RAIL_FOOT), right: foot(-RAIL_FOOT) }, from, route: `${e.id}`, ...(wide ? { wide } : {}), ...(islands.length ? { laid: [Math.max(0, ...islands.map((i) => (i.back ? 0 : i.start))), Math.min(total, ...islands.map((i) => (i.back ? total - i.start : total)))] as [number, number] } : {}), ...(e.bridge ? { bridge: true as const } : {}) });
     }
   }
   const transit = city.transit;
@@ -741,6 +745,15 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
       const beside = (o: number): number => uncut(city, { x: at.x - dir.y * o, y: at.y + dir.x * o });
       buffers.push({ at, dir, z: nd.hall!.up?.z ?? Math.max(beside(0), beside(RAIL_BED), beside(-RAIL_BED)) });
     }
+    const island = islandOf(ctx.world, nd);
+    if (island) {
+      if (dist(nd, c) > radius + 60) continue;
+      const e = city.rail.edges.find((x) => x.id === island.edge)!, pts = island.back ? [...e.pts].reverse() : e.pts, { pt, dir } = pointAtChainage(pts, island.start), out = RAIL_BED + SPREAD;
+      const [f] = platformsOf(ctx.world, nd.id), at = island.pts[ROOFED], on = island.pts[ROOFED + 1], l = dist(at, on);
+      if (dist(pt, c) <= radius) buffers.push({ at: pt, dir: { x: -dir.x, y: -dir.y }, half: RAIL_TRACK + SPREAD, z: Math.max(...[0, out, -out].map((o) => uncut(city, { x: pt.x - dir.y * o, y: pt.y + dir.x * o }))) });
+      if (dist(at, c) <= radius) markers.push({ kind: 'station', at, z: f.z[ROOFED] + PLATFORM.top, text: nd.station.name, island: { x: (on.x - at.x) / l, y: (on.y - at.y) / l } });
+      continue;
+    }
     const under = nd.station.underground;
     if (sunkBy(city, nd.id) > 0 && dist(nd, c) <= radius + 200) pits.push(pitOf(ctx, nd));
     if (sunkBy(city, nd.id) > 0) {
@@ -765,5 +778,7 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     }
   }
 
-  return { centre: { x: c.x, y: c.y }, radius, ground: { x0, y0, step: GROUND_STEP, n, z, fine }, buildings, roads, lines, water, markers, trees: trees(ctx.world, c, radius).filter((t) => cutAt(city, t.at) < 0.3 && !platforms.some((f) => onPlatform(f, t.at, 1.5)) && !footbridges.some((b) => underBridge(b, t.at, 2)) && overhead(ctx.world, t.at, 2) === null && !inside.some((h) => inHall(h, t.at, 3)) && !depots.some((d) => inDepot(d, t.at, 4))), fences: runs, lamps, cars, benches, bins, clocks, pits, platforms, buffers, spans, masts, footbridges, halls, decks: decksBy(ctx.world, c, radius), depots };
+  /** Whether p is too near tracks that spread round an island for a tree. */
+  const beside = (l: SceneLine, p: Vec2): boolean => l.wide!.some((more, i) => more > 0 && dist(l.pts[i], p) < RAIL_FOOT + more + 3);
+  return { centre: { x: c.x, y: c.y }, radius, ground: { x0, y0, step: GROUND_STEP, n, z, fine }, buildings, roads, lines, water, markers, trees: trees(ctx.world, c, radius).filter((t) => cutAt(city, t.at) < 0.3 && !platforms.some((f) => onPlatform(f, t.at, 1.5)) && !lines.some((l) => l.wide && beside(l, t.at)) && !footbridges.some((b) => underBridge(b, t.at, 2)) && overhead(ctx.world, t.at, 2) === null && !inside.some((h) => inHall(h, t.at, 3)) && !depots.some((d) => inDepot(d, t.at, 4))), fences: runs, lamps, cars, benches, bins, clocks, pits, platforms, buffers, spans, masts, footbridges, halls, decks: decksBy(ctx.world, c, radius), depots };
 }

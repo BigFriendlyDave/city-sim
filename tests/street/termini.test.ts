@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { islandOf } from '../../src/street/islands';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { dist, pointAtChainage, pointInPolygon, polylineLength, projectToPolyline } from '../../src/core/geom';
 import type { Vec2 } from '../../src/core/geom';
@@ -109,13 +110,15 @@ describe('a station whose lines all end there', () => {
     expect(comes).toHaveLength(7);
     // each goes back out as its own line, so it never changes colour
     for (const v of comes) { const w = goes.find((o) => o.route === v.route)!, period = 450, late = (((v.phase + v.ends!.till - w.phase) % period) + period) % period; expect(Math.min(late, period - late)).toBeLessThan(0.01); }
-    for (const v of comes) { expect(v.ends!.till - v.stops[v.stops.length - 1].from).toBeGreaterThan(25); expect(v.begins).toBeUndefined(); }
+    for (const v of comes) { expect(v.ends!.till - v.stops[v.stops.length - 1].from).toBeGreaterThan(25); }
     for (const v of goes) expect(v.begins).toBeDefined();
+    // and at the other end of their lines they turn round where there is an island platform, and nowhere else
+    const ends = (v: typeof all[number]): boolean => { const id = (v.way > 0 ? v.route.stopIds[0] : v.route.stopIds[v.route.stopIds.length - 1]), n = city.rail.nodes.find((x) => `r${x.id}` === id)!; return !n.hall && !islandOf(worldOf(city), n); };
+    for (const v of comes) expect(!v.begins).toBe(ends(v));
     // some need the other track, and are on it at the platform and on their own beyond the crossover
-    const cross = [...comes.filter((v) => v.ends!.over), ...goes.filter((v) => v.begins!.over)];
+    const cross = [...comes.filter((v) => v.ends!.over).map((v) => ({ v, own: v.ends!.a, other: v.ends!.b })), ...goes.filter((v) => v.begins!.over).map((v) => ({ v, own: v.begins!.b, other: v.begins!.a }))];
     expect(cross.length).toBeGreaterThan(0);
-    for (const v of cross) {
-      const e = v.ends ?? v.begins!, [own, other] = v.ends ? [e.a, e.b] : [e.b, e.a];
+    for (const { v, own, other } of cross) {
       expect(besideAt(v, own)).toBeCloseTo(RAIL_TRACK, 6);
       expect(besideAt(v, other)).toBeCloseTo(-RAIL_TRACK, 6);
       expect(inHall(hall, placeOn(v, own).at, -1) || inHall(hall, placeOn(v, other).at, -1)).toBe(false);

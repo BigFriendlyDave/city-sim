@@ -236,6 +236,7 @@ function buildingMesh(THREE: Three, kit: Kit, hold: Hold, bd: SceneBuilding): Th
 
 const MARKER: Record<string, { size: [number, number, number]; colour: string }> = {
   station: { size: [8, 0.4, 9.2], colour: '#8c8f96' },
+  island: { size: [14, 0.3, 4.8], colour: '#8c8f96' },
   station_post: { size: [0.16, 3, 0.16], colour: '#1d3f72' },
   tram_stop: { size: [0.12, 3, 0.12], colour: '#b8452f' },
   bus_stop: { size: [0.12, 3, 0.12], colour: '#2f6fb8' },
@@ -380,6 +381,8 @@ function fenceMeshes(THREE: Three, kit: Kit, fences: SceneFence[], origin: Vec2)
 
 /** A surface station's marker is a canopy this high (m) on posts: its node is between the tracks, and trains go through it. */
 const CANOPY_AT = 5.6, CANOPY_POST = 0.2;
+/** One on an island platform is this far over the platform, on posts down its middle, this far along it from its own (m). */
+const ISLAND_AT = 3.9, ISLAND_POSTS = [-5.6, 0, 5.6];
 /** No centre line is painted within this of the middle of a tram street (m). */
 const TRAM_MIDDLE = 0.7;
 /** Half the drawn width (m) of a railway or tram line. */
@@ -579,12 +582,12 @@ export function sceneToObject(THREE: Three, scene: Scene, kit?: Kit, on: string 
       root.add(o);
       continue;
     }
-    const key = mk.below ? 'station_post' : mk.kind, spec = MARKER[key];
+    const key = mk.below ? 'station_post' : mk.island ? 'island' : mk.kind, spec = MARKER[key];
     let geo = geos.get(key);
     if (!geo) { geo = new THREE.BoxGeometry(...spec.size); geos.set(key, geo); }
     const m = new THREE.Mesh(geo, mats.plain(spec.colour));
     const stand = mk.post ?? { at: mk.at, z: mk.z };
-    m.position.set(stand.at.x, stand.z + (key === 'station' ? CANOPY_AT : 0) + spec.size[1] / 2, stand.at.y);
+    m.position.set(stand.at.x, stand.z + (key === 'station' ? CANOPY_AT : mk.island ? ISLAND_AT : 0) + spec.size[1] / 2, stand.at.y);
     m.userData = { kind: 'marker', marker: mk.kind, text: names.join(', '), ...(mk.kind === 'street_sign' ? { names } : {}) };
     if (key === 'station') {
       let post = geos.get('canopy_post');
@@ -595,6 +598,17 @@ export function sceneToObject(THREE: Three, scene: Scene, kit?: Kit, on: string 
       for (const q of posts) {
         const leg = new THREE.Mesh(post, mats.plain(spec.colour));
         leg.position.set(q.x, -(h + CANOPY_AT) / 2, q.y);
+        leg.userData = { kind: 'marker' };
+        m.add(leg);
+      }
+    }
+    if (mk.island) {
+      let post = geos.get('island_post');
+      if (!post) { post = new THREE.BoxGeometry(0.24, ISLAND_AT, 0.24); geos.set('island_post', post); }
+      m.rotation.y = -Math.atan2(mk.island.y, mk.island.x);
+      for (const x of ISLAND_POSTS) {
+        const leg = new THREE.Mesh(post, mats.plain(spec.colour));
+        leg.position.set(x, -(spec.size[1] + ISLAND_AT) / 2, 0);
         leg.userData = { kind: 'marker' };
         m.add(leg);
       }

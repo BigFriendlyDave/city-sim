@@ -172,7 +172,7 @@ export function makeClocks(THREE: Three, kit: Kit, city: City): Clocks {
         const n = f.pts.length, i = Math.max(1, Math.round((n - 1) * (f.board && f.board.at < n / 2 ? 0.75 : 0.25))), a = f.pts[i - 1], b = f.pts[i], l = dist(a, b), u = { x: (b.x - a.x) / l, y: (b.y - a.y) / l };
         const post = PLATFORM.far - (f.board?.back ?? 0.5), mid = Math.min(post, PLATFORM.near + 0.55 + SMALL.wide / 2), off = (o: number): Vec2 => ({ x: b.x - u.y * f.side * o, y: b.y + u.x * f.side * o });
         if (!within(b)) continue;
-        const top = f.z[i] + PLATFORM.top, z = top + SMALL.foot + SMALL.tall / 2, high = SMALL.foot + SMALL.tall, open = !f.board;
+        const top = f.z[i] + PLATFORM.top, z = top + SMALL.foot + SMALL.tall / 2, high = SMALL.foot + SMALL.tall, open = !f.board || (f.island && f.side > 0);
         // across the platform, from its back to the track
         const to = [1, -1].map((s) => ({ x: u.x * s, y: u.y * s }));
         board(`platform|${f.node}|${f.number}`, SMALL, `Platform ${f.number}`, true, to.map((d) => ({ p: { x: off(mid).x + d.x * 0.075, y: off(mid).y + d.y * 0.075 }, z, to: d })), (t) => nextCalls(city, f.node!, 'from', t, SMALL.lines, f.number));

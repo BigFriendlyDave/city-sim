@@ -1,8 +1,9 @@
 // Trees and garden fences. Both are properties of a place, never of the viewpoint: a tree of its cell of a world grid and
 // a fence of its plot, each worked out when first asked for and kept for the city.
 import { dhypot } from '../core/dmath';
-import { bbox, dist, pointAtChainage, pointInPolygon, projectToPolyline } from '../core/geom';
+import { bbox, dist, pointAtChainage, pointInPolygon, polylineLength, projectToPolyline } from '../core/geom';
 import type { BBox, Vec2 } from '../core/geom';
+import { islandsAt, spreadAlong, spreadAt } from './islands';
 import { deriveSeed, makeRng } from '../core/rng';
 import { SpatialGrid } from '../core/spatial';
 import type { City, GEdge, OpenSpace, Plot, RailEdge, Street } from '../model/types';
@@ -251,7 +252,10 @@ function makeFences(w: World, c: Cache, p: Plot): SceneFence[] {
   };
   const barLine = (pts: Vec2[], r: number): void => { for (let i = 1; i < pts.length; i++) bar(pts[i - 1], pts[i], r); };
   for (const e of w.roads.query(wide)) barLine(e.pts, w.reach(e) + FENCE_CLEAR);
-  for (const e of w.rail.query(wide)) if (!e.tunnel) barLine(e.pts, HALF_TRACK.rail + FENCE_CLEAR);
+  for (const e of w.rail.query(wide)) if (!e.tunnel) {
+    barLine(e.pts, HALF_TRACK.rail + FENCE_CLEAR);
+    for (const i of islandsAt(w, e)) for (const s of spreadAlong(i)) { const p = pointAtChainage(e.pts, i.back ? polylineLength(e.pts) - s : s).pt; bar(p, p, HALF_TRACK.rail + spreadAt(i, s) + FENCE_CLEAR + 0.3); }
+  }
   for (const [a, b] of c.trams.query(wide)) bar(a, b, HALF_TRACK.tram + FENCE_CLEAR);
   const walls: { poly: Vec2[]; box: BBox }[] = [];
   const steps: { s: Doorways['steps'][number]; out: Vec2 }[] = [];

@@ -7,18 +7,15 @@ import type { City, RailEdge, RailNode } from '../model/types';
 import { RAIL_BED, dipAt, solidOf, sunkBy, sunkIn, wideAt } from './cuttings';
 import type { Span } from './cuttings';
 import type { World } from './greenery';
+import { halvesOf, islandOf } from './islands';
 import { uncut } from './ground';
+import { HALL_PLATFORM, PLATFORM, SLOPE } from './platformsize';
 import type { ScenePlatform } from './types';
 
-/** A platform's edge and its back, from the middle of the line, and its top above the line's own height (m). */
-export const PLATFORM = { near: 3.45, far: 6.45, top: 1.05 } as const;
+export { HALL_PLATFORM, PLATFORM, SLOPE };
 /** Its length, the longest that there is room for, and how far from the station's middle it starts: clear of the canopy (m). */
 const LENGTHS = [60, 45, 30, 20], GAPS = [6, 10, 16, 24];
-/** At each end it slopes down to the ground (m). */
-export const SLOPE = 4;
 const STEP = 2.5, CLEAR = 0.6;
-/** In a station whose lines all end there the platforms reach this far each way from its middle (m). */
-export const HALL_PLATFORM = 38;
 /** Two lines at a station that turn less than this between them (the cosine) share their platforms. */
 const IN_LINE = 0.9;
 /** The ground beside it may rise this far over the track, and fall this far below it (m). */
@@ -78,6 +75,15 @@ export function wayOf(f: Pick<ScenePlatform, 'pts' | 'side'>): Vec2 {
   return { x: (a.x - b.x) * f.side, y: (a.y - b.y) * f.side };
 }
 
+/** The line's middle half way along a platform, and the way that trains go which stop at it. */
+export function standOf(f: ScenePlatform): { mid: Vec2; way: Vec2 } {
+  const i = Math.floor(f.pts.length / 2), mid = f.pts[i], way = wayOf(f);
+  if (!f.island) return { mid, way };
+  // it is on their right, and the line's middle is its back
+  const l = dist(way, { x: 0, y: 0 }), a = f.pts[i - 1], k = (f.side * PLATFORM.far) / dist(a, mid);
+  return { mid: { x: mid.x - (mid.y - a.y) * k, y: mid.y + (mid.x - a.x) * k }, way: { x: -way.x / l, y: -way.y / l } };
+}
+
 /** Whether two platforms lie over each other. */
 const meets = (f: ScenePlatform, g: ScenePlatform): boolean => {
   const over = (p: ScenePlatform): Vec2[] => p.pts.flatMap((a, i) => {
@@ -106,6 +112,24 @@ function hallPlatforms(city: City, node: RailNode, name: string): ScenePlatform[
   }));
 }
 
+/** A station's platforms beside its tracks, as many as there is room for. */
+function besides(w: Land, { id }: RailNode, station: { name: string }): ScenePlatform[] {
+  const at = { id, station }, edges = w.city.rail.edges.filter((e) => e.a === id || e.b === id).sort((a, b) => a.id - b.id);
+  // lines that go straight through each other share a pair; where some meet at an angle, each way has its own if there is room
+  const from = (e: RailEdge): Vec2 => { const [a, b] = e.a === id ? e.pts : [...e.pts].reverse(), l = dist(a, b); return { x: (b.x - a.x) / l, y: (b.y - a.y) / l }; };
+  const ways: RailEdge[][] = [];
+  for (const e of edges) {
+    const d = from(e), way = ways.find(([o]) => { const q = from(o); return Math.abs(d.x * q.x + d.y * q.y) > IN_LINE; });
+    if (way) way.push(e); else ways.push([e]);
+  }
+  const all: Built[] = [];
+  for (const on of ways) {
+    const one = build(w, at, on), two = one && build(w, at, on, one);
+    for (const x of [one, two]) if (x && !all.some((o) => meets(x.f, o.f))) all.push(x);
+  }
+  return all.map((x) => x.f);
+}
+
 /** The platforms of the station at a railway node, one for each way; fewer where there is no room, none underground. */
 export function platformsOf(w: Land, id: number): ScenePlatform[] {
   let c = caches.get(w.city);
@@ -116,20 +140,8 @@ export function platformsOf(w: Land, id: number): ScenePlatform[] {
     p = [];
     if (node?.hall && node.station) p = hallPlatforms(w.city, node, node.station.name);
     else if (node?.station && !node.station.underground) {
-      const at = { id, station: node.station }, edges = w.city.rail.edges.filter((e) => e.a === id || e.b === id).sort((a, b) => a.id - b.id);
-      // lines that go straight through each other share a pair; where some meet at an angle, each way has its own if there is room
-      const from = (e: RailEdge): Vec2 => { const [a, b] = e.a === id ? e.pts : [...e.pts].reverse(), l = dist(a, b); return { x: (b.x - a.x) / l, y: (b.y - a.y) / l }; };
-      const ways: RailEdge[][] = [];
-      for (const e of edges) {
-        const d = from(e), way = ways.find(([o]) => { const q = from(o); return Math.abs(d.x * q.x + d.y * q.y) > IN_LINE; });
-        if (way) way.push(e); else ways.push([e]);
-      }
-      const all: Built[] = [];
-      for (const on of ways) {
-        const one = build(w, at, on), two = one && build(w, at, on, one);
-        for (const x of [one, two]) if (x && !all.some((o) => meets(x.f, o.f))) all.push(x);
-      }
-      p = all.map((x) => x.f);
+      const island = islandOf(w, node);
+      p = island ? halvesOf(w, node.station.name, island) : besides(w, node, node.station);
     }
     const down = sunkBy(w.city, id) > 0;
     p.forEach((f, k) => { f.node = id; f.number = k + 1; if (down) f.to = 6.95; });
@@ -138,9 +150,17 @@ export function platformsOf(w: Land, id: number): ScenePlatform[] {
   return p;
 }
 
+/** How far from a platform's line p is, on the platform's side of it (m). */
+function beyond(f: ScenePlatform, p: Vec2): number {
+  const { pt, dir } = pointAtChainage(f.pts, projectToPolyline(f.pts, p).s);
+  return ((p.y - pt.y) * dir.x - (p.x - pt.x) * dir.y) * f.side;
+}
+
 /** Whether p is on a platform or within `r` of it. */
 export function onPlatform(f: ScenePlatform, p: Vec2, r: number): boolean {
   const b = bbox(f.pts), m = PLATFORM.far + r;
+  // the half of an island is on one side of its line only
+  if (f.island) return projectToPolyline(f.pts, p).dist < m && beyond(f, p) > PLATFORM.near - r && f.pts.some((q) => dist(p, q) < m + STEP);
   if (p.x < b.minX - m || p.x > b.maxX + m || p.y < b.minY - m || p.y > b.maxY + m) return false;
   return projectToPolyline(f.pts, p).dist < m && f.pts.some((q) => dist(p, q) < m + STEP);
 }

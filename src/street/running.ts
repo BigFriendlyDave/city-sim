@@ -4,6 +4,7 @@ import type { Vec2 } from '../core/geom';
 import type { TransitRoute } from '../model/types';
 import { across } from './crossovers';
 import { RAIL_TRACK } from './cuttings';
+import { spreadAt } from './islands';
 import { TRAM_TRACK } from './scene';
 
 /**
@@ -43,14 +44,18 @@ export interface Service {
   retires?: { of: number; run: number; at: number };
   /** An empty train to or from a depot: its line is the middle of its own track, on a railway edge so far along, or (`z`) at its own height. */
   empty?: { on: ({ edge: number; s: number } | null)[]; z: number[] };
+  /** The islands at its ends, round which its tracks spread, and how far along it their nodes are. */
+  islands?: { at: number; full: number }[];
 }
+/** How far from the line's middle its tracks are, `s` along (m). */
+export const outAt = (v: Service, s: number): number => KIND[v.kind].side + Math.max(0, ...(v.islands ?? []).map((i) => spreadAt(i, Math.abs(s - i.at))));
 /** How far to the left of the line's middle a tram or train is, `s` along (m). */
 export function besideAt(v: Service, s: number): number {
   if (v.empty) return 0;
   let k = 1;
   if (v.begins?.over) k *= -across((s - v.begins.a) / (v.begins.b - v.begins.a));
   if (v.ends?.over) k *= across((s - v.ends.a) / (v.ends.b - v.ends.a));
-  return KIND[v.kind].side * k;
+  return k * outAt(v, s);
 }
 /** A tram or train: its middle is `s` along its line; `there` is 1, or less while it comes into being or goes. */
 export interface Running { service: Service; id: string; s: number; there: number }

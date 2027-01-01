@@ -5,7 +5,7 @@ import type { Vec2 } from '../core/geom';
 import type { City, RailNode } from '../model/types';
 import { RAIL_BED } from './cuttings';
 import { uncut } from './ground';
-import { HALL_PLATFORM, PLATFORM } from './platforms';
+import { HALL_PLATFORM, PLATFORM } from './platformsize';
 import type { SceneEntrance, SceneHall } from './types';
 
 /** From the middle of one pair of tracks to the middle of the next: back to back platforms (m). */

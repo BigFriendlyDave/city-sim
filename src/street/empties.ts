@@ -4,9 +4,8 @@ import { across } from './crossovers';
 import { dist, pointAtChainage, projectToPolyline } from '../core/geom';
 import type { Vec2 } from '../core/geom';
 import type { City, Depot } from '../model/types';
-import { RAIL_TRACK } from './cuttings';
 import { YARD, berthAt, depotsOf } from './depots';
-import { KIND, besideAt, middle, placeOn, runningOn } from './running';
+import { KIND, besideAt, outAt, middle, placeOn, runningOn } from './running';
 import type { Running, Service } from './running';
 
 /** An empty train goes this fast (m/s), and stands so long in the depot before it sets off (s). */
@@ -33,9 +32,9 @@ function wayTo(city: City, v: Service, d: Depot, track: number, back: boolean): 
   const t = d.tracks[track], e = city.rail.edges.find((x) => x.id === d.edge)!, along = (p: Vec2): number => projectToPolyline(v.pts, p).s;
   const lead = along(t.pts[0]), ends = d.cross.map((s) => along(pointAtChainage(e.pts, s).pt)).sort((a, b) => a - b), stand = v.stops[0].s;
   // how far to the left of the line's middle, going out: from its platform to the track for its way, and to the depot's side
-  const platform = besideAt(v, stand), own = back ? -RAIL_TRACK : RAIL_TRACK, side = -d.side * RAIL_TRACK, { a, b } = v.begins!;
+  const platform = besideAt(v, stand), own = back ? -1 : 1, side = -d.side, { a, b } = v.begins!;
   const ease = (s: number, x: number, y: number, p: number, q: number): number => p + ((q - p) * (1 - across((s - x) / (y - x)))) / 2;
-  const off = (s: number): number => (s < ends[0] ? ease(s, a, b, platform, own) : ease(s, ends[0], ends[1], own, side));
+  const off = (s: number): number => outAt(v, s) * (s < ends[0] ? ease(s, a, b, Math.sign(platform), own) : ease(s, ends[0], ends[1], own, side));
   const pts: Vec2[] = [], on: Way['empty']['on'] = [], z: number[] = [];
   const steps = Math.ceil(lead / 3);
   for (let k = 0; k < steps; k++) {

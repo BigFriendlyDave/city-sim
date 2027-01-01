@@ -70,6 +70,16 @@ export function offsetLine(pts: Vec2[], off: number): Offsets {
   return { into, out };
 }
 
+/** Offsets moved so much further to the left per point: `by` times `k`. */
+export function furtherOut(pts: Vec2[], o: Offsets, by: number[], k: number): Offsets {
+  const move = (p: Vec2, i: number): Vec2 => {
+    const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)], l = dhypot(b.x - a.x, b.y - a.y) || 1, d = by[i] * k;
+    return d ? { x: p.x - ((b.y - a.y) / l) * d, y: p.y + ((b.x - a.x) / l) * d } : p;
+  };
+  const into = o.into.map(move);
+  return { into, out: o.out.map((p, i) => (p === o.into[i] ? into[i] : move(p, i))) };
+}
+
 /**
  * Where a road runs on as another at an angle: the two share one mitre there. `from` is this road's own next point out
  * from the node and `next` the other road's, both as the city has them.

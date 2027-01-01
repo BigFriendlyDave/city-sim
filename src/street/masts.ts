@@ -9,6 +9,7 @@ import { depotsOf, inDepot } from './depots';
 import type { World } from './greenery';
 import { ROOF, inHall } from './hall';
 import { footbridgeOf, underBridge } from './footbridges';
+import { islandsAt, wideBy } from './islands';
 import { PLATFORM, onPlatform, platformsOf } from './platforms';
 import { nearShape } from './near';
 
@@ -58,17 +59,18 @@ export function heldOf(w: World, e: RailEdge): Held {
     const s = lane.end * (x - ((a.x - n.x) * along.x + (a.y - n.y) * along.y));
     if (s > 1 && s < total) out.hung.push(s);
   }
-  const n = Math.max(1, Math.round(total / EVERY));
+  const islands = islandsAt(w, e), n = Math.max(1, Math.round(total / EVERY));
   for (let k = 0; k < n; k++) {
     let best: PlacedMast[] = [];
     for (const t of TRIES) {
       const s = ((k + 0.5) * total) / n + t;
       if (s < 1 || s > total - 1) continue;
       const { pt, dir } = pointAtChainage(e.pts, s);
-      if (halls.some((h) => inHall(h, pt, 3))) continue;
+      if (halls.some((h) => inHall(h, pt, 3)) || islands.some((i) => (i.back ? total - s : s) < i.start + 2)) continue;
+      const more = wideBy(w, e, s);
       const found = ([1, -1] as const).flatMap((side): PlacedMast[] => {
         const beside = (o: number): Vec2 => ({ x: pt.x - dir.y * o * side, y: pt.y + dir.x * o * side });
-        const f = platforms.find((q) => onPlatform(q, beside(5), -1.2)), off = f ? BACK : BESIDE, at = beside(off);
+        const f = platforms.find((q) => onPlatform(q, beside(5 + more), -1.2)), off = f ? BACK : BESIDE + more, at = beside(off);
         if (f ? dist(f.pts[f.board?.at ?? f.pts.length >> 1], pt) < NAME : platforms.some((q) => onPlatform(q, at, 0.3))) return [];
         if (stairs.some((t) => onStair(t, at, 0.5)) || bridges.some((b) => underBridge(b, at, 0.25))) return [];
         return free(w, e, at, riseAt(w.city, e, s) > 0) ? [{ s, at, off: off * side, on: f ? 'platform' : 'ground', both: false }] : [];

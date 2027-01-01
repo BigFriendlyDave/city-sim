@@ -6,7 +6,7 @@ import { generateCity } from '../../src/gen/city';
 import { sceneToObject } from '../../src/map/street3d';
 import type { City } from '../../src/model/types';
 import { PLATFORM } from '../../src/street/platforms';
-import { buildScene } from '../../src/street/scene';
+import { RAIL_TRACK, buildScene } from '../../src/street/scene';
 import type { Scene, ScenePlatform } from '../../src/street/types';
 
 let city: City;
@@ -28,16 +28,22 @@ describe('station platforms', () => {
       if (mine.length >= 2) both++;
       for (const f of mine) {
       platforms++;
-      expect(dist(f.pts[0], n)).toBeLessThan(30);
+      expect(dist(f.pts[0], n)).toBeLessThan(f.island ? 52 : 30);
       for (const p of over(f)) {
         for (const b of s.buildings) expect(walls(p, b.footprint), n.station.name).toBeGreaterThan(0.4);
         for (const r of s.roads) expect(projectToPolyline(r.pts, p).dist, n.station.name).toBeGreaterThan(r.width / 2 + r.pavement + 0.3);
-        for (const l of s.lines) if (l.kind === 'rail') expect(projectToPolyline(l.pts, p).dist, n.station.name).toBeGreaterThan(3.3);
+        for (const l of s.lines) if (l.kind === 'rail') {
+          // an island is between the tracks, which are so much further out there
+          const d = projectToPolyline(l.pts, p).dist, near = l.pts.reduce((best, q, i) => (dist(q, p) < dist(l.pts[best], p) ? i : best), 0);
+          if (f.island && dist(p, n) > 80) continue; // the line is cut off at the scene's edge
+          if (f.island && l.wide?.[near]) expect(RAIL_TRACK + l.wide[near] - d, n.station.name).toBeGreaterThan(1.35);
+          else expect(d, n.station.name).toBeGreaterThan(3.3);
+        }
         for (const t of [...s.trees, ...s.lamps, ...s.bins, ...s.benches]) expect(dist(t.at, p), n.station.name).toBeGreaterThan(0.5);
         for (const w of s.water) expect(pointInPolygon(p, w.polygon)).toBe(false);
         for (const w of s.fences) expect(projectToPolyline(w.pts, p).dist, n.station.name).toBeGreaterThan(0.2);
         // and of the other platform
-        for (const g of mine) if (g !== f) expect(projectToPolyline(g.pts, p).dist).toBeGreaterThan(PLATFORM.near - 0.05);
+        for (const g of mine) if (g !== f && !f.island) expect(projectToPolyline(g.pts, p).dist).toBeGreaterThan(PLATFORM.near - 0.05);
       }
       }
     }
