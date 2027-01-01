@@ -41,6 +41,8 @@ const RAIL_DOORS = [-1, 0, 1].flatMap((k) => [-0.2, 0.2].map((d) => (k + d) * KI
 const WALK = 4.85, WAIT = [5.65, 5.9] as const, BY_TRAIN = 4.2, INSIDE = 1.85;
 /** Where the platforms are back to back people walk between them, this far to either side, and wait by the edges (m). */
 const ISLAND = { walk: 0.45, wait: [4.75, 5.2] as const };
+/** On an island at the end of a line they wait clear of the posts down its middle. */
+const ISLAND_WAIT = [5.55, 5.75] as const;
 /** Nobody waits this near to the middle of a board on posts (m). */
 const BOARD = 2.3;
 /** Who comes into a big station looks at the board this often, for so long (s). */
@@ -166,7 +168,7 @@ function atPlatform(w: World, c: Cache, b: Base, f: ScenePlatform, ways: Access[
       // along it, and round its bends
       if ((goal - begin) * dir > 0) for (let x = begin; (goal - x) * dir > 2; x += dir * 5) up(x, lane);
       const wait = { i: m.pts.length, facing: toTrack(f, pointAtChainage(f.pts, goal).dir) };
-      up(goal, back ? lane : some(rng, WAIT));
+      up(goal, back ? lane : some(rng, f.island ? ISLAND_WAIT : WAIT));
       const in0 = door + rng.range(-0.3, 0.3);
       up(in0, BY_TRAIN);
       up(in0, INSIDE);

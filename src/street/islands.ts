@@ -1,6 +1,6 @@
 // Island platforms: where a line ends, its two tracks spread apart round one platform, which people walk on to past the buffers.
 // Worked out from the city, and kept for it.
-import { dist, pointAtChainage, polylineLength } from '../core/geom';
+import { dist, pointAtChainage, polylineLength, projectToPolyline } from '../core/geom';
 import type { BBox, Vec2 } from '../core/geom';
 import type { City, RailEdge, RailNode } from '../model/types';
 import { RAIL_BED, dipAt, sunkBy } from './cuttings';
@@ -117,6 +117,16 @@ export function islandsAt(w: Land, e: RailEdge): Island[] {
   let out = c.get(e.id);
   if (!out) { out = w.city.rail.nodes.filter((n) => n.id === e.a || n.id === e.b).flatMap((n) => islandOf(w, n) ?? []); c.set(e.id, out); }
   return out;
+}
+
+/** From the end of the track to the back of the buffers, and how far to either side of the middle one can walk between them (m). */
+const BUFFERS = 2.2, BETWEEN = 3.2;
+/** Whether p, beside a railway or on it, is before an island's buffers or between them, where there is no track. */
+export function beforeTrack(w: Land, e: RailEdge, p: Vec2): boolean {
+  return islandsAt(w, e).some((i) => {
+    const q = projectToPolyline(e.pts, p), s = i.back ? polylineLength(e.pts) - q.s : q.s;
+    return s < i.start - BUFFERS || (s < i.start + BEFORE && q.dist < BETWEEN);
+  });
 }
 
 /** How much further out than elsewhere an edge's two tracks are, `s` metres along it (m). */

@@ -26,3 +26,11 @@ are walked, and paths that cross the line stay on one side of it where there is 
   and so it is at every station on the way. They are left as they were.
 - The ends of lines are at the edge of the map. Trains came into being and went there; where there is an island they now turn round,
   as at the big stations, as often as before.
+
+## As built, step 2
+
+- There is no track before an island's buffers (`beforeTrack`), so people walk there, between the buffers and up the slope: passengers by
+  `accessesOf` as at any platform, and the viewer by `stationWays`, which goes round the platform, along one side and back along the other.
+- Where a single line ends, its trains come in to one platform and the other in turn (`inTurns`): its service is parted in two, each with
+  every other train. What goes to a depot, and when, stays as it was.
+- Two of the 41 cannot be come to yet: Aberholm in city 22 and North Hillfoot in city 77, whose paths are very long (step 3).

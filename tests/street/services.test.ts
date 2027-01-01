@@ -131,16 +131,16 @@ describe('where the trains are', () => {
     let passed = 0;
     for (const c of [city, generateCity(202, { size: 8000 })]) {
       const all = trainServices(c), lines = c.transit!.routes.filter((r) => r.mode === 'rail' && all.some((v) => v.route === r));
-      expect(all).toHaveLength(lines.length * 2);
+      // a line may be in two parts, whose trains go to one platform and the other of an island in turn
+      for (const r of lines) for (const way of [1, -1]) expect(all.filter((v) => v.route === r && v.way === way).reduce((n, v) => n + 1 / v.every, 0)).toBeCloseTo(1 / 450, 9);
       for (const v of all) expect(v.track!.every((t) => t !== null), v.id).toBe(true);
-      expect(all[0].every).toBe(450);
       const long = KIND.rail.sections * KIND.rail.length;
       /** Points along a train, on its own track. */
       const body = (r: Running): Vec2[] => Array.from({ length: 14 }, (_, k) => {
         const { at, dir } = placeOn(r.service, Math.max(0, Math.min(r.service.along[r.service.along.length - 1], r.s + ((k - 6.5) * long) / 13)));
         return { x: at.x + dir.y * KIND.rail.side, y: at.y - dir.x * KIND.rail.side };
       });
-      for (let t = 0; t < all[0].every; t++) {
+      for (let t = 0; t < 900; t++) {
         const now = all.flatMap((v) => runningOn(v, t)).map((r) => ({ r, p: placeOn(r.service, r.s) }));
         now.forEach((a, i) => now.slice(0, i).forEach((b) => {
           if (dist(a.p.at, b.p.at) > long + 10) return;

@@ -97,7 +97,8 @@ describe.each([0, 1])('street walk (city %i)', (k) => {
     expect(edges.length).toBeGreaterThan(0);
     for (const e of edges) {
       const v = at(e, len(e) / 2, c);
-      const steps = stepsFrom(c, v);
+      // a station's own ways may come to a path there
+      const steps = stepsFrom(c, v).filter((st) => st.to.edgeId < 1_000_000_000);
       expect(steps).toHaveLength(2);
       for (const st of steps) {
         expect(st.to.edgeId).toBe(e.id);

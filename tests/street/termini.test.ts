@@ -91,7 +91,8 @@ describe('a station whose lines all end there', () => {
     const all = trainServices(city), here = all.filter((v) => [v.pts[0], v.pts[v.pts.length - 1]].some((p) => dist(p, hall) < 60));
     expect(all.length).toBe(trainServices(made).length);
     expect(here.length).toBeGreaterThanOrEqual(14);
-    for (const v of all) expect(v.every).toBe(450);
+    // a line may be in two parts, whose trains go to one platform and the other of an island in turn
+    for (const v of all) expect(all.filter((o) => o.route === v.route && o.way === v.way).reduce((n, o) => n + 1 / o.every, 0)).toBeCloseTo(1 / 450, 9);
     for (const v of here) {
       const stop = dist(v.pts[0], hall) < 60 ? v.stops[0] : v.stops[v.stops.length - 1], p = placeOn(v, stop.s).at;
       expect(Math.abs((p.x - hall.x) * hall.hall!.along.x + (p.y - hall.y) * hall.hall!.along.y)).toBeLessThan(3);
@@ -107,7 +108,7 @@ describe('a station whose lines all end there', () => {
     const all = trainServices(city), here = (v: typeof all[number], k: number): boolean => dist(v.pts[k ? v.pts.length - 1 : 0], hall) < 60;
     const comes = all.filter((v) => here(v, 1)), goes = all.filter((v) => here(v, 0)), over = crossoversOf(worldOf(city)).filter((x) => x.node === hall.id);
     expect(over.map((x) => x.edge).sort()).toEqual(lanes().map((l) => l.edge).sort());
-    expect(comes).toHaveLength(7);
+    expect(new Set(comes.map((v) => v.route)).size).toBe(7);
     // each goes back out as its own line, so it never changes colour
     for (const v of comes) { const w = goes.find((o) => o.route === v.route)!, period = 450, late = (((v.phase + v.ends!.till - w.phase) % period) + period) % period; expect(Math.min(late, period - late)).toBeLessThan(0.01); }
     for (const v of comes) { expect(v.ends!.till - v.stops[v.stops.length - 1].from).toBeGreaterThan(25); }

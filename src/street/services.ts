@@ -259,6 +259,31 @@ function turnsOf(all: Service[], phases: number[], every: number, { x, comes, go
   });
 }
 
+/** Every other of a service's trains, from that numbered `first` (0 or 1) on. */
+function everyOther(v: Service, first: 0 | 1): Service {
+  const { retires, ...rest } = v, k = retires ? retires.run - first : 0;
+  return { ...rest, id: `${v.id}${first ? 'b' : 'a'}`, every: v.every * 2, phase: v.phase + first * v.every, stops: v.stops.map((s) => ({ ...s })), ...(v.begins ? { begins: { ...v.begins } } : {}), ...(v.ends ? { ends: { ...v.ends } } : {}), ...(retires && k % 2 === 0 ? { retires: { of: retires.of / 2, run: k / 2, at: retires.at } } : {}) };
+}
+/** At the end of a single line the trains go to the one platform and to the other in turn, where there is a way from each track to both. */
+function inTurns(all: Service[], node: number): void {
+  const ends = (v: Service, first: boolean): boolean => (first === v.way > 0 ? v.route.stopIds[0] : v.route.stopIds[v.route.stopIds.length - 1]) === `r${node}`;
+  const routes = new Set(all.filter((v) => ends(v, false) || ends(v, true)).map((v) => v.route));
+  if (routes.size !== 1) return;
+  // a line with such an end at each end of it has been parted already
+  for (const first of [false, true]) {
+    const on = all.filter((v) => ends(v, first));
+    if (on.length === 1 && !(on[0].retires && on[0].retires.of % 2)) all.splice(all.indexOf(on[0]), 1, everyOther(on[0], 0), everyOther(on[0], 1));
+  }
+  const comes = all.filter((v) => v.ends && ends(v, false)), goes = all.filter((v) => v.begins && ends(v, true));
+  if (comes.length !== 2 || goes.length !== 2) return;
+  // that which comes in as number n goes out again as number n + d, of them all
+  const d = Math.round((comes[0].phase + comes[0].ends!.till - goes[0].phase) / (goes[0].every / 2));
+  for (const k of [0, 1]) {
+    comes[k].ends!.over = k === 1;
+    goes[(((k + d) % 2) + 2) % 2].begins!.over = k === 0;
+  }
+}
+
 /**
  * Every train service, timed so that no two trains touch: both ways on every line, as often as that allows. If they cannot
  * all be fitted in, as many as can be.
@@ -325,5 +350,6 @@ export function trainServices(city: City): Service[] {
   }
   made.forEach((v, i) => { const q = best[i]; if (q !== null) { v.every = every * LOOK; v.phase = q * LOOK; out!.push(v); } });
   addChanges(city, out);
+  for (const x of over) if (!x.hall) inTurns(out, x.node);
   return out;
 }

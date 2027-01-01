@@ -7,6 +7,8 @@ import { laid, trackMeshes } from '../../src/map/tracks3d';
 import { makeKit } from '../../src/map/textures';
 import { sceneToObject } from '../../src/map/street3d';
 import type { City, RailEdge, RailNode } from '../../src/model/types';
+import { accessesOf } from '../../src/street/access';
+import { stationWays } from '../../src/street/bridgeways';
 import { nextCalls, platformFor } from '../../src/street/calls';
 import { crossoversOf } from '../../src/street/crossovers';
 import { RAIL_TRACK } from '../../src/street/cuttings';
@@ -17,9 +19,12 @@ import type { Island } from '../../src/street/islands';
 import { heldOf } from '../../src/street/masts';
 import { PLATFORM, onPlatform, platformsOf } from '../../src/street/platforms';
 import { besideAt, middle, placeOn, runningOn } from '../../src/street/running';
+import { ridersNear } from '../../src/street/riders';
 import { buildScene, worldOf } from '../../src/street/scene';
 import { trainServices } from '../../src/street/services';
 import { relay, relayTransit } from '../../src/street/termini';
+import { stepsFrom, viewpointAt } from '../../src/street/walk';
+import { cacheOf } from '../../src/street/walkers';
 
 describe('island platforms', () => {
   let city: City, w: World, all: { n: RailNode; i: Island; e: RailEdge; pts: Vec2[] }[];
@@ -123,6 +128,56 @@ describe('island platforms', () => {
       expect(posts).toHaveLength(3);
       for (const p of posts) expect(projectToPolyline(i.pts, { x: p.x, y: p.z }).dist).toBeLessThan(0.3);
       expect(g.children.filter((o) => o.userData.kind === 'platform' && o.userData.text === n.station!.name)).toHaveLength(4);
+    }
+  });
+
+  it('have trains at both platforms in turn, where one line ends', () => {
+    for (const { n } of all) for (const k of [1, 2]) {
+      const calls = nextCalls(city, n.id, 'from', 0, 3, k);
+      expect(calls).toHaveLength(3);
+      expect(calls[1].due - calls[0].due).toBeCloseTo(900, 3);
+    }
+    // one that comes in goes out again from the same platform: none is there one moment and gone the next
+    const trains = trainServices(city), at = (t: number): { id: string; p: Vec2 }[] => trains.flatMap((v) => runningOn(v, t)).map((r) => ({ id: r.id, p: middle(r).at })).filter(({ p }) => all.some(({ n }) => dist(n, p) < 130));
+    let was = at(0), turned = 0;
+    for (let t = 1; t <= 1800; t++) {
+      const now = at(t);
+      for (const { id, p } of was) if (!now.some((o) => o.id === id) && all.some(({ n }) => dist(n, p) < 100)) { turned++; expect(now.some((o) => dist(o.p, p) < 0.01)).toBe(true); }
+      was = now;
+    }
+    expect(turned).toBeGreaterThanOrEqual(all.length * 4);
+  });
+
+  it('are walked to past the buffers, over no track, by passengers who wait on both sides of the posts', () => {
+    const ways = accessesOf(w, cacheOf(w));
+    for (const { n, i, pts } of all) {
+      ways.accessOf(n).forEach((l) => { expect(l.length, n.station!.name).toBeGreaterThan(0); for (const a of l) expect(a.end).toBe(0); });
+      let waiting = 0;
+      const sides = new Set<number>();
+      for (let t = 0; t < 900; t += 90) for (const x of ridersNear(w, pointAtChainage(pts, i.full / 2).pt, 200, { t, minute: 1050, runs: false } as Parameters<typeof ridersNear>[3])) {
+        x.way.pts.forEach((p, k) => {
+          const { s, dist: d, side } = projectToPolyline(pts, p);
+          // the last two places are in the train
+          const inside = k < 2 || k > x.way.pts.length - 3;
+          if (s > i.start && s < i.full && d < 6 && !inside) expect(d, n.station!.name).toBeLessThan(2.1);
+          if (s > i.start && s < i.full && d < 2) { waiting++; sides.add(side); }
+        });
+      }
+      expect(waiting).toBeGreaterThan(20);
+      expect(sides.size).toBe(2);
+    }
+  });
+
+  it('can be gone round by the viewer, from the path', () => {
+    for (const { n, i, pts } of all) {
+      const ways = stationWays(city, n);
+      expect(ways).toHaveLength(3);
+      for (const e of ways) for (let k = 1; k < e.pts.length; k++) expect(Math.abs(e.within!.level[k] - e.within!.level[k - 1])).toBeLessThan(0.45 * dist(e.pts[k], e.pts[k - 1]) + 0.05);
+      // never nearer to a track than a platform's edge
+      for (const e of ways) for (const p of e.pts) { const q = projectToPolyline(pts, p); if (q.s > i.start) expect(q.dist).toBeLessThan(3); }
+      const seen = new Set<number>(), done = new Set<string>(), todo = [viewpointAt(city, n, 150)!];
+      while (todo.length && done.size < 400) { const v = todo.shift()!; seen.add(v.edgeId); for (const { to } of stepsFrom(city, v)) { const key = `${to.edgeId}:${Math.round(to.s)}`; if (dist(to.pos, n) < 160 && !done.has(key)) { done.add(key); todo.push(to); } } }
+      for (const e of ways) expect(seen.has(e.id), n.station!.name).toBe(true);
     }
   });
 });

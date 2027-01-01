@@ -7,6 +7,7 @@ import { deriveSeed, makeRng } from '../core/rng';
 import type { Rng } from '../core/rng';
 import type { City, GEdge, Plot, RailEdge } from '../model/types';
 import { riseAt } from './cuttings';
+import { beforeTrack } from './islands';
 import { furnitureOf, tramAlong } from './furniture';
 import type { World } from './greenery';
 import { frontNormal } from './looks';
@@ -143,7 +144,7 @@ export function levelWith(w: World, pts: Vec2[], r: RailEdge): boolean {
   if (r.tunnel || r.bridge) return false;
   return pts.some((p, i) => i > 0 && r.pts.some((q, k) => {
     const x = k > 0 ? segIntersect(pts[i - 1], p, r.pts[k - 1], q) : null;
-    return x !== null && riseAt(w.city, r, projectToPolyline(r.pts, x.pt).s) < OVERHEAD;
+    return x !== null && riseAt(w.city, r, projectToPolyline(r.pts, x.pt).s) < OVERHEAD && !beforeTrack(w, r, x.pt);
   }));
 }
 

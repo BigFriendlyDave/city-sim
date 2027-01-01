@@ -6,6 +6,7 @@ import type { GEdge, RailNode, Stair } from '../model/types';
 import { footbridgeOf, inStair } from './footbridges';
 import type { World } from './greenery';
 import { frontAt, hallPoint, yardOf } from './hall';
+import { SPREAD, beforeTrack, islandsAt, wideBy } from './islands';
 import { nearLine } from './near';
 import { PLATFORM, SLOPE, onPlatform, platformsOf } from './platforms';
 import { STAIR, stairPoint } from './sunken';
@@ -73,7 +74,7 @@ function endsOf(w: World, f: ScenePlatform, all: ScenePlatform[], bridge: SceneF
     const n = Math.ceil(dist(a, b));
     for (let k = 0; k <= n; k++) {
       const p = lerp(a, b, n ? k / n : 0);
-      for (const r of w.rail.query(around(p, FROM_LINE))) if (!r.tunnel && nearLine(r.pts, p, FROM_LINE)) return false;
+      for (const r of w.rail.query(around(p, FROM_LINE + SPREAD))) if (!r.tunnel && nearLine(r.pts, p, FROM_LINE + (islandsAt(w, r).length ? wideBy(w, r, projectToPolyline(r.pts, p).s) : 0)) && !beforeTrack(w, r, p)) return false;
       if (bridge && inStair(bridge, p, 0.3)) return false;
       if (all.some((o) => onPlatform(o, p, 0.2)) && !(last && k === n)) return false;
       for (const q of w.plots.query(around(p, 0.6))) if (pointInPolygon(p, q.footprint) || projectToPolyline([...q.footprint, q.footprint[0]], p).dist < 0.5) return false;
@@ -82,8 +83,8 @@ function endsOf(w: World, f: ScenePlatform, all: ScenePlatform[], bridge: SceneF
     }
     return true;
   };
-  // what cannot be come to at all is left out at once
-  const open = ends.flatMap((e) => { const ways = e.ways.filter((x) => x.length === 1 ? free(e.foot, e.foot, true) : free(x[0], x[1], true)); return ways.length ? [{ ...e, ways }] : []; });
+  // what cannot be come to at all is left out at once; an island is come to past the buffers only
+  const open = ends.filter((e) => !f.island || e.end === 0).flatMap((e) => { const ways = e.ways.filter((x) => x.length === 1 ? free(e.foot, e.foot, true) : free(x[0], x[1], true)); return ways.length ? [{ ...e, ways }] : []; });
   return { ends: open, clear: (pts) => pts.every((q, k) => k === 0 || free(pts[k - 1], q, k === pts.length - 1)) };
 }
 

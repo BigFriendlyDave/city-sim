@@ -1569,7 +1569,7 @@ try {
   await page.waitForFunction(() => window.__debug.streetView?.frames > 0, null, { timeout: 60000 });
   const riders = await page.evaluate(async () => {
     const v = window.__debug.streetView, n = v.frames;
-    v.holdTrams(5000, 1038);
+    v.holdTrams(5100, 1038);
     while (window.__debug.streetView.frames === n) await new Promise((r) => setTimeout(r, 5));
     return window.__debug.streetView.walkers().filter((w) => /^[LT]/.test(w.id)).map((w) => w.doing);
   });

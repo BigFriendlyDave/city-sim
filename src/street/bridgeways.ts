@@ -4,9 +4,10 @@ import { dist, lerp, polylineLength, projectToPolyline } from '../core/geom';
 import type { Vec2 } from '../core/geom';
 import type { City, GEdge, RailNode } from '../model/types';
 import { SLOPE_OFF, accessesOf, onto } from './access';
+import type { Access } from './access';
 import { bridgePoint, footbridgeOf } from './footbridges';
 import type { World } from './greenery';
-import { SLOPE, platformsOf } from './platforms';
+import { PLATFORM, SLOPE, platformsOf } from './platforms';
 import { worldOf } from './scene';
 import type { SceneFlight, SceneFootbridge, ScenePlatform } from './types';
 import { besideRoad, cacheOf } from './walkers';
@@ -83,11 +84,11 @@ const LANE = 4.85, ASIDE = 0.55;
 /** What is laid for the viewer is numbered from here on, so many to a station. */
 const FIRST = 1_000_000_000, EACH = 16;
 
-/** The ways at a station with a footbridge: from the path or the street to its platforms, along them, and over the bridge. None if nothing leads to it. */
+/** The ways at a station with a footbridge, or an island: from the path or the street to its platforms, along them, and over the bridge. None if nothing leads to it. */
 export function stationWays(city: City, n: RailNode): GEdge[] {
-  const w = worldOf(city), b = footbridgeOf(w, n);
-  if (!b) return [];
-  const all = platformsOf(w, n.id), access = accessesOf(w, cacheOf(w)).accessOf(n).map((l) => l.find((a) => a.over === undefined));
+  const w = worldOf(city), b = footbridgeOf(w, n), all = platformsOf(w, n.id), island = all.length === 2 && !!all[0].island;
+  if (!b && !island) return [];
+  const access = accessesOf(w, cacheOf(w)).accessOf(n).map((l) => l.find((a) => a.over === undefined));
   if (!access.some((a) => a)) return [];
   const out: GEdge[] = [], name = n.station!.name, spots = new Map<string, number>();
   const spot = (key: string): number => { let id = spots.get(key); if (id === undefined) { id = -1 - (n.id * EACH + spots.size); spots.set(key, id); } return id; };
@@ -95,6 +96,22 @@ export function stationWays(city: City, n: RailNode): GEdge[] {
     const l = way.filter((q, i) => i === 0 || dist(q.at, way[i - 1].at) > 0.01);
     if (l.length > 1) out.push({ id: FIRST + n.id * EACH + out.length, a: spot(from), b: spot(to), pts: l.map((q) => q.at), cls: 'footpath', width: 3, bridge: false, within: { name, level: l.map((q) => q.z) }, ...(meets ? { meets } : {}) });
   };
+  /** Where the way comes to a platform from the path or the street. */
+  const startOf = (a: Access): { meets: GEdge['meets']; from: Vec2 } | null => {
+    const last = a.legs[a.legs.length - 1];
+    return last ? { meets: { edge: last.e.id, s: last.to }, from: besideRoad(last.e, last.to, 0) }
+      : 'edge' in a.street ? { meets: { edge: a.street.edge.id, s: a.street.s }, from: besideRoad(a.street.edge, a.street.s, a.street.side * w.reach(a.street.edge)) } : null;
+  };
+  const overGrass = (from: Vec2, a: Access): Tread[] => [from, ...a.grass].flatMap((p, i, l) => (i ? grass(w, l[i - 1], p).slice(i > 1 ? 1 : 0) : []));
+  if (!b) {
+    // up the slope, and round the platform: along one side of it and back along the other
+    const k = access[0] ? 0 : 1, a = access[k]!, start = startOf(a), long = polylineLength(all[0].pts), mid = (s: number): Tread => { const { at, z } = onto(all[0], s, PLATFORM.far); return { at, z }; };
+    if (!start) return [];
+    const { at, z } = onto(all[k], 0, SLOPE_OFF);
+    lay('in', 'near', [...overGrass(start.from, a), { at, z }, mid(2.5)], start.meets);
+    for (const f of all) lay('near', 'far', [mid(2.5), ...along(f, 5, long - 4, LANE), mid(long - 2)]);
+    return out;
+  }
   const over = crossing(b, flightTo(b, all[0]), flightTo(b, all[1]), ASIDE), feet = [over[0], over[over.length - 1]];
   all.forEach((f, k) => {
     const t = flightTo(b, f), long = polylineLength(f.pts), ends = [onto(f, 2.5, LANE), onto(f, long - 2.5, LANE)], tops = [0, long].map((s) => onto(f, s, SLOPE_OFF));
@@ -110,10 +127,9 @@ export function stationWays(city: City, n: RailNode): GEdge[] {
     }
     const a = access[k];
     if (!a) return;
-    const last = a.legs[a.legs.length - 1], start: { meets: GEdge['meets']; from: Vec2 } | null = last ? { meets: { edge: last.e.id, s: last.to }, from: besideRoad(last.e, last.to, 0) }
-      : 'edge' in a.street ? { meets: { edge: a.street.edge.id, s: a.street.s }, from: besideRoad(a.street.edge, a.street.s, a.street.side * w.reach(a.street.edge)) } : null;
+    const start = startOf(a);
     if (!start) return;
-    lay(`in${k}`, `${k}${a.end}`, [...[start.from, ...a.grass].flatMap((p, i, l) => (i ? grass(w, l[i - 1], p).slice(i > 1 ? 1 : 0) : [])), tops[a.end], ends[a.end]], start.meets);
+    lay(`in${k}`, `${k}${a.end}`, [...overGrass(start.from, a), tops[a.end], ends[a.end]], start.meets);
   });
   lay('foot0', 'foot1', over);
   return out;

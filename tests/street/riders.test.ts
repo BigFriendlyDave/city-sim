@@ -6,6 +6,7 @@ import type { City, RailNode } from '../../src/model/types';
 import { emptiesOn } from '../../src/street/empties';
 import { PLATFORM, platformsOf } from '../../src/street/platforms';
 import { bridgePoint, footbridgeOf } from '../../src/street/footbridges';
+import { islandOf } from '../../src/street/islands';
 import { ridersNear } from '../../src/street/riders';
 import { middle, runningOn, trainServices, tramServices } from '../../src/street/services';
 import { worldOf } from '../../src/street/scene';
@@ -69,6 +70,8 @@ describe('people going by train and tram', () => {
         steps++;
         if (halls.some((n) => dist(n, p) < 75) || bridges.has(on)) continue;
         if (small.some((n) => { const b = dist(n, p) < 200 && footbridgeOf(w, n); return b && Math.abs(projectToPolyline([bridgePoint(b, 0, -9), bridgePoint(b, 0, 9)], p).dist) < b.half; })) continue;
+        // an island is between the tracks (tests/street/islands.test.ts)
+        if (small.some((n) => { const i = dist(n, p) < 200 && islandOf(w, n); return i && projectToPolyline([n, ...i.pts], p).dist < PLATFORM.far - PLATFORM.near; })) continue;
         for (const r of w.rail.query({ minX: p.x - 3, minY: p.y - 3, maxX: p.x + 3, maxY: p.y + 3 })) if (!r.tunnel && !r.bridge && projectToPolyline(r.pts, p).dist < 3) over++;
       }
     }
