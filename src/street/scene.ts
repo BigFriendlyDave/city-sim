@@ -5,7 +5,7 @@ import { SpatialGrid } from '../core/spatial';
 import type { City, GEdge, Plot, RailEdge, RailNode, RoadClass, TransitMode, WaterBody } from '../model/types';
 import { crossoversOf } from './crossovers';
 import { YARD, depotPoint, depotsOf, inDepot } from './depots';
-import { RAIL_BED, RAIL_TRACK, cutAt, dipAt, fineCell, surfaceAt } from './cuttings';
+import { RAIL_BED, RAIL_TRACK, cutAt, dipAt, fineCell, sunkBy, surfaceAt } from './cuttings';
 import { CUT_BELOW_BANK, deckAt, waterInfo } from './deck';
 import { GROUND_STEP, gradesIn, ground, overCell, uncut } from './ground';
 import { furnitureOf } from './furniture';
@@ -518,7 +518,10 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
   const x0 = Math.floor(box.minX / GROUND_STEP) * GROUND_STEP, y0 = Math.floor(box.minY / GROUND_STEP) * GROUND_STEP;
   const n = Math.ceil((2 * radius) / GROUND_STEP) + 2;
   const z = new Float32Array(n * n);
-  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) z[j * n + i] = ground(city, { x: x0 + i * GROUND_STEP, y: y0 + j * GROUND_STEP });
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+    const p = { x: x0 + i * GROUND_STEP, y: y0 + j * GROUND_STEP };
+    z[j * n + i] = ground(city, p) - Math.max(0, cutAt(city, p));
+  }
   const grid: BBox = { minX: x0, minY: y0, maxX: x0 + (n - 1) * GROUND_STEP, maxY: y0 + (n - 1) * GROUND_STEP };
 
   // water: each body's level, and the ground inside it cut below that so the water is seen
@@ -706,6 +709,17 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
       buffers.push({ at, dir, z: Math.max(beside(0), beside(RAIL_BED), beside(-RAIL_BED)) });
     }
     const under = nd.station.underground;
+    if (sunkBy(city, nd.id) > 0) {
+      // down in its cutting the canopy is over the platforms, as far from any bridge as it can be
+      let at: Vec2 = nd, most = -1;
+      for (const f of platformsOf(ctx.world, nd.id).slice(0, 1)) for (const p of f.pts) {
+        let near = 40;
+        for (const r of ctx.roads.query({ minX: p.x - 40, minY: p.y - 40, maxX: p.x + 40, maxY: p.y + 40 })) if (r.bridge) near = Math.min(near, projectToPolyline(r.pts, p).dist - r.width / 2);
+        if (near > most) { most = near; at = p; }
+      }
+      if (dist(at, c) <= radius) markers.push({ kind: 'station', at: { x: at.x, y: at.y }, z: surfaceAt(city, at), text: nd.station.name });
+      continue;
+    }
     // a hall has its name on its front
     if (!nd.hall) station(under ? ctx.doors.get(`r${nd.id}`) : { x: nd.x, y: nd.y }, nd.station.name, under);
   }

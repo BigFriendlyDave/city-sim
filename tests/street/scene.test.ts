@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { dist, pointInPolygon } from '../../src/core/geom';
+import { sunkBy } from '../../src/street/cuttings';
 import type { Vec2 } from '../../src/core/geom';
 import { makeRng } from '../../src/core/rng';
 import { generateCity } from '../../src/gen/city';
@@ -134,6 +135,10 @@ describe('buildScene (seed 1 at 15000)', () => {
       const has = (p: Vec2): boolean => s.markers.some((m) => same(m.at, p));
       for (const n of city.rail.nodes) {
         if (!n.station) continue;
+        if (sunkBy(city, n.id) > 0) { // over its platforms, down in the cutting
+          if (dist(n, v.pos) <= R - 90) { expect(s.markers.some((m) => m.kind === 'station' && m.text === n.station!.name && dist(m.at, n) < 80)).toBe(true); stations++; }
+          continue;
+        }
         const at = n.station.underground ? doors.get(`r${n.id}`)! : n;
         if (at && near(at)) { expect(has(at)).toBe(true); stations++; }
         // an underground station is never marked at its own (ground-level) node position
@@ -142,6 +147,7 @@ describe('buildScene (seed 1 at 15000)', () => {
       for (const st of city.transit!.stops) {
         const modes = st.routeIds.map((id) => city.transit!.routes.find((r) => r.id === id)!.mode);
         // underground stops, and rail stops on an underground station node, are marked at their entrance door
+        if (st.railNode !== undefined && sunkBy(city, st.railNode) > 0) continue; // looked at above
         const at = doors.get(st.id) ?? st.at;
         if (near(at)) { expect(has(at)).toBe(true); stops++; }
         const expected = modes.includes('underground') || modes.includes('rail') ? 'station' : modes.includes('tram') ? 'tram_stop' : 'bus_stop';

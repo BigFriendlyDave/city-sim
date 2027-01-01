@@ -29,3 +29,7 @@ middle at track level. Cuttings exist already (`src/street/cuttings.ts`) but non
 ## Checks
 At every such station in several cities: no part of a standing train within a road or the ground; at least 4.8 m from rail to bridge; no building, level street or
 water cut into; every platform that is served has stairs from a street; the heights of ground, platforms and trains agree.
+
+**As built, step 1.** 29 of the 45 go down. At the rest a street, a building, the next station or a public footpath over the line is too close; those with only
+a footpath in the way could go down if it had a footbridge (step 3). Where a bank has no room the cutting has upright sides. The ground's coarse grid now follows
+every cutting: before, a spike of uncut ground could stand at its corners, in the older cuttings too.

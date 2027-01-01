@@ -4,7 +4,7 @@ import type { Vec2 } from '../../src/core/geom';
 import { dist, pointAtChainage, polylineLength, projectToPolyline } from '../../src/core/geom';
 import { generateCity } from '../../src/gen/city';
 import { sceneToObject } from '../../src/map/street3d';
-import { FINE, cutAt, dipAt, dipsOf } from '../../src/street/cuttings';
+import { FINE, cutAt, dipAt, dipsOf, sunkBy } from '../../src/street/cuttings';
 import { crossings } from '../../src/map/tracks3d';
 import type { City } from '../../src/model/types';
 import { RAIL_TRACK, buildScene } from '../../src/street/scene';
@@ -131,14 +131,16 @@ describe('the railway', () => {
     let dips = 0, cells = 0;
     for (const [id, list] of dipsOf(city)) {
       const e = city.rail.edges.find((r) => r.id === id)!, len = polylineLength(e.pts);
-      expect(dipAt(city, e, 0)).toBeLessThan(0.01);
-      expect(dipAt(city, e, len)).toBeLessThan(0.01);
+      // but for the stations that are down in one themselves
+      expect(dipAt(city, e, 0)).toBeCloseTo(sunkBy(city, e.a), 2);
+      expect(dipAt(city, e, len)).toBeCloseTo(sunkBy(city, e.b), 2);
+      const sunk = sunkBy(city, e.a) + sunkBy(city, e.b) > 0;
       for (const d of list) {
         dips++;
         expect(d.deep).toBeLessThan(9);
         const at = pointAtChainage(e.pts, (d.from + d.to) / 2).pt, s = buildScene(city, { pos: at }, 150);
         for (const b of s.buildings) for (const q of b.footprint) expect(cutAt(city, q)).toBeLessThan(0.01);
-        for (const r of s.roads) if (!r.bridge) for (const q of r.pts) expect(cutAt(city, q), r.cls).toBeLessThan(0.01);
+        for (const r of s.roads) if (!r.bridge && !(sunk && r.cls === 'footpath')) for (const q of r.pts) expect(cutAt(city, q), r.cls).toBeLessThan(0.01);
         // a finer cell beside a plain one has its heights along their shared side
         const { z, n, fine } = s.ground, w = FINE + 1, has = new Set(fine!.map((f) => f.j * n + f.i));
         for (const f of fine!) {

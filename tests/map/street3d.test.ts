@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { generateCity } from '../../src/gen/city';
+import { sunkBy } from '../../src/street/cuttings';
 import { disposeObject, sceneToObject } from '../../src/map/street3d';
 import { dist, projectToPolyline } from '../../src/core/geom';
 import type { City } from '../../src/model/types';
@@ -402,9 +403,11 @@ describe('station entrances', () => {
 
   it('turns the canopy along the track and stands its posts clear of rails, streets and paths, at every station', () => {
     let stations = 0, central = 0;
-    for (const nd of city.rail.nodes) {
-      if (!nd.station || nd.station.underground) continue;
+    for (const node of city.rail.nodes) {
+      if (!node.station || node.station.underground) continue;
       stations++;
+      // that of a station below the street is over its platforms
+      const at = sunkBy(city, node.id) > 0 ? buildScene(city, { pos: { x: node.x, y: node.y } }, 100).markers.find((k) => k.kind === 'station' && k.text === node.station!.name)!.at : node, nd = { ...at, station: node.station };
       const s = buildScene(city, { pos: { x: nd.x, y: nd.y } }, 60);
       const g = sceneToObject(THREE, { ...s, buildings: [], water: [] });
       g.updateMatrixWorld(true);
