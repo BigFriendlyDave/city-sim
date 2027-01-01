@@ -1,13 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { dist, pointAtChainage, polylineLength, projectToPolyline } from '../../src/core/geom';
+import { dist, pointAtChainage, pointInPolygon, polylineLength, projectToPolyline } from '../../src/core/geom';
 import { generateCity } from '../../src/gen/city';
 import type { City, RailEdge } from '../../src/model/types';
 import { cutAt, dipAt, sunkBy } from '../../src/street/cuttings';
 import { deckAt } from '../../src/street/deck';
 import { uncut } from '../../src/street/ground';
-import { platformsOf } from '../../src/street/platforms';
+import { heldOf } from '../../src/street/masts';
+import { PLATFORM, platformsOf } from '../../src/street/platforms';
 import { buildScene, worldOf } from '../../src/street/scene';
+import { STAIR, awningsOf, onStair, stairPoint, wallsOf } from '../../src/street/sunken';
 import { relay, relayTransit } from '../../src/street/termini';
+import { stepsFrom, viewpointAt } from '../../src/street/walk';
+import type { Viewpoint } from '../../src/street/types';
 
 const made = generateCity(1, { size: 15000 }), laid = relay(made);
 const city: City = { ...made, rail: laid.rail, roads: laid.roads, generated: { edges: made.rail.edges }, transit: relayTransit(made.transit!, laid.swaps) };
@@ -60,5 +64,60 @@ describe('stations below the street', () => {
     const { ground: g } = buildScene(city, { pos: { x: finfield.x, y: finfield.y } });
     expect(g.fine!.length).toBeGreaterThan(20);
     for (const f of g.fine!) expect(g.z[f.j * g.n + f.i]).toBeLessThan(f.z[0] + 0.01);
+  });
+
+  it('have walls that keep off the tracks, and stop under a bridge', () => {
+    let under = 0;
+    for (const n of down) for (const p of wallsOf(w, n)) {
+      p.pts.forEach((q, k) => {
+        for (const e of arms(n.id)) expect(projectToPolyline(e.pts, q).dist).toBeGreaterThan(4.5);
+        expect(p.top[k]).toBeGreaterThan(p.foot[k]);
+        expect(p.top[k]).toBeLessThan(uncut(city, q) + 0.01);
+      });
+      if (p.under) under++;
+    }
+    expect(under).toBeGreaterThan(0);
+  });
+
+  it('have stairs, clear of bridges, buildings, masts and boards', () => {
+    for (const n of down) {
+      const { stairs } = n.down!, all = platformsOf(w, n.id), held = arms(n.id).flatMap((e) => heldOf(w, e).masts);
+      expect(stairs.length).toBeGreaterThan(0);
+      for (const s of stairs) {
+        const f = all[s.platform];
+        expect(s.foot).toBeCloseTo(f.z[s.end ? f.z.length - 1 : 0] + PLATFORM.top, 5);
+        expect(Math.abs(s.top - uncut(city, stairPoint(s, 0.75, STAIR.over)))).toBeLessThan(0.1);
+        expect(held.some((m) => onStair(s, m.at, 0.3))).toBe(false);
+        for (let x = 0; x < STAIR.landing + s.run; x += 1) for (const off of [STAIR.near, STAIR.far]) {
+          const p = stairPoint(s, x, off);
+          expect(city.roads.edges.some((r) => r.bridge && projectToPolyline(r.pts, p).dist < r.width / 2)).toBe(false);
+          expect(city.plots.some((q) => q.type !== 'gap_site' && pointInPolygon(p, q.footprint))).toBe(false);
+        }
+      }
+      for (const a of awningsOf(w, n, held.map((m) => m.at))) for (const p of a.pts) for (const s of stairs) expect(onStair(s, p, 0)).toBe(false);
+    }
+  });
+
+  it('are walked down into from the street', () => {
+    for (const n of down) {
+      const mine = city.roads.edges.filter((e) => e.to === n.id), paths = mine.filter((e) => !e.within);
+      expect(paths.length).toBeGreaterThan(0);
+      const seen = new Set<string>(), on = new Set<number>(), lows: number[] = [], todo: Viewpoint[] = paths.flatMap((p) => {
+        // from the street, or from the far end of a path that came to the station before
+        const street = p.meets && city.roads.edges.find((e) => e.id === p.meets!.edge)!, far = made.roads.edges.find((e) => e.id === p.id);
+        return street ? [viewpointAt(city, pointAtChainage(street.pts, p.meets!.s).pt)!] : far ? [viewpointAt(city, dist(p.pts[0], n) > dist(p.pts[p.pts.length - 1], n) ? p.pts[0] : p.pts[p.pts.length - 1])!] : [];
+      });
+      expect(todo.length).toBeGreaterThan(0);
+      while (todo.length && seen.size < 20000) for (const { to } of stepsFrom(city, todo.shift()!)) {
+        const key = `${to.edgeId}|${Math.round(to.s)}|${to.heading.toFixed(1)}`;
+        if (seen.has(key) || dist(to.pos, n) > 300) continue;
+        seen.add(key); todo.push(to); on.add(to.edgeId);
+        const e = mine.find((x) => x.id === to.edgeId);
+        if (e?.within) lows.push(uncut(city, to.pos) + 1.7 - to.z);
+      }
+      // every stair and every platform with one is come to, and the eye goes down with the steps
+      for (const e of mine) if (e.within) expect(on.has(e.id), n.station!.name).toBe(true);
+      expect(Math.max(...lows)).toBeGreaterThan(sunkBy(city, n.id) - PLATFORM.top - 1);
+    }
   });
 });

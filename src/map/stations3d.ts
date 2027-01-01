@@ -29,15 +29,15 @@ export function platformMeshes(THREE: Three, kit: Kit, hold: Hold, scene: Scene,
   const slab = new Builder(), walls = new Builder(), coping = new Builder(), yellow = new Builder(), posts = new Builder();
   const out: ThreeNs.Mesh[] = [];
   for (const f of scene.platforms ?? []) {
-    const { pts, top, foot } = sloped(f), { near, far } = PLATFORM;
+    const { pts, top, foot } = sloped(f), { near, far } = PLATFORM, back = f.to ?? far;
     const strip = (b: Builder, from: number, to: number, lift: number): void => {
       if (f.side > 0) ribbon(b, 0, pts, sq, from, top, to, top, lift);
       else ribbon(b, 0, pts, sq, -to, top, -from, top, lift);
     };
-    strip(slab, near + COPING, far, 0);
+    strip(slab, near + COPING, back, 0);
     strip(coping, near, near + COPING, 0);
     strip(yellow, near + YELLOW[0], near + YELLOW[1], 0.012);
-    for (const off of [near, far]) ribbon(walls, 0, pts, sq, f.side * off, foot, f.side * off, top.map((z) => z - 1), 0, undefined, 1);
+    for (const off of [near, back]) ribbon(walls, 0, pts, sq, f.side * off, foot, f.side * off, top.map((z) => z - 1), 0, undefined, 1);
 
     // the name, to be read from both sides
     const i = f.board?.at ?? Math.floor(f.pts.length / 2), a = f.pts[i - 1], b = f.pts[i], l = dist(a, b), u = { x: (b.x - a.x) / l, y: (b.y - a.y) / l };

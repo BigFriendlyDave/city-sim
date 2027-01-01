@@ -8,6 +8,7 @@ import type { Journey } from '../transit/planner';
 import type { City, GEdge, Grade, RailEdge, RailNode, TransitNetwork } from '../model/types';
 import { addDepots } from './depots';
 import { BANK_REACH, GROUND_STEP, levelled, uncut } from './ground';
+import { addStairs } from './sunken';
 import { FRONT, PITCH, ROOF, TRACKS, WALL, frontAt, halfWide, hallGate, hallPlan, hallPoint, hallWays } from './hall';
 
 /** Half the length of the tracks beside the platforms (m). */
@@ -448,13 +449,13 @@ export function relay(city: City): Relaid {
       lay(last, b, to(k), [...track.slice(till), ...onward], false);
     }
   }
-  if (!swaps.length) return { rail: city.rail, roads: city.roads, swaps };
+  if (!swaps.length) return { ...addStairs(city), swaps };
   const rail: Rail = {
       nodes: city.rail.nodes.flatMap((n) => { const m = moved.get(n.id); return m === null ? [] : [m ?? n]; }),
       edges: city.rail.edges.flatMap((e) => edges.get(e.id) ?? []),
       lines: city.rail.lines.map((l) => ({ ...l, nodeIds: l.nodeIds.filter((id) => moved.get(id) !== null) })),
     }, roads: City['roads'] = { nodes: [...city.roads.nodes, ...more.nodes], edges: [...city.roads.edges, ...more.edges] };
-  return { rail: { ...rail, nodes: addDepots({ ...city, rail, roads }) }, roads, swaps };
+  return { ...addStairs({ ...city, rail: { ...rail, nodes: addDepots({ ...city, rail, roads }) }, roads }), swaps };
 }
 
 /** Where a place on the map was as generated: only the middle of a station that is laid out afresh is somewhere else. */

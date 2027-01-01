@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { generateCity } from '../../src/gen/city';
+import { relay } from '../../src/street/termini';
 import { sunkBy } from '../../src/street/cuttings';
 import { disposeObject, sceneToObject } from '../../src/map/street3d';
 import { dist, projectToPolyline } from '../../src/core/geom';
@@ -401,13 +402,25 @@ describe('station entrances', () => {
     expect(parts.some((b) => Math.abs(b.min.y - ground) < 0.01)).toBe(true);
   });
 
+  it('draws a station below the street with walls, railings, stairs and roofs, and its name at the top of the stairs', () => {
+    const laid = relay(city), on: City = { ...city, rail: laid.rail, roads: laid.roads, generated: { edges: city.rail.edges } };
+    const node = on.rail.nodes.find((n) => n.station?.name === 'Finfield Central')!, s = buildScene(on, { pos: { x: node.x, y: node.y } });
+    expect(s.pits).toHaveLength(1);
+    const g = sceneToObject(THREE, { ...s, buildings: [], water: [] }), parts = g.children.filter((o) => o.userData.kind === 'pit');
+    expect(parts.map((o) => o.userData.part).sort()).toEqual(['coping', 'railing', 'roof', 'steps', 'verge', 'wall']);
+    for (const o of parts) for (const v of (o as THREE.Mesh).geometry.getAttribute('position').array) expect(Number.isFinite(v)).toBe(true);
+    const sign = s.markers.find((m) => m.kind === 'station' && m.text === node.station!.name)!, t = node.down!.stairs[0];
+    expect(sign.below).toBe(true);
+    expect(dist(sign.at, t.at)).toBeLessThan(12);
+  });
+
   it('turns the canopy along the track and stands its posts clear of rails, streets and paths, at every station', () => {
     let stations = 0, central = 0;
     for (const node of city.rail.nodes) {
-      if (!node.station || node.station.underground) continue;
+      // one below the street has roofs over its platforms instead
+      if (!node.station || node.station.underground || sunkBy(city, node.id) > 0) continue;
       stations++;
-      // that of a station below the street is over its platforms
-      const at = sunkBy(city, node.id) > 0 ? buildScene(city, { pos: { x: node.x, y: node.y } }, 100).markers.find((k) => k.kind === 'station' && k.text === node.station!.name)!.at : node, nd = { ...at, station: node.station };
+      const nd = { ...node, station: node.station };
       const s = buildScene(city, { pos: { x: nd.x, y: nd.y } }, 60);
       const g = sceneToObject(THREE, { ...s, buildings: [], water: [] });
       g.updateMatrixWorld(true);
@@ -429,7 +442,7 @@ describe('station entrances', () => {
         .filter((l) => projectToPolyline(l, nd).dist < 0.5).map(([a, b]) => Math.abs(((b.x - a.x) * along.x + (b.y - a.y) * along.z) / dist(a, b)));
       expect(Math.max(...ways), nd.station.name).toBeGreaterThan(0.999);
     }
-    expect(stations - central).toBeGreaterThan(40);
+    expect(stations - central).toBeGreaterThan(30);
   }, 120_000);
 
   it('draws no box or post for an entrance marker, but keeps its name', () => {

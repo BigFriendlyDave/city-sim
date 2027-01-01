@@ -133,7 +133,7 @@ scope.onmessage = (e) => {
         const laid = relay(c);
         swaps = laid.swaps;
         laidRail = laid.rail;
-        scope.postMessage({ type: 'city', jobId: m.jobId, city: swaps.length ? { ...c, rail: laid.rail, roads: laid.roads, generated: { edges: c.rail.edges } } : c });
+        scope.postMessage({ type: 'city', jobId: m.jobId, city: swaps.length || laid.roads !== c.roads ? { ...c, rail: laid.rail, roads: laid.roads, generated: { edges: c.rail.edges } } : c });
       },
     });
   } catch (e) {

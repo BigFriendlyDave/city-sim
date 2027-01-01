@@ -25,28 +25,31 @@ const WALL = 1, KERB = 0.5, TRACK = 3;
 /** No cutting where the hillside above it rises further than this over the track (m). */
 const RISE = 2.5;
 const STEP = 5, CELL = 100;
-/** A station's cutting may have walls in place of banks. */
+/** A station's cutting has walls in place of banks. */
 const UPRIGHT = 0.08;
 /** A station goes down if a road bridge is this close to its middle, and then is level this far along each line; its floor is wide enough for platforms, and as narrow as any again after a while (m). */
-const SUNK_NEAR = 72, SUNK_LEVEL = 74, SUNK_FLOOR = 8.2, NARROWS = 15;
+const SUNK_NEAR = 72, SUNK_LEVEL = 74, SUNK_FLOOR = 8.2, SUNK_LEAST = 6, NARROWS = 15;
+/** The walls stand this far in front of where the ground is cut away, which is as ragged as the grid it is drawn by (m). */
+const WALL_BEFORE = 1.3;
 /** A footpath that comes this near to a sunk station's middle is its own way in (m). */
 const WAY_IN = 12;
 /** A cell of the ground is cut into this many squares each way. */
 export const FINE = 8;
 
 /** One dip of a railway edge: level between `from` and `to` metres along it, `deep` below the ground, back up over `up`/`down`. */
-interface Dip { from: number; to: number; deep: number; up: number; down: number; bank: number; station?: number }
+export interface Dip { from: number; to: number; deep: number; up: number; down: number; bank: number; station?: number }
 interface Over { s: number; road: GEdge; at: number; half: number }
 interface Piece { a: Vec2; b: Vec2; za: number; zb: number; wa: number; wb: number; bank: number }
-interface Cuttings { sunk: Map<number, number>; dips: Map<number, Dip[]>; pieces: Map<number, Piece[]>; fine: Map<number, Float32Array | null> }
+interface Cuttings { sunk: Map<number, number>; all: Map<number, Sunk>; dips: Map<number, Dip[]>; pieces: Map<number, Piece[]>; fine: Map<number, Float32Array | null> }
 const cache = new WeakMap<City, Cuttings>();
 
-const reach: Record<GEdge['cls'], number> = { motorway: 0, main: 2.5, local: 2, lane: 1.2, footpath: 0 };
+/** The width of a pavement (m). */
+export const KERBS: Record<GEdge['cls'], number> = { motorway: 0, main: 2.5, local: 2, lane: 1.2, footpath: 0 };
 const key = (i: number, j: number): number => i * 1e6 + j;
 const ease = (t: number): number => (t <= 0 ? 1 : t >= 1 ? 0 : 1 - t * t * (3 - 2 * t));
 const depthOf = (d: Dip, s: number): number => d.deep * (s < d.from ? ease((d.from - s) / d.up) : s > d.to ? ease((s - d.to) / d.down) : 1);
 /** From the middle of the line to where the banks start: further beside platforms. */
-const floorOf = (d: Dip, s: number): number => (d.station === undefined ? FLOOR : FLOOR + (SUNK_FLOOR - FLOOR) * Math.max(0, 1 - Math.max(0, d.from - s, s - d.to) / NARROWS));
+const floorOf = (d: Dip, s: number): number => (d.station === undefined ? FLOOR : SUNK_LEAST + (SUNK_FLOOR - SUNK_LEAST) * Math.max(0, 1 - Math.max(0, d.from - s, s - d.to) / NARROWS));
 const grow = (b: BBox, r: number): BBox => ({ minX: b.minX - r, minY: b.minY - r, maxX: b.maxX + r, maxY: b.maxY + r });
 
 /** Where segments a→b and p→q cross, as shares of each. */
@@ -60,10 +63,10 @@ function meet(a: Vec2, b: Vec2, p: Vec2, q: Vec2): [number, number] | null {
 function cuttingsOf(city: City): Cuttings {
   let c = cache.get(city);
   if (c) return c;
-  c = { sunk: new Map(), dips: new Map(), pieces: new Map(), fine: new Map() };
+  c = { sunk: new Map(), all: new Map(), dips: new Map(), pieces: new Map(), fine: new Map() };
   cache.set(city, c);
   const roads = new SpatialGrid<GEdge>(city.size, CELL), plots = new SpatialGrid<Plot>(city.size, CELL), rail = new SpatialGrid<RailEdge>(city.size, CELL);
-  for (const e of city.roads.edges) roads.insert(e, bbox(e.pts));
+  for (const e of city.roads.edges) if (e.to === undefined) roads.insert(e, bbox(e.pts));
   for (const p of city.plots) if (p.type !== 'gap_site' && p.type !== 'car_park') plots.insert(p, bbox(p.footprint));
   for (const e of city.rail.edges) if (!e.tunnel) rail.insert(e, bbox(e.pts));
   const node = new Map(city.rail.nodes.map((n) => [n.id, n]));
@@ -85,7 +88,7 @@ function cuttingsOf(city: City): Cuttings {
           const p = r.pts[j - 1], q = r.pts[j], m = dist(p, q), hit = meet(a, b, p, q);
           if (hit) {
             const s = len + hit[0] * l, sin = Math.abs((b.x - a.x) * (q.y - p.y) - (b.y - a.y) * (q.x - p.x)) / (l * m);
-            if (r.bridge) over.push({ s, road: r, at: along + hit[1] * m, half: (r.width / 2 + reach[r.cls] + 1) / Math.max(sin, 0.3) });
+            if (r.bridge) over.push({ s, road: r, at: along + hit[1] * m, half: (r.width / 2 + KERBS[r.cls] + 1) / Math.max(sin, 0.3) });
             else if (!waysIn.has(r.id)) level.push(s);
           }
           along += m;
@@ -99,7 +102,9 @@ function cuttingsOf(city: City): Cuttings {
     }
     seen.set(e.id, { over, level, len });
   }
-  const sunk = sink(city, node, seen, roads, plots, rail, waysIn);
+  // once the city is laid out it is known which go down, and the paths to their stairs do not change that
+  const sunk = city.rail.sunk ? new Map(city.rail.nodes.flatMap((n) => (n.down ? [[n.id, n.down] as const] : []))) : sink(city, node, seen, roads, plots, rail, waysIn);
+  c.all = sunk;
   for (const [id, { deep }] of sunk) c.sunk.set(id, deep);
   for (const e of [...city.rail.edges].sort((a, b) => a.id - b.id)) {
     const at = seen.get(e.id);
@@ -140,7 +145,7 @@ function deepUnder(city: City, e: RailEdge, o: Over, len: number): number {
   return high - under + HEADROOM;
 }
 
-interface Sunk { deep: number; dips: { edge: number; dip: Dip }[] }
+export interface Sunk { deep: number; dips: { edge: number; dip: Dip }[] }
 /** The stations that go down under the road over them, where there is room along every line: how far, and their dips. */
 function sink(city: City, node: Map<number, RailNode>, seen: Map<number, { over: Over[]; level: number[]; len: number }>, roads: SpatialGrid<GEdge>, plots: SpatialGrid<Plot>, rail: SpatialGrid<RailEdge>, waysIn: ReadonlySet<number>): Map<number, Sunk> {
   const out = new Map<number, Sunk>();
@@ -166,8 +171,8 @@ function sink(city: City, node: Map<number, RailNode>, seen: Map<number, { over:
       for (const to of [...more.sort((p, q) => q - p), SUNK_LEVEL]) {
         const up = Math.min(RAMP_MOST, a.end - to);
         if (up < RAMP_LEAST) continue;
-        for (const bank of [...BANKS, UPRIGHT]) for (const ramp of [up, (up + RAMP_LEAST) / 2, RAMP_LEAST]) {
-          const d: Dip = a.back ? { from: a.len - to, to: a.len, deep, up: ramp, down: 0, bank, station: n.id } : { from: 0, to, deep, up: 0, down: ramp, bank, station: n.id };
+        for (const ramp of [up, (up + RAMP_LEAST) / 2, RAMP_LEAST]) {
+          const d: Dip = a.back ? { from: a.len - to, to: a.len, deep, up: ramp, down: 0, bank: UPRIGHT, station: n.id } : { from: 0, to, deep, up: 0, down: ramp, bank: UPRIGHT, station: n.id };
           if (!dip && clear(city, a.e, d, roads, plots, rail, own, waysIn)) dip = d;
         }
         if (dip) break;
@@ -200,7 +205,7 @@ function clear(city: City, e: RailEdge, d: Dip, roads: SpatialGrid<GEdge>, plots
     if (rise > RISE) return false;
     const wide = FLOOR + (deep + rise) * d.bank, near = grow(bbox([p]), wide + 20);
     for (const q of plots.query(near)) if (nearShape(q.footprint, p, wide + WALL)) return false;
-    for (const r of roads.query(near)) if (!r.bridge && !ways?.has(r.id) && nearLine(r.pts, p, r.width / 2 + reach[r.cls] + wide + KERB)) return false;
+    for (const r of roads.query(near)) if (!r.bridge && !ways?.has(r.id) && nearLine(r.pts, p, r.width / 2 + KERBS[r.cls] + wide + KERB)) return false;
     for (const o of rail.query(near)) if (!own.includes(o) && nearLine(o.pts, p, wide + TRACK)) return false;
   }
   return true;
@@ -211,7 +216,7 @@ export const RAIL_TRACK = 1.7;
 /** Half the flat top of the railway's bed (m): it is level across, on the higher side's ground. */
 export const RAIL_BED = 3.3;
 /** The height the railway's bed is on, before any dip, `s` metres along. */
-function bedAt(city: City, e: RailEdge, s: number): number {
+export function bedAt(city: City, e: RailEdge, s: number): number {
   const { pt, dir } = pointAtChainage(e.pts, s);
   let z = uncut(city, pt);
   for (const k of [RAIL_BED, -RAIL_BED]) z = Math.max(z, uncut(city, { x: pt.x - dir.y * k, y: pt.y + dir.x * k }));
@@ -288,5 +293,10 @@ export function dipAt(city: City, e: RailEdge, s: number): number {
 }
 /** How far down in a cutting of its own a station lies (m): 0 if it is on the ground. */
 export const sunkBy = (city: City, node: number): number => cuttingsOf(city).sunk.get(node) ?? 0;
+/** The stations that are down in a cutting, and their dips. */
+export const sunkIn = (city: City): ReadonlyMap<number, Sunk> => cuttingsOf(city).all;
+/** From the middle of the line to the wall beside it, in a station's dip. */
+export const wallOf = (d: Dip, s: number): number => floorOf(d, s) - WALL_BEFORE;
+export const depthIn = depthOf;
 /** The crossings that have a cutting, for checks: by railway edge. */
 export const dipsOf = (city: City): ReadonlyMap<number, readonly Dip[]> => cuttingsOf(city).dips;

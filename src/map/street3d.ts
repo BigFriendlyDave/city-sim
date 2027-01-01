@@ -16,6 +16,7 @@ import { bridgeMeshes } from './bridges3d';
 import { depotMeshes } from './depot3d';
 import { hallMeshes } from './hall3d';
 import { platformMeshes } from './stations3d';
+import { pitMeshes } from './pits3d';
 import { wireMeshes } from './wires3d';
 import { trackMeshes } from './tracks3d';
 import { shopMeshes } from './shops3d';
@@ -232,6 +233,7 @@ function buildingMesh(THREE: Three, kit: Kit, hold: Hold, bd: SceneBuilding): Th
 
 const MARKER: Record<string, { size: [number, number, number]; colour: string }> = {
   station: { size: [8, 0.4, 9.2], colour: '#8c8f96' },
+  station_post: { size: [0.16, 3, 0.16], colour: '#1d3f72' },
   tram_stop: { size: [0.12, 3, 0.12], colour: '#b8452f' },
   bus_stop: { size: [0.12, 3, 0.12], colour: '#2f6fb8' },
   street_sign: { size: [0.08, 2.4, 0.08], colour: '#5a5f66' },
@@ -538,7 +540,7 @@ export function sceneToObject(THREE: Three, scene: Scene, kit?: Kit, on: string 
   }
 
   // rail and tram lines
-  const tracks = [...trackMeshes(THREE, mats, scene, sq), ...bridgeMeshes(THREE, mats, scene, sq), ...platformMeshes(THREE, mats, hold, scene, sq), ...hallMeshes(THREE, mats, hold, scene), ...depotMeshes(THREE, mats, hold, scene, sq), ...wireMeshes(THREE, mats, scene, sq)];
+  const tracks = [...trackMeshes(THREE, mats, scene, sq), ...bridgeMeshes(THREE, mats, scene, sq), ...platformMeshes(THREE, mats, hold, scene, sq), ...pitMeshes(THREE, mats, scene, sq), ...hallMeshes(THREE, mats, hold, scene), ...depotMeshes(THREE, mats, hold, scene, sq), ...wireMeshes(THREE, mats, scene, sq)];
   if (tracks.length) root.add(...tracks);
 
   // buildings
@@ -574,14 +576,14 @@ export function sceneToObject(THREE: Three, scene: Scene, kit?: Kit, on: string 
       root.add(o);
       continue;
     }
-    const spec = MARKER[mk.kind];
-    let geo = geos.get(mk.kind);
-    if (!geo) { geo = new THREE.BoxGeometry(...spec.size); geos.set(mk.kind, geo); }
+    const key = mk.below ? 'station_post' : mk.kind, spec = MARKER[key];
+    let geo = geos.get(key);
+    if (!geo) { geo = new THREE.BoxGeometry(...spec.size); geos.set(key, geo); }
     const m = new THREE.Mesh(geo, mats.plain(spec.colour));
     const stand = mk.post ?? { at: mk.at, z: mk.z };
-    m.position.set(stand.at.x, stand.z + (mk.kind === 'station' ? CANOPY_AT : 0) + spec.size[1] / 2, stand.at.y);
+    m.position.set(stand.at.x, stand.z + (key === 'station' ? CANOPY_AT : 0) + spec.size[1] / 2, stand.at.y);
     m.userData = { kind: 'marker', marker: mk.kind, text: names.join(', '), ...(mk.kind === 'street_sign' ? { names } : {}) };
-    if (mk.kind === 'station') {
+    if (key === 'station') {
       let post = geos.get('canopy_post');
       if (!post) { post = new THREE.BoxGeometry(CANOPY_POST, CANOPY_AT, CANOPY_POST); geos.set('canopy_post', post); }
       const [w, h, d] = spec.size;

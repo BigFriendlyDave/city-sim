@@ -33,3 +33,14 @@ water cut into; every platform that is served has stairs from a street; the heig
 **As built, step 1.** 29 of the 45 go down. At the rest a street, a building, the next station or a public footpath over the line is too close; those with only
 a footpath in the way could go down if it had a footbridge (step 3). Where a bank has no room the cutting has upright sides. The ground's coarse grid now follows
 every cutting: before, a spike of uncut ground could stand at its corners, in the older cuttings too.
+
+## As built, step 2
+
+- The pit has walls along its whole length, not walls by the platforms and grass banks beyond: banks left a ragged edge, and took room that stairs and paths need. The walls have a coping, a strip of grass and a railing, and stop under a bridge.
+- `src/street/sunken.ts` lays out the walls, the stairs, the roofs and the paths; `relay` adds them (`RailNode.down`, and edges with `GEdge.to`). `src/map/pits3d.ts` draws them.
+- Each stair is at the back of its platform near one end, never under a bridge, with a path by the shortest clear way to a pavement or to what is left of the old path. An old path that led onto the tracks is cut short at the wall, or goes.
+- The stairs start from the ground beside the street, not from the bridge, so the parapet has no gap.
+- Every station below the street has at least one stair. In 12 cities, 53 of 62 platforms have their own; the other 9 have no room, or no clear way to a street.
+- Each platform has a roof of its own where there is room, in place of the one canopy over the tracks. The station's name is on a post at the top of its first stair.
+- Left for step 3: people still go by the old paths.
+- Laying out the railway (`relay`) takes about 0.5 to 1 s longer than before for a city: to be looked at in step 4.

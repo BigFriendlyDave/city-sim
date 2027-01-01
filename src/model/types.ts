@@ -58,7 +58,7 @@ export interface Terrain {
 export interface ValleyFloor { id: Course['id']; s: number[]; level: number[] }
 export type RoadClass = 'motorway' | 'main' | 'local' | 'lane' | 'footpath';
 export interface GNode { id: number; x: number; y: number }
-export interface GEdge { id: number; a: number; b: number; pts: Vec2[] /* includes endpoints */; cls: RoadClass; width: number; bridge: boolean; streetId?: string; /** A path laid out for the map whose start is at the kerb of another road, part of the way along that: which, and how far along. */ meets?: { edge: number; s: number }; /** Inside a station laid out for the map (street/termini.ts): its name, and the height of the floor at each point (m). */ within?: { name: string; level: number[] } }
+export interface GEdge { /** A path laid out for the map to the stairs of this station (a rail node). */ to?: number; id: number; a: number; b: number; pts: Vec2[] /* includes endpoints */; cls: RoadClass; width: number; bridge: boolean; streetId?: string; /** A path laid out for the map whose start is at the kerb of another road, part of the way along that: which, and how far along. */ meets?: { edge: number; s: number }; /** Inside a station laid out for the map (street/termini.ts): its name, and the height of the floor at each point (m). */ within?: { name: string; level: number[] } }
 export interface Graph { nodes: GNode[]; edges: GEdge[] }
 export type WaterKind = 'river' | 'tributary' | 'canal' | 'dock';
 export interface WaterBody { id: string; kind: WaterKind; centreline: Vec2[]; width: number[] /* per vertex */; polygon: Vec2[]; name?: string; level?: number[] /* water level (m) per centreline vertex, non-increasing downstream; river bodies */; nameUpstream?: string /* Pittsburgh-like 'river': the name of river A above splitS */; splitS?: number /* chainage of the confluence on this centreline */ }
@@ -76,7 +76,11 @@ export interface Depot {
   at: Vec2; along: Vec2; side: 1 | -1; base: number; rise: number; wide: number /* how far across its fence is */;
   tracks: { pts: Vec2[]; z: number[]; y: number }[]; shed: { y0: number; y1: number } /* what is between these is under its roof */; plan: { yard: Vec2[]; shed: Vec2[] } /* for the map */;
 }
+/** A stair at the back of a platform (by its place in the station's list, at its first end or its last), below the street: where its landing starts, on the middle of the line; the way down and the way out from the line; the heights of its top and its foot, and how long the steps are. */
+export interface Stair { platform: number; end: 0 | 1; at: Vec2; along: Vec2; out: Vec2; top: number; foot: number; run: number }
 export interface RailNode {
+  /** A station that lies below the street, as laid out for the map (street/sunken.ts): how deep, and how each of its lines goes down to it. */
+  down?: { deep: number; dips: { edge: number; dip: { from: number; to: number; deep: number; up: number; down: number; bank: number; station?: number } }[]; stairs: Stair[] };
   id: number; x: number; y: number;
   station?: { name: string; terminus: boolean; underground: boolean };
   portal?: boolean; junction?: boolean;
@@ -118,4 +122,4 @@ export type CampusUse = 'main' | 'department' | 'library' | 'union' | 'sports' |
 export interface Campus { universityId: string; use: CampusUse; departments: string[]; beds: number }
 /** A university: 'U1' the old one (named after the city), 'U2' the merged one (a regional name). cores[0] is the main core. */
 export interface University { id: string; name: string; kind: 'old' | 'merged'; cores: { name: string; at: Vec2; node: number /* road node id */ }[] }
-export interface City { version: number; seed: number; name: string; size: number; centre: Vec2; terrain: Terrain; water: WaterBody[]; waterGraph: { nodes: WaterNode[]; edges: WaterEdge[] }; roads: Graph; rail: { nodes: RailNode[]; edges: RailEdge[]; lines: RailLine[] }; generated?: { edges: RailEdge[] } /* the railway as generated, where `rail` is as laid out for the map */; districts: District[]; streets: Street[]; plots: Plot[]; openSpaces: OpenSpace[]; shopping: ShoppingArea[]; transfers: Transfer[]; universities: University[]; businesses: Business[] /* sorted by id */; transit: TransitNetwork | null /* null until the transit stage has run */; stats: { dwellings: number; residents: number; businessUnits: number; plots: number; genMs: number } }
+export interface City { version: number; seed: number; name: string; size: number; centre: Vec2; terrain: Terrain; water: WaterBody[]; waterGraph: { nodes: WaterNode[]; edges: WaterEdge[] }; roads: Graph; rail: { nodes: RailNode[]; edges: RailEdge[]; lines: RailLine[]; /** Laid out for the map: the stations below the street say so themselves. */ sunk?: true }; generated?: { edges: RailEdge[] } /* the railway as generated, where `rail` is as laid out for the map */; districts: District[]; streets: Street[]; plots: Plot[]; openSpaces: OpenSpace[]; shopping: ShoppingArea[]; transfers: Transfer[]; universities: University[]; businesses: Business[] /* sorted by id */; transit: TransitNetwork | null /* null until the transit stage has run */; stats: { dwellings: number; residents: number; businessUnits: number; plots: number; genMs: number } }

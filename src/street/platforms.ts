@@ -23,11 +23,14 @@ const IN_LINE = 0.9;
 /** The ground beside it may rise this far over the track, and fall this far below it (m). */
 const ABOVE = 0.7, BELOW = 2.5;
 
+/** What placing platforms needs to know of the city. */
+export type Land = Pick<World, 'city' | 'plots' | 'roads' | 'rail' | 'reach'>;
+
 const caches = new WeakMap<City, Map<number, ScenePlatform[]>>();
 const around = (p: Vec2, r: number): BBox => ({ minX: p.x - r, minY: p.y - r, maxX: p.x + r, maxY: p.y + r });
 
 /** Whether p, a point of a platform beside edge e, has nothing there. */
-function free(w: World, e: RailEdge, p: Vec2, down: boolean): boolean {
+function free(w: Land, e: RailEdge, p: Vec2, down: boolean): boolean {
   for (const q of w.plots.query(around(p, 1))) if (nearShape(q.footprint, p, CLEAR)) return false;
   for (const r of w.roads.query(around(p, 20))) if (!(down && (r.bridge || r.cls === 'footpath')) && nearLine(r.pts, p, w.reach(r) + CLEAR)) return false;
   for (const r of w.rail.query(around(p, 5))) if (r !== e && !r.tunnel && nearLine(r.pts, p, PLATFORM.near - 0.05)) return false;
@@ -39,7 +42,7 @@ function free(w: World, e: RailEdge, p: Vec2, down: boolean): boolean {
 
 interface Built { f: ScenePlatform; e: RailEdge; gap: number }
 /** One of a station's platforms; the second is for trains the other way, and facing the first if it can. */
-function build(w: World, node: { id: number; station: { name: string } }, on: RailEdge[], first?: Built): Built | null {
+function build(w: Land, node: { id: number; station: { name: string } }, on: RailEdge[], first?: Built): Built | null {
   const { city } = w, edges = on.filter((e) => !e.tunnel && !e.bridge && (e.a === node.id || e.b === node.id)).sort((a, b) => a.id - b.id);
   /** Down in a cutting, level and wide enough all along. */
   const deep = sunkBy(city, node.id), down = deep > 0;
@@ -102,7 +105,7 @@ function hallPlatforms(city: City, node: RailNode, name: string): ScenePlatform[
 }
 
 /** The platforms of the station at a railway node, one for each way; fewer where there is no room, none underground. */
-export function platformsOf(w: World, id: number): ScenePlatform[] {
+export function platformsOf(w: Land, id: number): ScenePlatform[] {
   let c = caches.get(w.city);
   if (!c) { c = new Map(); caches.set(w.city, c); }
   let p = c.get(id);
@@ -126,7 +129,8 @@ export function platformsOf(w: World, id: number): ScenePlatform[] {
       }
       p = all.map((x) => x.f);
     }
-    p.forEach((f, k) => { f.node = id; f.number = k + 1; });
+    const down = sunkBy(w.city, id) > 0;
+    p.forEach((f, k) => { f.node = id; f.number = k + 1; if (down) f.to = 6.95; });
     c.set(id, p);
   }
   return p;

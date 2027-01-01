@@ -206,11 +206,13 @@ describe('a station whose lines all end there', () => {
   }, 30_000);
 
   it('adds paths without touching the streets', () => {
-    const { nodes, edges } = city.roads, n = made.roads.edges.length;
-    expect(edges.slice(0, n)).toEqual(made.roads.edges);
+    const { nodes, edges } = city.roads, old = new Map(made.roads.edges.map((e) => [e.id, e])), kept = new Set(edges.map((e) => e.id));
+    // all that changes is a path that led onto the tracks of a station below the street: cut short, or gone
+    for (const e of edges) if (old.has(e.id) && e.to === undefined) expect(e).toEqual(old.get(e.id));
+    for (const e of made.roads.edges) if (!kept.has(e.id) || edges.some((x) => x.id === e.id && x.to !== undefined)) expect(e.cls).toBe('footpath');
     expect(new Set(edges.map((e) => e.id)).size).toBe(edges.length);
     const at = new Map(nodes.map((q) => [q.id, q]));
-    for (const e of edges.slice(n)) {
+    for (const e of edges.filter((x) => !old.has(x.id) || x.to !== undefined)) {
       expect(e.cls).toBe('footpath');
       expect(dist(at.get(e.a)!, e.pts[0])).toBeLessThan(0.01);
       expect(dist(at.get(e.b)!, e.pts[e.pts.length - 1])).toBeLessThan(0.01);

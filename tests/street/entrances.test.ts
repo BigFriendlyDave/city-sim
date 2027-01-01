@@ -44,7 +44,7 @@ describe('a big station without a path of its own', () => {
     expect(start.edgeId).toBe(street.id);
     const seen = new Map<string, Viewpoint>([[key(start), start]]), todo = [start];
     while (todo.length && seen.size < 6000) for (const { to } of stepsFrom(city, todo.pop()!)) if (dist(to.pos, hall) < 120 && !seen.has(key(to))) { seen.set(key(to), to); todo.push(to); }
-    const within = new Set(city.roads.edges.filter((e) => e.within).map((e) => e.id));
+    const within = new Set(city.roads.edges.filter((e) => e.within && e.to === undefined).map((e) => e.id));
     expect(new Set([...seen.values()].filter((v) => within.has(v.edgeId)).map((v) => v.edgeId)).size).toBe(within.size);
     const out = stepsFrom(city, { ...viewpointAt(city, path.pts[0], 1)!, edgeId: path.id, s: 1 }).filter((x) => x.to.edgeId === street.id);
     expect(out).toHaveLength(2);
@@ -69,7 +69,8 @@ describe('a big station without a path of its own', () => {
   });
 
   it('leaves the streets, and the cars parked in them, as they were', () => {
-    expect(city.roads.edges.slice(0, made.roads.edges.length)).toEqual(made.roads.edges);
+    const streets = (c: City): GEdge[] => c.roads.edges.filter((e) => e.cls !== 'footpath');
+    expect(streets(city)).toEqual(streets(made));
     const by = made.streets.filter((x) => x.line.some((p) => dist(p, hall) < 800));
     expect(by.some((x) => x.id === street.streetId)).toBe(true);
     for (const x of by) expect(carsOn(city, x)).toEqual(carsOn(made, x));

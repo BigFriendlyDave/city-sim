@@ -1,6 +1,6 @@
 import type { Ends } from './offset';
 import type { Vec2 } from '../core/geom';
-import type { Depot, RoadClass } from '../model/types';
+import type { Depot, RoadClass, Stair } from '../model/types';
 
 /** An eye position on the road graph. */
 export interface Viewpoint {
@@ -119,7 +119,8 @@ export interface SceneRoad {
  */
 export interface SceneLine { kind: 'rail' | 'tram'; pts: Vec2[]; z: number[]; sides?: { left: number[]; right: number[] }; from?: number; bridge?: true; route?: string; held?: number[]; hung?: number[]; cross?: [number, number][] /* where its two tracks are joined, as `held` is measured */ }
 /** `post`: where its post stands on the pavement, when `at` is in the road; `entrance`: an underground station's marker at its door; the building there is what is drawn. */
-export interface SceneMarker { kind: 'station' | 'tram_stop' | 'bus_stop' | 'street_sign'; at: Vec2; z: number; text: string; entrance?: true; post?: { at: Vec2; z: number } }
+/** `below`: a station below the street, whose name is on a post at the top of its stairs. */
+export interface SceneMarker { kind: 'station' | 'tram_stop' | 'bus_stop' | 'street_sign'; at: Vec2; z: number; text: string; entrance?: true; below?: true; post?: { at: Vec2; z: number } }
 export interface SceneWater { id: string /* the WaterBody id */; polygon: Vec2[] /* clipped to the scene square */; level: number }
 /** A tree at `at` on ground `z`, `height` m to the top of its crown, in one of three greens. */
 export interface SceneTree { at: Vec2; z: number; height: number; tone: 0 | 1 | 2 }
@@ -139,7 +140,15 @@ export interface SceneCar { id: string; at: Vec2; z: number; along: Vec2; rise: 
  * line's own height and `foot` the lowest ground under the platform. `board`: which of its points the name stands at, if not
  * half way along, and how far in from the back (m). `node` is its station on the railway, and `number` its own there, from 1.
  */
-export interface ScenePlatform { name: string; pts: Vec2[]; z: number[]; foot: number[]; side: 1 | -1; board?: { at: number; back: number }; node?: number; number?: number }
+/**
+ * A stretch of the wall round a station below the street: its line, the way out from the pit, its foot and its top at each point, and how
+ * wide the grass along the top is, with the ground's height at its far side; none of that `under` a bridge.
+ */
+export interface PitWall { pts: Vec2[]; out: Vec2[]; foot: number[]; top: number[]; under: boolean; verge: { wide: number; z: number }[] }
+/** A roof over part of a platform below the street: the line of the track beside it, and the platform's height there. */
+export interface Awning { pts: Vec2[]; z: number[]; side: 1 | -1 }
+/** `to`: its back is this far from the line, up against a wall. */
+export interface ScenePlatform { to?: number; name: string; pts: Vec2[]; z: number[]; foot: number[]; side: 1 | -1; board?: { at: number; back: number }; node?: number; number?: number }
 /**
  * The building of a station whose lines all end there (street/hall.ts), in its own directions: x along the tracks (`along`)
  * and y across them (to the right of it on the map), from its middle `at`. `side` is where the street is, `half` how far out
@@ -171,6 +180,8 @@ export interface Scene {
   /** Clocks on posts, with a face each way along the street. */
   clocks?: SceneThing[];
   platforms?: ScenePlatform[];
+  /** The walls and the stairs of stations below the street. */
+  pits?: { walls: PitWall[]; stairs: Stair[]; awnings: Awning[] }[];
   /** The ends of lines that stop at a station: the middle of the two tracks, the way that trains leave, and the line's own height. */
   buffers?: { at: Vec2; dir: Vec2; z: number }[];
   spans?: SceneSpan[];

@@ -21,6 +21,7 @@ import type { Scene, SceneBuilding, SceneCar, SceneHall, SceneLamp, SceneLine, S
 import { EYE_HEIGHT, STEP_LENGTH } from './walk';
 import { passagesOf } from './passages';
 import { ROOF, hallOf, inHall } from './hall';
+import { STAIR, awningsOf, stairPoint, wallsOf as pitWallsOf } from './sunken';
 import { PLATFORM, onPlatform, platformsOf } from './platforms';
 import { heldOf } from './masts';
 import { signOf, spansOf, stopPostOf } from './poles';
@@ -411,7 +412,9 @@ function settle(pts: Vec2[], strips: Strip[], surface: (p: Vec2) => number, ends
 type Profile = Pick<SceneRoad, 'pts' | 'z' | 'edgeZ' | 'kerbZ'>;
 
 /** A road's points, with one at least every ROAD_STEP inside `grid`, and its heights: centre, edges and kerbs. */
-function profileOf(city: City, e: GEdge, grid: BBox, surface: (p: Vec2) => number, ends?: Ends): Profile {
+function profileOf(city: City, e: GEdge, grid: BBox, drawn: (p: Vec2) => number, ends?: Ends): Profile {
+  // a path to a station's stairs is at the top of its wall, where the ground behind is cut away
+  const surface = e.to === undefined ? drawn : (p: Vec2): number => uncut(city, p) + 0.02;
   const pts = resample(e.pts, grid, ROAD_STEP);
   const z = e.bridge ? chainages(pts).map((s) => deckAt(city, e.pts, s)) : pts.map((p) => surface(p));
   const pavement = PAVEMENT[e.cls];
@@ -697,6 +700,7 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     markers.push({ kind: 'station', at: { x: at.x, y: at.y }, z: ground(city, at), text, ...(door ? { entrance: true as const } : {}) });
   };
   const depots = depotsOf(city).filter((d) => dist(depotPoint(d, (YARD.from + YARD.to) / 2, d.wide / 2), c) <= radius * 1.45 + YARD.end / 2);
+  const pits: NonNullable<Scene['pits']> = [];
   const platforms: ScenePlatform[] = [], buffers: Scene['buffers'] = [], halls: SceneHall[] = [], inside: RailNode[] = [];
   for (const nd of city.rail.nodes) {
     if (!nd.station) continue;
@@ -709,15 +713,11 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
       buffers.push({ at, dir, z: Math.max(beside(0), beside(RAIL_BED), beside(-RAIL_BED)) });
     }
     const under = nd.station.underground;
+    if (sunkBy(city, nd.id) > 0 && dist(nd, c) <= radius + 200) pits.push({ walls: pitWallsOf(ctx.world, nd), stairs: nd.down?.stairs ?? [], awnings: awningsOf(ctx.world, nd, city.rail.edges.filter((e) => e.a === nd.id || e.b === nd.id).flatMap((e) => heldOf(ctx.world, e).masts.map((m) => m.at))) });
     if (sunkBy(city, nd.id) > 0) {
-      // down in its cutting the canopy is over the platforms, as far from any bridge as it can be
-      let at: Vec2 = nd, most = -1;
-      for (const f of platformsOf(ctx.world, nd.id).slice(0, 1)) for (const p of f.pts) {
-        let near = 40;
-        for (const r of ctx.roads.query({ minX: p.x - 40, minY: p.y - 40, maxX: p.x + 40, maxY: p.y + 40 })) if (r.bridge) near = Math.min(near, projectToPolyline(r.pts, p).dist - r.width / 2);
-        if (near > most) { most = near; at = p; }
-      }
-      if (dist(at, c) <= radius) markers.push({ kind: 'station', at: { x: at.x, y: at.y }, z: surfaceAt(city, at), text: nd.station.name });
+      // the name is on a post beside the top of the stairs; the platforms have roofs of their own
+      const t = nd.down?.stairs[0], at = t ? stairPoint(t, -1, STAIR.over) : { x: nd.x, y: nd.y };
+      if (dist(at, c) <= radius) markers.push({ kind: 'station', at, z: uncut(city, at), text: nd.station.name, below: true });
       continue;
     }
     // a hall has its name on its front
@@ -736,5 +736,5 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     }
   }
 
-  return { centre: { x: c.x, y: c.y }, radius, ground: { x0, y0, step: GROUND_STEP, n, z, fine }, buildings, roads, lines, water, markers, trees: trees(ctx.world, c, radius).filter((t) => cutAt(city, t.at) < 0.3 && !platforms.some((f) => onPlatform(f, t.at, 1.5)) && !inside.some((h) => inHall(h, t.at, 3)) && !depots.some((d) => inDepot(d, t.at, 4))), fences: runs, lamps, cars, benches, bins, clocks, platforms, buffers, spans, masts, halls, depots };
+  return { centre: { x: c.x, y: c.y }, radius, ground: { x0, y0, step: GROUND_STEP, n, z, fine }, buildings, roads, lines, water, markers, trees: trees(ctx.world, c, radius).filter((t) => cutAt(city, t.at) < 0.3 && !platforms.some((f) => onPlatform(f, t.at, 1.5)) && !inside.some((h) => inHall(h, t.at, 3)) && !depots.some((d) => inDepot(d, t.at, 4))), fences: runs, lamps, cars, benches, bins, clocks, pits, platforms, buffers, spans, masts, halls, depots };
 }
