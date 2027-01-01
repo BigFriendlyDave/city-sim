@@ -31,7 +31,7 @@ describe('the shopping centre', () => {
       const c = bd.centre!, F = bd.footprint;
       expect(bd.sign).toBe(plot.address.name);
       expect(c.ways.map((w) => toWall(F, w.a).side).sort()).toEqual([0, 1, 2, 3]);
-      expect(c.units.map((u) => u.name).sort()).toEqual(city.businesses.filter((b) => b.plotId === plot.id).map((b) => b.name).sort());
+      expect([...new Set(c.units.map((u) => u.name))].sort()).toEqual(city.businesses.filter((b) => b.plotId === plot.id).map((b) => b.name).sort());
       // on the walls, facing out, and nothing over anything else
       const spans: [number, number][][] = F.map(() => []);
       for (const u of [...c.ways, ...c.units]) {
@@ -39,15 +39,30 @@ describe('the shopping centre', () => {
         expect(a.off + b.off).toBeLessThan(1e-6);
         expect(a.side).toBe(b.side);
         spans[a.side].push([a.s, b.s]);
-        expect(dist(u.a, u.b)).toBeGreaterThan(7);
+        expect(dist(u.a, u.b)).toBeGreaterThan(5);
         const mid = { x: (F[0].x + F[2].x) / 2, y: (F[0].y + F[2].y) / 2 };
         expect((u.a.x - mid.x) * u.n.x + (u.a.y - mid.y) * u.n.y).toBeGreaterThan(0);
       }
       for (const [i, l] of spans.entries()) {
         l.sort((x, y) => x[0] - y[0]);
-        l.forEach(([s0, s1], k) => { expect(s1).toBeGreaterThan(s0); expect(s0).toBeGreaterThan(k ? l[k - 1][1] - 1e-6 : 1); });
-        expect(l[l.length - 1][1]).toBeLessThan(dist(F[i], F[(i + 1) % F.length]) - 1);
+        l.forEach(([s0, s1], k) => { expect(s1).toBeGreaterThan(s0); expect(s0).toBeGreaterThan(k ? l[k - 1][1] - 1e-6 : 0.2); });
+        expect(l[l.length - 1][1]).toBeLessThan(dist(F[i], F[(i + 1) % F.length]) - 0.2);
       }
+    }
+  });
+
+  it('has the same shop on both sides of each corner', () => {
+    for (const { bd } of cases) {
+      const { units } = bd.centre!, F = bd.footprint;
+      for (const p of F) {
+        const by = units.filter((u) => Math.min(dist(u.a, p), dist(u.b, p)) < 1);
+        expect(by).toHaveLength(2);
+        expect(toWall(F, by[0].a).side).not.toBe(toWall(F, by[1].a).side);
+        const [a, b] = by.map(({ name, trade, paint, ink, serif, turn }) => ({ name, trade, paint, ink, serif, turn }));
+        expect(a).toEqual(b);
+      }
+      // and no other has two windows
+      expect(units.length).toBe(new Set(units.map((u) => u.name)).size + F.length);
     }
   });
 

@@ -23,3 +23,9 @@ travel agents; a few styles of wall and window.
 what is seen only through glass.
 
 **Steps.** 1. The centre. 2. The offices; speed; a final review.
+
+## Later: shops round the corners
+
+Two different shops met at each corner of a shopping centre, where there is room for only one. The shops are now shared out along the
+walls from each entrance round the corner to the next. The one at the corner has a window on both sides, about twice the room of the
+others, and the same name, colours and floor on both.
