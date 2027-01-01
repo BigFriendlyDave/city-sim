@@ -54,6 +54,14 @@ and the gap in the railings of sunken stations. 4. speed, full tests, review.
 - Trains reach their depots without a jump in height; nothing had to change there.
 - Sunken stations: the railing now goes right up to each bridge (it stopped up to 1 m short) and round the corner where two walls meet.
 
+## As built, step 4
+
+- A city with a raised station takes 0.2 to 0.9 s longer to load than before there were any (it was up to 1.5 s). `cheapest` in
+  `src/street/termini.ts` gives a place up as soon as it cannot be one of the twelve that are looked at closely, and a line is
+  walked once. The layouts are the same as without that, in 18 cities.
+- On the map, raised stations and their tracks are drawn over the streets (`src/map/raisedruns.ts`), until a line is half way down.
+- Lamps, tram poles and trees are left out under the decks, where there is no room for them.
+
 ## Afterwards: ways across between platforms
 
 Asked for by the user, as a piece of work of its own after the four steps: ordinary stations with a platform on each side of the

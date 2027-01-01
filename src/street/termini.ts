@@ -176,7 +176,11 @@ const edgeAt = (arm: Arm, s: number): number => { let k = 0; while (k + 1 < arm.
 function climbOf(city: City, g: Ground, arm: Arm, pts: Vec2[], upTo: number, z: number): Climb | null {
   const fresh = polylineLength(pts), line = [...pts, ...cut(arm.pts, upTo)], wet = arm.edges.findIndex((e, i) => e.bridge && arm.starts[i] + polylineLength(e.pts) > upTo), far = (wet < 0 ? arm.most : Math.min(arm.most, arm.starts[wet] - 10)) - upTo + fresh, STEP = 4;
   const spots: { d: number; on: number; land: number }[] = [];
-  for (let d = 0; d <= far; d += STEP) { const p = pointAtChainage(line, d).pt; spots.push({ d, on: g.at(p), land: uncut(city, p) }); }
+  for (let d = 0, i = 1, gone = 0, l = dist(line[0], line[1]); d <= far; d += STEP) {
+    while (d > gone + l && i + 1 < line.length) { gone += l; i++; l = dist(line[i - 1], line[i]); }
+    const a = line[i - 1], b = line[i], t = l ? Math.min(1, (d - gone) / l) : 0, p = { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
+    spots.push({ d, on: g.at(p), land: uncut(city, p) });
+  }
   const flats = [ROOF - HALL + 2, ...spots.filter((s, i) => s.on & (ROAD | HALL_BUILT | WATER) && !((spots[i + 1]?.on ?? 0) & (ROAD | HALL_BUILT | WATER))).map((s) => s.d + 2 * STEP)];
   for (const clear of DOWN_CLEAR) for (const flat of flats) for (const long of DOWN) {
     const end = flat + long;
@@ -190,16 +194,16 @@ function climbOf(city: City, g: Ground, arm: Arm, pts: Vec2[], upTo: number, z: 
   return null;
 }
 
-/** The best way out for an arm from one end of one pair of tracks. */
-function best(g: Ground, arm: Arm, i: number, from: Vec2, way: Vec2, end: 1 | -1, lane: number, hop: number, pulls: number[], up?: { city: City; z: number }): Curve | null {
+/** The best way out for an arm from one end of one pair of tracks; none if it would cost `cap` or more. */
+function best(g: Ground, arm: Arm, i: number, from: Vec2, way: Vec2, end: 1 | -1, lane: number, hop: number, pulls: number[], up?: { city: City; z: number }, cap = Infinity): Curve | null {
   let out: Curve | null = null;
   for (let upTo = LEAST; upTo <= arm.most; upTo += hop) {
-    if (out && upTo / 100 >= out.cost) break;
+    if (upTo / 100 >= (out?.cost ?? cap)) break;
     for (const pull of pulls) {
       const c = curve(g, arm, from, way, upTo, pull, !!up);
       if (!c) continue;
       const cost = upTo / 100 + (5 * TIGHT) / c.tight + (c.wet ? dist(c.pts[c.wet[0]], c.pts[c.wet[1]]) / 20 : 0);
-      if (out && cost >= out.cost) continue;
+      if (cost >= (out?.cost ?? cap)) continue;
       const climb = up && climbOf(up.city, g, arm, c.pts, upTo, up.z);
       if (climb !== null) out = { arm: i, end, lane, upTo, pts: c.pts, wet: c.wet, cost, ...(climb ? { climb } : {}) };
     }
@@ -351,18 +355,42 @@ function planOf(city: City, n: RailNode, door: Vec2 | null, arms: Arm[], raised 
         if (from) s.from = from; else ok = false;
       }
       if (!ok) continue;
-      const up = raised ? { city, z: landOf(s)[0] + HIGH } : undefined;
       s.cost = Math.sqrt(u * u + v * v) / 20 + (s.from ? dist(gate, s.from.kerb) / 40 + (s.from.corner ?? 0) : 0);
+      // those of a raised one take long to look for: the cheapest places first, as below
+      if (raised) { sites.push(s); continue; }
       for (const [i, arm] of arms.entries()) {
         let least = Infinity;
-        for (const end of [1, -1] as const) least = Math.min(least, best(g, arm, i, lanePoint(s, 1, 0, end * HALL), { x: along.x * end, y: along.y * end }, end, 0, HOP, [0.35, 0.5], up)?.cost ?? Infinity);
+        for (const end of [1, -1] as const) least = Math.min(least, best(g, arm, i, lanePoint(s, 1, 0, end * HALL), { x: along.x * end, y: along.y * end }, end, 0, HOP, [0.35, 0.5])?.cost ?? Infinity);
         s.cost += least;
         if (least === Infinity) break;
       }
       if (s.cost < Infinity) sites.push(s);
     }
   }
-  const order = orders(m), likely = sites.map((s, i) => ({ s, i })).sort((a, b) => a.s.cost - b.s.cost || a.i - b.i).map((x) => x.s);
+  type Ranked = { s: Site; i: number };
+  const byCost = (a: Ranked, b: Ranked): number => a.s.cost - b.s.cost || a.i - b.i, ranked = sites.map((s, i) => ({ s, i })).sort(byCost);
+  const order = orders(m), likely = (raised ? cheapest(ranked) : ranked).map((x) => x.s);
+  /** Those of them that cost the least with their lines, as many as are looked at closely: any other is given up as soon as it costs more than that. */
+  function cheapest(all: Ranked[]): Ranked[] {
+    const out: Ranked[] = [];
+    for (const { s, i } of all) {
+      const most = out.length < CLOSELY ? Infinity : out[CLOSELY - 1].s.cost + 1e-6, up = { city, z: landOf(s)[0] + HIGH };
+      // no line costs less than the shortest there can be
+      if (s.cost + (m * LEAST) / 100 > most) break;
+      let cost = s.cost;
+      for (let k = 0; k < m && cost < Infinity; k++) {
+        let least = Infinity;
+        const cap = most - cost - ((m - 1 - k) * LEAST) / 100;
+        for (const end of [1, -1] as const) least = Math.min(least, best(g, arms[k], k, lanePoint(s, 1, 0, end * HALL), { x: s.along.x * end, y: s.along.y * end }, end, 0, HOP, [0.35, 0.5], up, Math.min(cap, least))?.cost ?? Infinity);
+        cost += least;
+      }
+      if (cost === Infinity) continue;
+      out.push({ s: { ...s, cost }, i });
+      out.sort(byCost);
+      if (out.length > CLOSELY) out.pop();
+    }
+    return out;
+  }
   return (slope) => {
     let out: Plan | null = null, tried = 0;
     for (const s of likely) {

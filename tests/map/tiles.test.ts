@@ -2,7 +2,8 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { generateCity } from '../../src/gen/city';
 import { TileCache, busSegments } from '../../src/map/tiles';
 import { entranceOf } from '../../src/map/picking';
-import { CAMPUS_TYPES, COLORS } from '../../src/map/style';
+import { raisedRuns } from '../../src/map/raisedruns';
+import { CAMPUS_TYPES, COLORS, ROAD_ORDER, ROAD_STYLE } from '../../src/map/style';
 import { BUS_COLOUR } from '../../src/gen/transit/bus';
 import type { City } from '../../src/model/types';
 
@@ -110,6 +111,34 @@ describe('TileCache', () => {
     cache.renderPending(100);
     StubCanvas.prototype.getContext = orig;
     expect(cache.tileCount).toBe(0);
+  });
+
+  describe('raised railways', () => {
+    /** The city with one line across it, `dir` away from a raised station at its middle. */
+    const withRise = (dir: 1 | -1): City => {
+      const mid = city.size / 2, line = [{ x: mid, y: mid }, { x: mid + 200, y: mid }, { x: mid + 600, y: mid }], pts = dir > 0 ? line : [...line].reverse();
+      const rise = { edge: 1, at: dir > 0 ? 0 : 600, dir, flat: 100, long: 200 };
+      return { ...city, rail: { lines: [], nodes: [{ id: 1, ...line[0], hall: { up: { z: 9, rises: [rise] } } } as unknown as City['rail']['nodes'][number]], edges: [{ id: 1, a: 1, b: 2, pts, bridge: false, tunnel: false, lineIds: [] }] } };
+    };
+
+    it('are over the streets until half way down, whichever way their edges run', () => {
+      for (const dir of [1, -1] as const) {
+        const [run, ...more] = raisedRuns(withRise(dir)), xs = run.map((p) => p.x - city.size / 2);
+        expect(more).toEqual([]);
+        expect(Math.min(...xs)).toBeCloseTo(0, 6); expect(Math.max(...xs)).toBeCloseTo(200, 6);
+      }
+      expect(raisedRuns(city)).toEqual([]);
+    });
+
+    it('are drawn after the streets that they go over', () => {
+      const z = 3, at = Math.floor((city.size / 2 + 50) / (city.size / (1 << z))), cache = new TileCache(withRise(1)), road = new Set(ROAD_ORDER.map((c) => ROAD_STYLE[c].fill));
+      cache.get(z, at, 1 << (z - 1));
+      strokes.length = 0;
+      cache.renderPending(1000);
+      const last = (f: (s: Stroke) => boolean): number => strokes.map(f).lastIndexOf(true);
+      expect(last((s) => road.has(s.colour))).toBeGreaterThan(-1);
+      expect(last((s) => s.colour === COLORS.rail)).toBeGreaterThan(last((s) => road.has(s.colour)));
+    });
   });
 
   describe('tunnels', () => {

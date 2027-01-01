@@ -2,6 +2,7 @@ import type { BBox, Vec2 } from '../core/geom';
 import { SpatialGrid } from '../core/spatial';
 import type { City, GEdge, Plot, TransitNetwork, TransitRoute } from '../model/types';
 import { CAMPUS_TYPES, CIVIC_TYPES, COLORS, FOOTPRINT_MIN_Z, NEUTRAL_TYPES, ROAD_ORDER, ROAD_STYLE, SHOP_TYPES, TINT_FADE_Z, DEPOT_MIN_Z, TUNNEL_MIN_Z, PORTAL_TICK_PX, WATER_MIN_PX, TRAM_SIDE_PX, TRAM_STOP_BORDER, TRAM_STOP_EDGE, TRAM_STOP_MIN_Z, TRAM_STOP_PX, TRAM_TRACK_W, BUS_MIN_Z, BUS_LINE_W, BUS_STOP_R, BUS_STOP_RING } from './style';
+import { raisedRuns } from './raisedruns';
 import { stopMode } from './search';
 import { stopAt } from './picking';
 
@@ -54,6 +55,8 @@ export class TileCache {
   private edgeBox = new Map<GEdge, BBox>();
   private water: Boxed<Vec2[]>[] | null = null;
   private parks: Boxed<Vec2[]>[] | null = null;
+  /** The stretches of railway that are over the streets, on the way down from a raised station. */
+  private raised: Boxed<Vec2[]>[] | null = null;
   private rail: Boxed<{ pts: Vec2[]; bridge: boolean; tunnel: boolean }>[] | null = null;
   private portalDirs: Map<number, Vec2> | null = null;
   private lean: boolean[] = []; // districtId -> business?
@@ -319,10 +322,13 @@ export class TileCache {
     }
 
     // the big stations, under their tracks
-    ctx.fillStyle = COLORS.hall;
-    ctx.beginPath();
-    for (const n of city.rail.nodes) for (const p of n.hall?.plan ?? []) if (hits(boxOf(p), box)) trace(p, true);
-    ctx.fill();
+    const layHalls = (up: boolean): void => {
+      ctx.fillStyle = COLORS.hall;
+      ctx.beginPath();
+      for (const n of city.rail.nodes) if (!!n.hall?.up === up) for (const p of n.hall?.plan ?? []) if (hits(boxOf(p), box)) trace(p, true);
+      ctx.fill();
+    };
+    layHalls(false);
 
     // the depots: the yard, its shed and its sidings
     for (const n of city.rail.nodes) for (const d of n.hall?.depots ?? []) if (z >= DEPOT_MIN_Z && hits(boxOf([...d.plan.yard, d.at]), box)) {
@@ -355,25 +361,23 @@ export class TileCache {
     }
     ctx.lineCap = 'butt';
     ctx.lineJoin = 'round';
-    for (const bridge of [false, true]) {
-      const sel = this.rail.filter((r) => !r.item.tunnel && r.item.bridge === bridge && hits(r.box, box));
-      if (!sel.length) continue;
-      if (bridge) {
-        ctx.strokeStyle = COLORS.bridgeCasing;
-        ctx.lineWidth = railW + 2;
-        ctx.setLineDash([]);
+    const layRail = (lines: Vec2[][], over: boolean): void => {
+      if (!lines.length) return;
+      ctx.lineCap = 'butt';
+      ctx.lineJoin = 'round';
+      const stroke = (colour: string, width: number, dash: number[]): void => {
+        ctx.strokeStyle = colour;
+        ctx.lineWidth = width;
+        ctx.setLineDash(dash);
         ctx.beginPath();
-        for (const r of sel) trace(r.item.pts, false);
+        for (const pts of lines) trace(pts, false);
         ctx.stroke();
-      }
-      ctx.strokeStyle = COLORS.rail;
-      ctx.lineWidth = railW;
-      ctx.setLineDash([railW * 3 + 2, railW * 2 + 1]);
-      ctx.beginPath();
-      for (const r of sel) trace(r.item.pts, false);
-      ctx.stroke();
-    }
-    ctx.setLineDash([]);
+      };
+      if (over) stroke(COLORS.bridgeCasing, railW + 2, []);
+      stroke(COLORS.rail, railW, [railW * 3 + 2, railW * 2 + 1]);
+      ctx.setLineDash([]);
+    };
+    for (const bridge of [false, true]) layRail(this.rail.filter((r) => !r.item.tunnel && r.item.bridge === bridge && hits(r.box, box)).map((r) => r.item.pts), bridge);
 
     // portals: a short tick across the track where it goes underground
     if (z >= TUNNEL_MIN_Z) {
@@ -467,6 +471,11 @@ export class TileCache {
         }
       }
     }
+
+    // the raised stations, and their tracks again where they go over all that
+    layHalls(true);
+    this.raised ??= raisedRuns(city).map((item) => ({ item, box: boxOf(item) }));
+    layRail(this.raised.filter((r) => hits(r.box, box)).map((r) => r.item), true);
 
     // bus roads: above the plots, below the trams; one plain line however many routes share a road, then the stops
     if (z >= BUS_MIN_Z && this.busSegs) {
