@@ -22,8 +22,11 @@ const UP = 16;
 const CLEAR = [13, 9], LEAVES = 5, AROUND = 26;
 /** Spacing of the points that it may go by, how far around the two ends they are looked for, and how much longer than straight it may be (m). */
 const GRID = 6, MARGIN = 160, LONGER = 2.2;
-/** One that is not this much nearer to the line than to the station so far along, nor comes so near to a line after that, is well laid (m). */
-const ASIDE = 40, BESIDE = 12;
+/**
+ * A path that is not so near to the line (the first) so far along from the station, nor comes so near to a line after that, is well laid; one
+ * that is not so near as the second has no stair of a footbridge in the way either (m).
+ */
+const WIDE = 30, NARROW = 24, ASIDE = 40, BESIDE = 12;
 const around = (p: Vec2, r: number): BBox => ({ minX: p.x - r, minY: p.y - r, maxX: p.x + r, maxY: p.y + r });
 
 /** Whether a path can go by p: `own` is the one that is laid again, from `start` to the station at `n`. */
@@ -76,10 +79,10 @@ function route(w: World, own: GEdge, start: Vec2, n: RailNode, up: Vec2, clear: 
 }
 
 /** Whether a path to a station runs so near along the railway, or over it, that there may be no way from it to a platform: that is soon seen. */
-function along(w: World, e: GEdge, n: Vec2): boolean {
+function along(w: World, e: GEdge, n: Vec2, near: number): boolean {
   const pts = dist(e.pts[0], n) < 0.5 ? e.pts : [...e.pts].reverse(), total = polylineLength(pts);
   for (let s = Math.min(ASIDE, total); s <= total; s += 20) {
-    const p = pointAtChainage(pts, s).pt, r = s > ASIDE ? BESIDE : ASIDE * 0.75;
+    const p = pointAtChainage(pts, s).pt, r = s > ASIDE ? BESIDE : near;
     if (w.rail.query(around(p, r)).some((o) => !o.tunnel && nearLine(o.pts, p, r))) return true;
   }
   return false;
@@ -87,11 +90,11 @@ function along(w: World, e: GEdge, n: Vec2): boolean {
 
 /** The paths of a city, laid out for the map, that are to be laid again: those of stations with no other way to any platform. */
 export function movePaths(city: City): { roads: City['roads']; moved: Moved[] } {
-  const w = worldOf(city), ways = accessesOf(w, cacheOf(w)), paths = city.roads.edges.filter((e) => e.cls === 'footpath' && !e.within && !e.meets && e.to === undefined && e.a !== e.b), moved: Moved[] = [];
+  const w = worldOf(city), ways = accessesOf(w, cacheOf(w)), paths = city.roads.edges.filter((e) => e.cls === 'footpath' && !e.within && !e.meets && !e.bridge && e.to === undefined && e.a !== e.b), moved: Moved[] = [];
   for (const n of city.rail.nodes) {
     if (!n.station || n.station.underground || n.hall || n.down) continue;
-    const own = paths.filter((e) => [e.pts[0], e.pts[e.pts.length - 1]].some((p) => dist(p, n) < 0.5));
-    if (!own.some((e) => along(w, e, n)) || !platformsOf(w, n.id).length || ways.accessOf(n).some((l) => l.length)) continue;
+    const own = paths.filter((e) => !moved.some((m) => m.id === e.id) && [e.pts[0], e.pts[e.pts.length - 1]].some((p) => dist(p, n) < 0.5));
+    if (!own.some((e) => along(w, e, n, WIDE)) || !platformsOf(w, n.id).length || (ways.reached(n, false) && (!own.some((e) => along(w, e, n, NARROW)) || ways.reached(n, true)))) continue;
     const tracks = city.rail.edges.filter((e) => !e.tunnel && (e.a === n.id || e.b === n.id));
     // across the line there: the middle way, where it bends or others meet it
     let run = { x: 0, y: 0 };

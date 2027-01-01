@@ -1,12 +1,12 @@
 // Footbridges between the two platforms of an ordinary station: a roofed walkway over the wires, with a stair down beside each
 // platform, behind it. They belong to their station, never to the viewpoint, and stand clear of whatever is there already.
-import { dist, pointAtChainage, polylineLength, projectToPolyline } from '../core/geom';
+import { bbox, dist, pointAtChainage, polylineLength, projectToPolyline } from '../core/geom';
 import type { BBox, Vec2 } from '../core/geom';
-import type { City, RailEdge, RailNode } from '../model/types';
+import type { City, GEdge, Plot, RailEdge, RailNode, WaterBody } from '../model/types';
 import { bedAt, sunkBy } from './cuttings';
 import type { World } from './greenery';
 import { uncut } from './ground';
-import { nearLine, nearShape } from './near';
+import { inBox, nearLine, nearShape, shapesBy } from './near';
 import { PLATFORM, SLOPE, platformsOf } from './platforms';
 import type { SceneFlight, SceneFootbridge, ScenePlatform } from './types';
 
@@ -27,8 +27,9 @@ const IN_LINE = 0.9;
 /** Places along the line that are tried, this far past the platforms, and no nearer to the station's middle than this: clear of its canopy (m). */
 const STEP = 2, FAR = 46, CANOPY = 6;
 
+const AROUND = [[-70, -70], [70, 70]] as const;
+
 const caches = new WeakMap<City, Map<number, SceneFootbridge | null>>();
-const around = (p: Vec2, r: number): BBox => ({ minX: p.x - r, minY: p.y - r, maxX: p.x + r, maxY: p.y + r });
 
 /** A point of the bridge: x along the line and y to the left of that, from its middle. */
 export const bridgePoint = (b: Pick<SceneFootbridge, 'at' | 'along'>, x: number, y: number): Vec2 =>
@@ -77,16 +78,33 @@ function topAt(f: ScenePlatform, p: Vec2): number {
   return f.z[i - 1] + (f.z[i] - f.z[i - 1]) * t + PLATFORM.top;
 }
 
+/** What is about a station, and might be in the way of its bridge: looked up once, since so many places are tried. */
+interface Near { city: City; plots: Plot[]; roads: { e: GEdge; r: number }[]; rail: RailEdge[]; water: WaterBody[] }
+function nearOf(w: World, pts: Vec2[], own: Set<number>): Near {
+  const b = bbox(pts), m = 20, box = { minX: b.minX - m, minY: b.minY - m, maxX: b.maxX + m, maxY: b.maxY + m };
+  return {
+    city: w.city, plots: w.plots.query(box).filter((q) => q.type !== 'gap_site'), rail: w.rail.query(box).filter((r) => !r.tunnel && !own.has(r.id)), water: shapesBy(w.city.water, box),
+    roads: w.roads.query(box).filter((r) => !r.within).map((e) => ({ e, r: e.cls === 'footpath' ? e.width / 2 + WAY : w.reach(e) + KERB })),
+  };
+}
+
+/** Those of them within REACH of a place: no stair from there goes further. */
+const REACH = 70;
+function closeTo(n: Near, p: Vec2): Near {
+  const by = (pts: Vec2[]): boolean => inBox(pts, p, REACH);
+  return { city: n.city, plots: n.plots.filter((q) => by(q.footprint)), roads: n.roads.filter((r) => by(r.e.pts)), rail: n.rail.filter((r) => by(r.pts)), water: n.water.filter((b) => by(b.polygon)) };
+}
+
 /** Whether nothing stands at p or runs over it. */
-function free(w: World, p: Vec2, own: Set<number>, paths = true): boolean {
-  for (const q of w.plots.query(around(p, 2))) if (q.type !== 'gap_site' && nearShape(q.footprint, p, WALL)) return false;
-  for (const r of w.roads.query(around(p, 20))) if (!r.within && (paths || r.cls !== 'footpath') && nearLine(r.pts, p, r.cls === 'footpath' ? r.width / 2 + WAY : w.reach(r) + KERB)) return false;
-  for (const r of w.rail.query(around(p, RAIL))) if (!r.tunnel && !own.has(r.id) && nearLine(r.pts, p, RAIL)) return false;
-  return w.city.water.every((b) => !nearShape(b.polygon, p, WATER));
+function free(w: Near, p: Vec2, paths = true): boolean {
+  for (const q of w.plots) if (nearShape(q.footprint, p, WALL)) return false;
+  for (const { e, r } of w.roads) if ((paths || e.cls !== 'footpath') && nearLine(e.pts, p, r)) return false;
+  for (const r of w.rail) if (nearLine(r.pts, p, RAIL)) return false;
+  return w.water.every((b) => !nearShape(b.polygon, p, WATER));
 }
 
 /** The stair beside one platform of a bridge at `c` along the line, going down one way or the other; null if it does not fit. */
-function flight(w: World, line: Line, c: number, b: Pick<SceneFootbridge, 'at' | 'along' | 'deck'>, q: Beside, dir: 1 | -1, own: Set<number>): SceneFlight | null {
+function flight(w: Near, line: Line, c: number, b: Pick<SceneFootbridge, 'at' | 'along' | 'deck'>, q: Beside, dir: 1 | -1): SceneFlight | null {
   const { side, f } = q, guess = Math.ceil((OVER - PLATFORM.top) / RISE) * TREAD + LANDING, [near, end] = dir > 0 ? [q.from, q.to] : [q.to, q.from];
   // its foot is beside the platform, or a path goes on from there to it
   const start = (c - near) * dir + HALF + guess, along = Math.max(0, 0.6 - start), stop = HALF + guess + along + TURN;
@@ -107,7 +125,7 @@ function flight(w: World, line: Line, c: number, b: Pick<SceneFootbridge, 'at' |
   let low = Infinity;
   for (let x = -HALF; x <= stop + 0.5; x += 1) for (const y of [y0, (y0 + y1) / 2, y1]) {
     const p = bridgePoint(b, x * dir, y * side), land = uncut(w.city, p);
-    if (land > foot - 0.1 || land < foot - 5 || !free(w, p, own)) return null;
+    if (land > foot - 0.1 || land < foot - 5 || !free(w, p)) return null;
     low = Math.min(low, land);
   }
   const n = f.pts.length - 1;
@@ -116,7 +134,7 @@ function flight(w: World, line: Line, c: number, b: Pick<SceneFootbridge, 'at' |
 }
 
 /** A stair that goes down to the ground, from where people walk on to the slope at the near end of the platform; null if it does not fit. */
-function toGround(w: World, line: Line, c: number, b: Pick<SceneFootbridge, 'at' | 'along' | 'deck'>, q: Beside, dir: 1 | -1, own: Set<number>): SceneFlight | null {
+function toGround(w: Near, line: Line, c: number, b: Pick<SceneFootbridge, 'at' | 'along' | 'deck'>, q: Beside, dir: 1 | -1): SceneFlight | null {
   const near = dir > 0 ? q.from : q.to, left = (near - c) * dir - SLOPE - HALF, y0 = PLATFORM.far + 0.06, y1 = y0 + WIDE, at = (x: number, y: number): Vec2 => bridgePoint(b, (HALF + x) * dir, y * q.side);
   let run = Math.ceil(OVER / RISE) * TREAD + LANDING, foot = 0, steps = 0;
   if (left < run + APRON || left > run + APRON + WALK) return null;
@@ -131,11 +149,11 @@ function toGround(w: World, line: Line, c: number, b: Pick<SceneFootbridge, 'at'
   let low = Infinity;
   for (let x = -2 * HALF; x <= t.till + 0.5; x += 1) for (const y of [y0, (y0 + y1) / 2, y1]) {
     const p = at(x, y), land = uncut(w.city, p);
-    if (land > t.foot + Math.max(0, flightAt(t, x) - 0.4) + 0.05 || land < t.foot - 3 || !free(w, p, own)) return null;
+    if (land > t.foot + Math.max(0, flightAt(t, x) - 0.4) + 0.05 || land < t.foot - 3 || !free(w, p)) return null;
     low = Math.min(low, land);
   }
   // and over the grass from there
-  for (let x = t.till; x <= left + 0.5; x += 1) for (const y of [5, (y0 + y1) / 2]) if (!free(w, at(x, y), own, false)) return null;
+  for (let x = t.till; x <= left + 0.5; x += 1) for (const y of [5, (y0 + y1) / 2]) if (!free(w, at(x, y), false)) return null;
   return { ...t, low: low - 0.5 };
 }
 
@@ -149,17 +167,18 @@ function build(w: World, n: RailNode): SceneFootbridge | null {
   if (sides[0].side === sides[1].side) return null;
   let best: SceneFootbridge | null = null, least = Infinity;
   const lo = Math.max(1, Math.min(...sides.map((q) => q.from)) - FAR), hi = Math.min(polylineLength(line.pts) - 1, Math.max(...sides.map((q) => q.to)) + FAR);
+  const near = nearOf(w, [lo, (lo + hi) / 2, hi].flatMap((c) => AROUND.map(([x, y]) => { const { pt } = pointAtChainage(line.pts, Math.max(0, Math.min(polylineLength(line.pts), c))); return { x: pt.x + x, y: pt.y + y }; })), own);
   for (let k = Math.ceil((lo - line.node) / STEP); k * STEP + line.node <= hi; k++) {
     const c = line.node + k * STEP;
     if (c < lo || Math.abs(k * STEP) < CANOPY || Math.abs(k * STEP) / 20 >= least) continue;
     const { pt: at, dir: along } = pointAtChainage(line.pts, c), piece = line.edges.find((x) => c <= x.to) ?? line.edges[line.edges.length - 1];
     if (piece.e.bridge) continue;
     const b = { at, along, deck: bedAt(w.city, piece.e, piece.at(c)) + OVER };
-    const found: SceneFlight[] = [];
+    const found: SceneFlight[] = [], here = closeTo(near, at);
     let cost = Math.abs(k * STEP) / 20;
     for (const q of sides) {
-      const two = ([1, -1] as const).flatMap((dir) => flight(w, line, c, b, q, dir, own) ?? []).sort((x, y) => x.till - y.till || y.dir - x.dir);
-      const down = two[0] ?? toGround(w, line, c, b, q, 1, own) ?? toGround(w, line, c, b, q, -1, own);
+      const two = ([1, -1] as const).flatMap((dir) => flight(here, line, c, b, q, dir) ?? []).sort((x, y) => x.till - y.till || y.dir - x.dir);
+      const down = two[0] ?? toGround(here, line, c, b, q, 1) ?? toGround(here, line, c, b, q, -1);
       if (!down) break;
       found.push(down);
       cost += (down.till - down.run) / 4 + (down.ground ? GROUND : 0);

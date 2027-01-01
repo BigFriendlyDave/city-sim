@@ -45,3 +45,10 @@ are walked, and paths that cross the line stay on one side of it where there is 
 - Left: East Lanwell (1), South Pitloan (2), South Banbank (5): the line runs so close to the edge of the map, or to the path, that there is
   no room between. East Halford (22): another line is in the way. South Drumfield (3): one platform, the other is cut off by the river.
   Millholm and Fernbrae (433): no room for a platform. South Clachmains and North Holm (433): below the street, with a stair to one platform.
+
+## Step 4: speed
+
+- Laying the paths again added 1 to 1.5 s when a city is made; now about 0.8 s. Only paths that run near the line are looked into, and a
+  footbridge asks only about what is near it, which takes half the time and gives the same bridges.
+- In street view scenes are no slower than before, and the first look at the people of a station is quicker: how near one has to come before
+  a station's people are worked out now depends on how long its path is.

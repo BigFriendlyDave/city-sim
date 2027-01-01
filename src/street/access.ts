@@ -7,7 +7,7 @@ import { footbridgeOf, inStair } from './footbridges';
 import type { World } from './greenery';
 import { frontAt, hallPoint, yardOf } from './hall';
 import { SPREAD, beforeTrack, islandsAt, wideBy } from './islands';
-import { nearLine } from './near';
+import { nearLine, shapesBy } from './near';
 import { PLATFORM, SLOPE, onPlatform, platformsOf } from './platforms';
 import { STAIR, stairPoint } from './sunken';
 import type { SceneFootbridge, ScenePlatform } from './types';
@@ -69,7 +69,7 @@ function endsOf(w: World, f: ScenePlatform, all: ScenePlatform[], bridge: SceneF
     const before = (d: number): Vec2 => ({ x: top.at.x + top.dir.x * out * (SLOPE + d), y: top.at.y + top.dir.y * out * (SLOPE + d) });
     return { end, foot: before(0.3), ways: [[before(0.3)], [before(5), before(0.3)], [before(10), before(0.3)]] };
   });
-  const [p0, p1] = ends.map((e) => e.foot), far = OVER_GRASS + 20, wet = w.city.water.filter((b) => { const o = bbox(b.polygon); return [p0, p1].some((p) => p.x > o.minX - far && p.x < o.maxX + far && p.y > o.minY - far && p.y < o.maxY + far); });
+  const [p0, p1] = ends.map((e) => e.foot), far = OVER_GRASS + 20, box = bbox([p0, p1]), wet = shapesBy(w.city.water, { minX: box.minX - far, maxX: box.maxX + far, minY: box.minY - far, maxY: box.maxY + far });
   const free = (a: Vec2, b: Vec2, last: boolean): boolean => {
     const n = Math.ceil(dist(a, b));
     for (let k = 0; k <= n; k++) {
@@ -106,13 +106,14 @@ function accessFrom(w: World, c: Cache, f: ScenePlatform, all: ScenePlatform[], 
 }
 
 /** Over the grass from a path to one of the ends of a platform: the shortest way that is clear; null if there is none. */
-function accessTo(w: World, f: ScenePlatform, all: ScenePlatform[], bridge: SceneFootbridge | null, way: Pick<Access, 'legs' | 'street'>): Access | null {
+function accessTo(w: World, f: ScenePlatform, all: ScenePlatform[], bridge: SceneFootbridge | null, way: Pick<Access, 'legs' | 'street'>, any = false): Access | null {
   const { ends, clear } = endsOf(w, f, all, bridge), total = way.legs.reduce((n, l) => n + Math.abs(l.to - l.from), 0);
+  // `any`: the first that is found will do
   let best: Access | null = null, least = Infinity, left = 0;
   // back along the path from the station
-  for (let i = way.legs.length - 1; i >= 0 && left < 160; i--) {
+  for (let i = way.legs.length - 1; i >= 0 && left < 160 && !(any && best); i--) {
     const l = way.legs[i], dir = l.to > l.from ? 1 : -1, len = Math.abs(l.to - l.from);
-    for (let x = 0; x < len - 2; x += 2) {
+    for (let x = 0; x < len - 2 && !(any && best); x += 2) {
       const s = l.to - dir * x, p = pointAtChainage(l.e.pts, s).pt;
       for (const { end, foot, ways } of ends) {
         // straight there, or round the end of the line
@@ -136,8 +137,11 @@ function accessTo(w: World, f: ScenePlatform, all: ScenePlatform[], bridge: Scen
   return best;
 }
 
-/** The ways to a city's stations: to the door of a big one, and to each platform of another. */
-export interface Accesses { waysTo(n: RailNode): Pick<Access, 'legs' | 'street'>[]; accessOf(n: RailNode): Access[][] }
+/**
+ * The ways to a city's stations: to the door of a big one, and to each platform of another. `reached`: whether any of its platforms can
+ * be come to, its footbridge being in the way or (sooner found) left out of account.
+ */
+export interface Accesses { waysTo(n: RailNode): Pick<Access, 'legs' | 'street'>[]; accessOf(n: RailNode): Access[][]; reached(n: RailNode, bridged: boolean): boolean }
 const caches = new WeakMap<Cache, Accesses>();
 export function accessesOf(w: World, c: Cache): Accesses {
   const known = caches.get(c);
@@ -173,7 +177,11 @@ export function accessesOf(w: World, c: Cache): Accesses {
     }
     return l;
   };
-  const out = { waysTo, accessOf };
+  const reached = (n: RailNode, bridged: boolean): boolean => {
+    const all = platformsOf(w, n.id), bridge = bridged ? footbridgeOf(w, n) : null;
+    return all.some((f) => waysTo(n).some((way) => accessTo(w, f, all, bridge, way, true)) || accessFrom(w, c, f, all, bridge).length > 0);
+  };
+  const out = { waysTo, accessOf, reached };
   caches.set(c, out);
   return out;
 }

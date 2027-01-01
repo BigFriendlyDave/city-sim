@@ -55,3 +55,12 @@ export const inShape = (polygon: Vec2[], p: Vec2): boolean => inBox(polygon, p) 
 /** Whether p is in a polygon, or less than r from its edge. */
 export const nearShape = (polygon: Vec2[], p: Vec2, r: number): boolean =>
   inBox(polygon, p, r) && (closer(piecesOf(polygon, true), p, r) || inside(polygon, p));
+
+/** The shapes that come into a box: those with an edge near it, or that lie all around it. */
+export function shapesBy<T extends { polygon: Vec2[] }>(list: readonly T[], box: BBox): T[] {
+  return list.filter(({ polygon }) => {
+    const o = boxOf(polygon);
+    if (o.minX > box.maxX || o.maxX < box.minX || o.minY > box.maxY || o.maxY < box.minY) return false;
+    return piecesOf(polygon, true).some(({ box: b }) => b.minX <= box.maxX && b.maxX >= box.minX && b.minY <= box.maxY && b.maxY >= box.minY) || inside(polygon, { x: box.minX, y: box.minY });
+  });
+}
