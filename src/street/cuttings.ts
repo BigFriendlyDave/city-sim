@@ -72,6 +72,9 @@ function meet(a: Vec2, b: Vec2, p: Vec2, q: Vec2): [number, number] | null {
   return t >= 0 && t <= 1 && u >= 0 && u <= 1 ? [t, u] : null;
 }
 
+/** The same cuttings for a city that differs from one in nothing that bears on them. */
+export const shareCuttings = (from: City, to: City): void => { cache.set(to, cuttingsOf(from)); };
+
 function cuttingsOf(city: City): Cuttings {
   let c = cache.get(city);
   if (c) return c;

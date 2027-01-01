@@ -9,6 +9,7 @@ import type { City, GEdge, Grade, RailEdge, RailNode, TransitNetwork } from '../
 import { addDepots } from './depots';
 import { BANK_REACH, GROUND_STEP, levelled, uncut } from './ground';
 import { addStairs } from './sunken';
+import { shareCuttings } from './cuttings';
 import { FRONT, PITCH, ROOF, TRACKS, WALL, frontAt, halfWide, hallGate, hallPlan, hallPoint, hallWays } from './hall';
 
 /** Half the length of the tracks beside the platforms (m). */
@@ -455,7 +456,10 @@ export function relay(city: City): Relaid {
       edges: city.rail.edges.flatMap((e) => edges.get(e.id) ?? []),
       lines: city.rail.lines.map((l) => ({ ...l, nodeIds: l.nodeIds.filter((id) => moved.get(id) !== null) })),
     }, roads: City['roads'] = { nodes: [...city.roads.nodes, ...more.nodes], edges: [...city.roads.edges, ...more.edges] };
-  return { ...addStairs({ ...city, rail: { ...rail, nodes: addDepots({ ...city, rail, roads }) }, roads }), swaps };
+  const before: City = { ...city, rail, roads }, after: City = { ...before, rail: { ...rail, nodes: addDepots(before) } };
+  // a depot lies well away from any station: it makes no difference to where the railway goes down
+  shareCuttings(before, after);
+  return { ...addStairs(after), swaps };
 }
 
 /** Where a place on the map was as generated: only the middle of a station that is laid out afresh is somewhere else. */

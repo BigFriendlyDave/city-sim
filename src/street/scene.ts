@@ -80,6 +80,8 @@ interface Ctx {
   mouths: SpatialGrid<Vec2[]>;
   /** The bridges that are made longer, over stations below the street. */
   spans: Map<number, Span>;
+  /** What is drawn round those stations, by node. */
+  pits: Map<number, NonNullable<Scene['pits']>[number]>;
 }
 
 /** The two roads that meet in one mitre at a node; `lead` is the one it is worked out along. */
@@ -174,7 +176,7 @@ function ctxOf(city: City): Ctx {
     reach: (e) => e.width / 2 + PAVEMENT[e.cls],
     stand: (p) => { const look = lookOf(city, p); return look && standOf(city, p, look); },
   };
-  c = { plots, roads, rail, water: city.water.map((body) => ({ body, box: boxOf(body.polygon) })), streetName, roadNodes, railNodeById, doors, levels, world, ends, joints, mouths, spans: new Map([...sunkIn(city).values()].flatMap((s) => s.spans ?? []).map((s) => [s.edge, s])) };
+  c = { plots, roads, rail, water: city.water.map((body) => ({ body, box: boxOf(body.polygon) })), streetName, roadNodes, railNodeById, doors, levels, world, ends, joints, mouths, pits: new Map(), spans: new Map([...sunkIn(city).values()].flatMap((s) => s.spans ?? []).map((s) => [s.edge, s])) };
   cache.set(city, c);
   return c;
 }
@@ -430,6 +432,17 @@ function profileOf(city: City, e: GEdge, grid: BBox, drawn: (p: Vec2) => number,
     settle(pts, strips, surface, ends);
   }
   return { pts, z, edgeZ, kerbZ };
+}
+
+/** What is drawn round a station below the street, worked out once. */
+function pitOf(c: Ctx, n: RailNode): NonNullable<Scene['pits']>[number] {
+  let p = c.pits.get(n.id);
+  if (!p) {
+    const held = c.world.city.rail.edges.filter((e) => e.a === n.id || e.b === n.id).flatMap((e) => heldOf(c.world, e).masts.map((m) => m.at));
+    p = { walls: pitWallsOf(c.world, n), stairs: n.down?.stairs ?? [], awnings: awningsOf(c.world, n, held) };
+    c.pits.set(n.id, p);
+  }
+  return p;
 }
 
 /** A bridge over a station below the street that is made longer, on to the streets it runs on as. */
@@ -724,7 +737,7 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
       buffers.push({ at, dir, z: Math.max(beside(0), beside(RAIL_BED), beside(-RAIL_BED)) });
     }
     const under = nd.station.underground;
-    if (sunkBy(city, nd.id) > 0 && dist(nd, c) <= radius + 200) pits.push({ walls: pitWallsOf(ctx.world, nd), stairs: nd.down?.stairs ?? [], awnings: awningsOf(ctx.world, nd, city.rail.edges.filter((e) => e.a === nd.id || e.b === nd.id).flatMap((e) => heldOf(ctx.world, e).masts.map((m) => m.at))) });
+    if (sunkBy(city, nd.id) > 0 && dist(nd, c) <= radius + 200) pits.push(pitOf(ctx, nd));
     if (sunkBy(city, nd.id) > 0) {
       // the name is on a post beside the top of the stairs; the platforms have roofs of their own
       const t = nd.down?.stairs[0], at = t ? stairPoint(t, -1, STAIR.over) : { x: nd.x, y: nd.y };

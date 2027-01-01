@@ -159,8 +159,9 @@ function stairAt(w: Land, f: ScenePlatform, k: number, end: 0 | 1, slide: number
 }
 
 interface Way { pts: Vec2[]; long: number; meets?: { edge: number; s: number }; node?: number }
-/** The shortest way over open ground from a landing to a pavement, or to the end of a path that led to the station. */
-function wayFrom(w: Land, arms: Arm[], from: Vec2, ends: GNode[]): Way | null {
+/** The shortest way over open ground, no longer than `most` ('longer' if there is none but it may be longer than that), from a landing to a pavement, or to the end of a path that led to the station. */
+function wayFrom(w: Land, arms: Arm[], from: Vec2, ends: GNode[], most = FAR): Way | 'longer' | null {
+  let cut = false;
   const known = new Map<number, boolean>(), W = Math.ceil((2 * FAR) / CELL), x0 = from.x - (W / 2) * CELL, y0 = from.y - (W / 2) * CELL;
   const wet = w.city.water.filter((b) => { const o = bbox(b.polygon); return from.x > o.minX - FAR && from.x < o.maxX + FAR && from.y > o.minY - FAR && from.y < o.maxY + FAR; });
   const free = (p: Vec2): boolean => {
@@ -194,12 +195,14 @@ function wayFrom(w: Land, arms: Arm[], from: Vec2, ends: GNode[]): Way | null {
     const i = k % W, j = Math.floor(k / W);
     for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
       const x = i + dx, y = j + dy, to = y * W + x, far = d + (dx && dy ? 14 : 10);
-      if ((!dx && !dy) || x < 1 || y < 1 || x >= W - 1 || y >= W - 1 || done.has(to) || (gone.get(to) ?? Infinity) <= far || (far * CELL) / 10 > FAR || !open(to)) continue;
+      if ((!dx && !dy) || x < 1 || y < 1 || x >= W - 1 || y >= W - 1 || done.has(to) || (gone.get(to) ?? Infinity) <= far || (far * CELL) / 10 > FAR) continue;
+      if ((far * CELL) / 10 >= most) { cut = true; continue; }
+      if (!open(to)) continue;
       gone.set(to, far); prev.set(to, k);
       (rings[far] ??= []).push(to);
     }
   }
-  return null;
+  return cut ? 'longer' : null;
 }
 /** The pavement or path's end that a place is right beside. */
 function goalBy(w: Land, p: Vec2, ends: GNode[]): { at: Vec2; meets?: { edge: number; s: number }; node?: number } | null {
@@ -265,7 +268,8 @@ export function addStairs(city: City): { rail: City['rail']; roads: City['roads'
           const st = stairAt(w, f, k, end, slide, over);
           if (!st) continue;
           tried++;
-          const way = wayFrom(w, arms, stairPoint(st, STAIR.landing / 2, STAIR.over + OFF), ends);
+          const way = wayFrom(w, arms, stairPoint(st, STAIR.landing / 2, STAIR.over + OFF), ends, best ? best.way.long + best.slide - slide : FAR);
+          if (way === 'longer') break;
           if (!way) { slide += 4; continue; }
           if (!best || way.long + slide < best.way.long + best.slide - 1e-6) best = { st, way, slide };
           break;

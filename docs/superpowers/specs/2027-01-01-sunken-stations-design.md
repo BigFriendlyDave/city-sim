@@ -52,3 +52,9 @@ every cutting: before, a spike of uncut ground could stand at its corners, in th
 - A station goes down only if it has a platform and a stair there. The four that stay up have a street along the tracks beside them (Cairn Central, North Kirk and North Westermuir Central) or no way for a stair (Fernbrae). Their platforms were clear of the street already; the crossing itself is as it was.
 - A stair can be further along its platform than the end, clear of the boards: 77 of 86 platforms have one.
 - Put right: at the very end of a line the track could jump up to street level, by rounding; and the foot of a stair on a sloping platform was up to 0.9 m off.
+
+## As built, step 4
+
+- Laying out a city takes about 0.1 to 0.2 s longer than before this work, where it took 0.2 to 0.45 s longer at first: the cuttings are worked out once for the two stages (`shareCuttings`), and a path is not looked for past the length of one already found (`wayFrom`, `most`). The first view of street view sets up in about 0.1 s more.
+- What is drawn round a station below the street is worked out once (`pitOf` in `src/street/scene.ts`), so a step beside one takes 2 to 5 ms more to work out than before, not 6 to 10.
+- Checked in 12 cities: nothing crosses a sunk track on the level, and every one of the 77 stairs can be walked down.
