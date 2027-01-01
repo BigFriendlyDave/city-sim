@@ -6,7 +6,7 @@ import type { BBox, Vec2 } from '../core/geom';
 import { deriveSeed, makeRng } from '../core/rng';
 import type { Rng } from '../core/rng';
 import type { City, GEdge, RailNode, Stair } from '../model/types';
-import { OVER_GRASS, PATH, SLOPE_OFF, accessesOf, onto } from './access';
+import { OVER_GRASS, SLOPE_OFF, accessesOf, onto } from './access';
 import type { Access, Leg } from './access';
 import { overBridge, turnOf } from './bridgeways';
 import { platformFor } from './calls';
@@ -273,6 +273,9 @@ function atStop(w: World, c: Cache, b: Base, stop: { id: string; at: Vec2 }): Ca
   };
 }
 
+/** So near to a station somebody may be on the way to it: to a big or sunk one, and to another, further than its path is long (m). */
+const NEAR = 1300, FURTHER = 560;
+
 /** Every call of a train or tram at which people can get on or off. */
 function callsOf(w: World, c: Cache): Place[] {
   const { city } = w, out: Place[] = [], stops = new Map(city.transit!.stops.map((s) => [s.id, s]));
@@ -288,7 +291,7 @@ function callsOf(w: World, c: Cache): Place[] {
       if (v.kind === 'tram') { const { at } = placeOn(v, v.stops[k].s); out.push({ at, near: TRAM_REACH, make: () => atStop(w, c, baseOf(v, k, at), stop) }); return; }
       const node = nodes.get(stop.railNode ?? -1);
       if (!node || node.station?.underground) return;
-      out.push({ at: node, near: PATH + 400, make: () => {
+      out.push({ at: node, near: node.hall || node.down ? NEAR : Math.max(0, ...waysTo(node).map((a) => lengthOf(a.legs))) + FURTHER, make: () => {
         const all = platformsOf(w, node.id), f = platformFor(all, v, v.stops[k].s), base = baseOf(v, k, node);
         if (!f) return null;
         if (node.hall) { const [way] = waysTo(node); return way ? inHall(w, c, base, f, node, { ...way, grass: [], end: 0 }) : null; }

@@ -20,7 +20,7 @@ export const SLOPE_OFF = 5.65;
 const FROM_LINE = 4.5, NO_PATH = 55;
 export const OVER_GRASS = 60;
 /** No path to a station is longer than this (m). */
-export const PATH = 900;
+export const PATH = 1500;
 const around = (p: Vec2, r: number): BBox => ({ minX: p.x - r, minY: p.y - r, maxX: p.x + r, maxY: p.y + r });
 
 /** A road of a path to a station, from so far along to so far. */

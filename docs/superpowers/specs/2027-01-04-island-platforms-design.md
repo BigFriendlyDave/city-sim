@@ -34,3 +34,14 @@ are walked, and paths that cross the line stay on one side of it where there is 
 - Where a single line ends, its trains come in to one platform and the other in turn (`inTurns`): its service is parted in two, each with
   every other train. What goes to a depot, and when, stays as it was.
 - Two of the 41 cannot be come to yet: Aberholm in city 22 and North Hillfoot in city 77, whose paths are very long (step 3).
+
+## As built, step 3
+
+- `src/street/pathways.ts`, called when the city is laid out for the map (`relay`): where a station's path runs along the railway or over
+  it and there is no way from it to any platform, the path is laid again between the same two places. It stays on one side of the line, 13 m
+  or at least 9 m from it, clear of houses, streets and water, and comes straight up to the station. Journeys are drawn along it (`rewalk`).
+- Paths of up to 1500 m are walked; it was 900.
+- In 7 cities 24 stations had a platform that nobody could come to, or none at all. 15 of them are well now.
+- Left: East Lanwell (1), South Pitloan (2), South Banbank (5): the line runs so close to the edge of the map, or to the path, that there is
+  no room between. East Halford (22): another line is in the way. South Drumfield (3): one platform, the other is cut off by the river.
+  Millholm and Fernbrae (433): no room for a platform. South Clachmains and North Holm (433): below the street, with a stair to one platform.

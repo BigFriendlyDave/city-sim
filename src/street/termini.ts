@@ -12,6 +12,8 @@ import { addStairs } from './sunken';
 import { riseAt, shareCuttings } from './cuttings';
 import { inShape } from './near';
 import { FRONT, PITCH, ROOF, TRACKS, WALL, entranceOf, frontAt, halfWide, hallGate, hallPlan, hallPoint, hallWays, stairReach } from './hall';
+import { movePaths, rewalk } from './pathways';
+import type { Moved } from './pathways';
 import { PLATFORM } from './platformsize';
 
 /** Half the length of the tracks beside the platforms (m). */
@@ -41,7 +43,8 @@ const TURNS = 18, SAMPLES = 24, CELL = 2;
 type Rail = City['rail'];
 /** What a path along the railway has instead of the first `upTo` metres of `way`, which starts at the station's old place. */
 export interface Swap { way: Vec2[]; upTo: number; pts: Vec2[] }
-export interface Relaid { rail: Rail; roads: City['roads']; swaps: Swap[] }
+/** `moved`: the paths to stations that were laid again. */
+export interface Relaid { rail: Rail; roads: City['roads']; swaps: Swap[]; moved: Moved[] }
 
 /** A line from the station to where it next meets something: its edges in order, turned to lead away. */
 interface Arm { edges: RailEdge[]; pts: Vec2[]; starts: number[]; most: number; dir: Vec2 }
@@ -468,6 +471,12 @@ function grounded(city: City, rail: Rail, roads: GEdge[]): GEdge[] {
   return roads.map((r) => (r.bridge && old.some((e) => over(r, e, () => true)) && !rail.edges.some((e) => !e.tunnel && over(r, e, (s) => riseAt(laid, e, s) < 1)) && !wet(r) ? { ...r, bridge: false } : r));
 }
 
+/** With the stairs down to sunk stations, and the paths laid again that led nowhere. */
+function settled(city: City): Omit<Relaid, 'swaps'> {
+  const { rail, roads } = addStairs(city);
+  return { rail, ...movePaths({ ...city, rail, roads }) };
+}
+
 /** The railway with every such station that there is room for laid out properly, and what paths along it have to change. */
 export function relay(city: City): Relaid {
   const at = new Map<number, RailEdge[]>(), nodes = new Map(city.rail.nodes.map((n) => [n.id, n]));
@@ -552,7 +561,7 @@ export function relay(city: City): Relaid {
       lay(last, b, to(k), [...track.slice(till), ...onward], false);
     }
   }
-  if (!swaps.length) return { ...addStairs(city), swaps };
+  if (!swaps.length) return { ...settled(city), swaps };
   const rail: Rail = {
       nodes: city.rail.nodes.flatMap((n) => { const m = moved.get(n.id); return m === null ? [] : [m ?? n]; }),
       edges: city.rail.edges.flatMap((e) => edges.get(e.id) ?? []),
@@ -561,7 +570,7 @@ export function relay(city: City): Relaid {
   const before: City = { ...city, rail, roads: { ...roads, edges: grounded(city, rail, roads.edges) } }, after: City = { ...before, rail: { ...rail, nodes: addDepots(before) } };
   // a depot lies well away from any station: it makes no difference to where the railway goes down
   shareCuttings(before, after);
-  return { ...addStairs(after), swaps };
+  return { ...settled(after), swaps };
 }
 
 /** Where a place on the map was as generated: only the middle of a station that is laid out afresh is somewhere else. */
@@ -583,7 +592,7 @@ export function wayIn(path: Vec2[], to: Vec2, laid: City['rail']): Vec2[] {
 }
 
 /** A journey planned on the city as generated, from and to these places on the map, as it is drawn there. */
-export function relayJourney(j: Journey, from: Vec2, to: Vec2, { rail, swaps }: Pick<Relaid, 'rail' | 'swaps'>): Journey {
+export function relayJourney(j: Journey, from: Vec2, to: Vec2, { rail, swaps, moved }: Pick<Relaid, 'rail' | 'swaps' | 'moved'>): Journey {
   const halls = new Map(rail.nodes.flatMap((n) => (n.hall ? [[`r${n.id}`, { x: n.x, y: n.y }]] : []))), moves = j.legs.filter((l) => l.kind !== 'wait');
   return {
     ...j,
@@ -592,7 +601,7 @@ export function relayJourney(j: Journey, from: Vec2, to: Vec2, { rail, swaps }: 
       if (l.kind !== 'walk') return l;
       const k = moves.indexOf(l), before = moves[k - 1], after = moves[k + 1];
       const start = before?.kind === 'ride' ? halls.get(before.alight) : before ? undefined : from, end = after?.kind === 'ride' ? halls.get(after.board) : after ? undefined : to;
-      const path = end ? wayIn(l.path, end, rail) : l.path;
+      const walked = rewalk(l.path, moved), path = end ? wayIn(walked, end, rail) : walked;
       return { ...l, path: start ? wayIn([...path].reverse(), start, rail).reverse() : path };
     }),
   };

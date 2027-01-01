@@ -4,7 +4,7 @@ import type { City, TransitNetwork } from '../model/types';
 import { buildJourneyGraph, planJourney } from '../transit/planner';
 import type { Journey, JourneyGraph } from '../transit/planner';
 import { madeAt, relay, relayJourney, relayTransit } from '../street/termini';
-import type { Swap } from '../street/termini';
+import type { Relaid, Swap } from '../street/termini';
 import { buildPopulation } from '../people/population';
 import { neighbours, personCard, residentsOfPlot, searchPeople, staffList } from '../people/query';
 import type { Population } from '../people/types';
@@ -41,6 +41,7 @@ const scope = self as unknown as {
 let graph: JourneyGraph | null = null;
 let swaps: Swap[] = [];
 let laidRail: City['rail'] | null = null;
+let moved: Relaid['moved'] = [];
 let theCity: City | null = null;
 let pop: Population | null = null;
 let popBroken = false;
@@ -58,7 +59,7 @@ const answer = (m: Extract<GenRequest, { type: 'plan' }>): void => {
   try {
     // it knows the stations by where they were generated, and the map by where they are laid out
     const rail = laidRail!, j = planJourney(graph!, madeAt(m.from, theCity!, rail), madeAt(m.to, theCity!, rail));
-    scope.postMessage({ type: 'journey', jobId: m.jobId, reqId: m.reqId, journey: j && swaps.length ? relayJourney(j, m.from, m.to, { rail, swaps }) : j });
+    scope.postMessage({ type: 'journey', jobId: m.jobId, reqId: m.reqId, journey: j && (swaps.length || moved.length) ? relayJourney(j, m.from, m.to, { rail, swaps, moved }) : j });
   } catch (e) {
     scope.postMessage({ type: 'error', jobId: m.jobId, reqId: m.reqId, message: messageOf(e) });
   }
@@ -133,6 +134,7 @@ scope.onmessage = (e) => {
         const laid = relay(c);
         swaps = laid.swaps;
         laidRail = laid.rail;
+        moved = laid.moved;
         scope.postMessage({ type: 'city', jobId: m.jobId, city: swaps.length || laid.roads !== c.roads ? { ...c, rail: laid.rail, roads: laid.roads, generated: { edges: c.rail.edges } } : c });
       },
     });
