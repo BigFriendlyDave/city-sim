@@ -54,21 +54,14 @@ Not wanted: lifts, subways, moving any platform, any change to journeys or cases
 - The arrow points straight at the entrance, to the nearest eighth of a turn, as whoever reads the sign sees it. What lies behind them is
   shown as left or right, whichever side it is on.
 
-## As built, step 3
+## As built, step 4
 
-- `src/street/overnames.ts` finds the places, `src/map/overnames3d.ts` draws them. A name is on each open side of a raised station's deck or
-  viaduct over every street and footpath that goes under, except by the entrance itself, which has the name already, and over motorways.
-- The arrow points straight at the entrance, to the nearest eighth of a turn, as whoever reads the sign sees it. What lies behind them is
-  shown as left or right, whichever side it is on.
+- Loading a city takes as long as before, as do the first scene and the people in it. At a station the first scene takes some 10 to 20 ms
+  longer (at worst about 150), for its bridge, and stepping into street view there up to 70; the next ones take as long as before.
+- Checked in six more cities (21, 22, 34, 77, 901, 1211232): every way at the stations tried can be walked.
 
 ## To plan after this: island platforms
 
 The user's suggestion, to save space: one platform between the two tracks, with a single stair from the footbridge. The tracks have to
 spread apart round it, so it is a change to how the track is laid out. First for stations where the footbridge has no room (South
 Drumfield in city 3), or where the two platforms are hemmed in.
-
-## As built, step 4
-
-- Loading a city takes as long as before, as do the first scene and the people in it. At a station the first scene takes some 10 to 20 ms
-  longer (at worst about 150), for its bridge, and stepping into street view there up to 70; the next ones take as long as before.
-- Checked in six more cities (21, 22, 34, 77, 901, 1211232): every way at the stations tried can be walked.
