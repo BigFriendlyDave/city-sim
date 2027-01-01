@@ -155,9 +155,15 @@ export interface ScenePlatform { to?: number; name: string; pts: Vec2[]; z: numb
  * The building of a station whose lines all end there (street/hall.ts), in its own directions: x along the tracks (`along`)
  * and y across them (to the right of it on the map), from its middle `at`. `side` is where the street is, `half` how far out
  * the platforms reach. `floor` is the height of the floor inside the doors, `top` of the highest platform, `foot` below all
- * the ground there and `ramp` the ground where the slope to the doors starts. `floors` join the platforms, z0 at x0 to z1 at x1. `up`: it is raised over the streets.
+ * the ground there and `ramp` the ground where the slope to the doors starts. `floors` join the platforms, z0 at x0 to z1 at x1. `up`: it is raised over the streets, with an entrance building beside it.
  */
-export interface SceneHall { name: string; node: number; at: Vec2; along: Vec2; side: 1 | -1; half: number; floor: number; top: number; foot: number; ramp: number; floors: { x0: number; x1: number; y0: number; y1: number; z0: number; z1: number }[]; up?: true }
+/**
+ * The entrance of a raised station, against its wall on the street side: `deep` across, and along it from `end` * -`half`, past the
+ * doors in the middle, to `end` * `far`. The stairs start at `from` and go up `steps` of `rise` by `tread` from `floor` to the platforms, with a
+ * landing of `landing` after `rest` of them; their top is at `top`, and the way on to the platform at `way`.
+ */
+export interface SceneEntrance { end: 1 | -1; deep: number; half: number; floor: number; from: number; steps: number; rest: number; rise: number; tread: number; landing: number; top: number; way: number; far: number }
+export interface SceneHall { name: string; node: number; at: Vec2; along: Vec2; side: 1 | -1; half: number; floor: number; top: number; foot: number; ramp: number; floors: { x0: number; x1: number; y0: number; y1: number; z0: number; z1: number }[]; up?: SceneEntrance }
 /**
  * The deck of a raised station and of the viaducts to it: its pieces by their two sides, the walls that hold it up, and the
  * parapets with the way out from each. `z` is the height that the tracks are laid from. `box` is round it all.

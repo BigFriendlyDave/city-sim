@@ -6,7 +6,7 @@ import type { City, RailNode } from '../model/types';
 import { RAIL_BED } from './cuttings';
 import { uncut } from './ground';
 import { HALL_PLATFORM, PLATFORM } from './platforms';
-import type { SceneHall } from './types';
+import type { SceneEntrance, SceneHall } from './types';
 
 /** From the middle of one pair of tracks to the middle of the next: back to back platforms (m). */
 export const PITCH = 2 * PLATFORM.far;
@@ -16,12 +16,14 @@ export const ROOF = 51, TRACKS = 45;
 const BEYOND = 46.5;
 /** The long walls stand this far out from the platforms' backs, to their middles, and half their thickness (m). */
 export const WALL = 0.35, THICK = 0.25;
-/** The station front: half its width, how deep it is, and the slope up to its doors: its length and half its width; that of a raised station is level with the street, and keeps so much clear before it, and its doorway stands out so far (m). */
-export const FRONT = { half: 14, deep: 8, ramp: 12, rampHalf: 8.5, yard: 2, porch: 0.6 } as const;
+/** The station front: half its width, how deep it is, and the slope up to its doors: its length and half its width; that of a raised station is level with the street, and keeps so much clear before it (m). */
+export const FRONT = { half: 14, deep: 8, ramp: 12, rampHalf: 8.5, yard: 2 } as const;
+/** The entrance building of a raised station: how deep it is, half the width of the hall behind its doors, and its stairs: about how high and how deep a step is, the landing half way, and the floor at the top (m). */
+export const ENTRANCE = { deep: 4.6, half: 5, rise: 0.17, tread: 0.28, landing: 1.6, top: 3.2 } as const;
 /** From the middle to the backs of the outer platforms, for `n` pairs of tracks (m). */
 export const halfWide = (n: number): number => (n * PITCH) / 2;
 /** From the middle to the outside of the station front (m). */
-export const frontAt = (n: number, up = false): number => halfWide(n) + 2 * WALL + (up ? FRONT.porch : FRONT.deep);
+export const frontAt = (n: number, up = false): number => halfWide(n) + 2 * WALL + (up ? ENTRANCE.deep : FRONT.deep);
 
 /** How thick the deck of a raised station and of the viaducts to it is (m). */
 export const DECK = 0.9;
@@ -39,16 +41,35 @@ export function platformTop(city: City, n: RailNode, x: number, lane: number): n
   return Math.max(...[0, RAIL_BED, -RAIL_BED].map((o) => uncut(city, hallPoint(n, x, c + o)))) + PLATFORM.top;
 }
 
+/** How far along a raised station its entrance building reaches, for stairs that go up so much (m). */
+export const stairReach = (up: number): number => ENTRANCE.half + Math.ceil(up / ENTRANCE.rise) * ENTRANCE.tread + ENTRANCE.landing + ENTRANCE.top;
+
+/** The entrance building of a raised station. Its floor is level with the highest ground in the hall. */
+export function entranceOf(city: City, n: RailNode): SceneEntrance {
+  const { side, lanes, up } = n.hall!, w = halfWide(lanes.length) + 2 * WALL, { deep, half, tread, landing } = ENTRANCE, goal = up!.z + PLATFORM.top;
+  const floor = Math.max(...[-half, 0, half].flatMap((x) => [0, deep / 2, deep].map((y) => uncut(city, hallPoint(n, x, side * (w + y)))))) + 0.06;
+  const steps = Math.ceil((goal - floor) / ENTRANCE.rise), top = half + steps * tread + landing, way = top + ENTRANCE.top / 2;
+  return { end: up!.stairs, deep, half, floor, from: half, steps, rest: steps >> 1, rise: (goal - floor) / steps, tread, landing, top, way, far: top + ENTRANCE.top };
+}
+/** The height of its floor or stairs so far along. */
+export function stairAt(e: SceneEntrance, x: number): number {
+  const on = (x - e.from) / e.tread, past = on - e.landing / e.tread;
+  return e.floor + e.rise * (on <= 0 ? 0 : on < e.rest ? on : past < e.rest ? e.rest : Math.min(e.steps, past));
+}
+
 /** The ground plan, for the map: the roof, the station front, and the slope to its doors. */
 export function hallPlan(n: RailNode): Vec2[][] {
-  const { side, lanes } = n.hall!, w = halfWide(lanes.length) + 2 * WALL, box = (x: number, y0: number, y1: number): Vec2[] => [hallPoint(n, -x, y0), hallPoint(n, x, y0), hallPoint(n, x, y1), hallPoint(n, -x, y1)];
-  return [box(ROOF, -w, w), ...(n.hall!.up ? [] : [box(FRONT.half, side * w, side * frontAt(lanes.length)), box(FRONT.rampHalf, side * frontAt(lanes.length), side * (frontAt(lanes.length) + FRONT.ramp))])];
+  const { side, lanes, up } = n.hall!, m = lanes.length, w = halfWide(m) + 2 * WALL, box = (x0: number, x1: number, y0: number, y1: number): Vec2[] => [hallPoint(n, x0, y0), hallPoint(n, x1, y0), hallPoint(n, x1, y1), hallPoint(n, x0, y1)];
+  const roof = box(-ROOF, ROOF, -w, w), front = side * frontAt(m, !!up);
+  if (up) return [roof, box(Math.min(-up.stairs * ENTRANCE.half, up.stairs * up.far), Math.max(-up.stairs * ENTRANCE.half, up.stairs * up.far), side * w, front)];
+  return [roof, box(-FRONT.half, FRONT.half, side * w, front), box(-FRONT.rampHalf, FRONT.rampHalf, front, front + side * FRONT.ramp)];
 }
 
 /** Whether p is in the building, on the slope to its doors, or within `r` of them. */
 export function inHall(n: RailNode, p: Vec2, r: number): boolean {
   const { along, side, lanes } = n.hall!, dx = p.x - n.x, dy = p.y - n.y;
   const x = Math.abs(dx * along.x + dy * along.y), y = side * (dy * along.x - dx * along.y);
+  if (n.hall!.up && y > 0 && y < frontAt(lanes.length, true) + r) { const q = (dx * along.x + dy * along.y) * n.hall!.up.stairs; if (q > -ENTRANCE.half - r && q < n.hall!.up.far + r) return true; }
   return (x < ROOF + r && Math.abs(y) < halfWide(lanes.length) + 2 * WALL + r) || (x < FRONT.half + r && y > 0 && y < frontAt(lanes.length, !!n.hall!.up) + yardOf(n) + r);
 }
 
@@ -65,7 +86,7 @@ export function hallOf(city: City, n: RailNode): SceneHall {
   const up = n.hall!.up, corners = [-ROOF, 0, ROOF].flatMap((x) => [-out, -w, 0, w, out].map((y) => uncut(city, hallPoint(n, x, y))));
   return {
     name: n.station!.name, node: n.id, at: { x: n.x, y: n.y }, along, side, half: w, floor, top: Math.max(floor, ...[-ROOF, ROOF].flatMap((x) => lanes.map((_, lane) => platformTop(city, n, x, lane)))), foot: up ? up.z - DECK : Math.min(...corners) - 0.6,
-    ramp: uncut(city, hallPoint(n, 0, side * (out + yardOf(n)))), floors, ...(up ? { up: true as const } : {}),
+    ramp: uncut(city, hallPoint(n, 0, side * (out + yardOf(n)))), floors, ...(up ? { up: entranceOf(city, n) } : {}),
   };
 }
 
@@ -93,14 +114,23 @@ export function hallWays(city: City, n: RailNode): HallWay[] {
     }
     out.push({ a, b, pts, level });
   };
-  const entry = side > 0 ? m : 0, y = across(entry), door = side * frontAt(m), up = top(0, entry), ground = uncut(city, hallPoint(n, 0, door + side * FRONT.ramp));
-  way('ramp', 'door', [0, door + side * FRONT.ramp, ground], [0, door, up], entry);
-  way('door', 'in', [0, door, up], [0, y, up], entry);
+  const entry = side > 0 ? m : 0, y = across(entry), door = side * frontAt(m, !!n.hall!.up), up = top(0, entry), ground = uncut(city, hallPoint(n, 0, door + side * FRONT.ramp));
+  let start = 0;
+  if (n.hall!.up) {
+    // in at the doors, and up the stairs to the platform on that side
+    const e = entranceOf(city, n), mid = door - side * (ENTRANCE.deep / 2), at = (x: number, y: number): Vec2 => hallPoint(n, e.end * x, y), half = e.from + e.rest * e.tread;
+    start = e.end * e.way;
+    out.push({ a: 'ramp', b: 'hall', pts: [at(0, door + side * FRONT.yard), at(0, door), at(0, mid)], level: [uncut(city, hallGate(n)) + 0.04, e.floor, e.floor] });
+    out.push({ a: 'hall', b: 'in', pts: [0, e.from, half, half + e.landing, e.top, e.way].map((x) => at(x, mid)).concat(at(e.way, y)), level: [0, e.from, half, half + e.landing, e.top, e.way, e.way].map((x) => stairAt(e, x)) });
+  } else {
+    way('ramp', 'door', [0, door + side * FRONT.ramp, ground], [0, door, up], entry);
+    way('door', 'in', [0, door, up], [0, y, up], entry);
+  }
   for (let k = 0; k <= m; k++) {
     const at = (e: number): [number, number, number] => [last(k, e), across(k), top(last(k, e), k)];
     if (k !== entry) { way(`${k}-`, `${k}+`, at(-1), at(1), k); continue; }
-    way('in', `${k}-`, [0, y, up], at(-1), k);
-    way('in', `${k}+`, [0, y, up], at(1), k);
+    way('in', `${k}-`, [start, y, top(start, k)], at(-1), k);
+    way('in', `${k}+`, [start, y, top(start, k)], at(1), k);
   }
   lanes.forEach(({ end }, l) => {
     const e = -end, x = e * middle, sign = e > 0 ? '+' : '-';

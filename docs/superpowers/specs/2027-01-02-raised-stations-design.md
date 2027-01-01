@@ -31,9 +31,18 @@ and the gap in the railings of sunken stations. 4. speed, full tests, review.
 - `src/street/raised.ts` works out the walls, which stop beside whatever goes under, the deck and the parapets;
   `src/map/decks3d.ts` draws them. Lamps, tram poles and trees under the deck are left out.
 - A street's bridge that has no railway or water under it any more is drawn as plain street (`grounded`).
-- The doors will be in the wall under the deck, facing a path to the nearest street, as most sites have no room for a building in front.
-  Until step 2 there is no way up, and nobody waits there.
+- Until step 2 there is no way up, and nobody waits there.
 - Laying out a city that has such a station takes longer; that is for step 4.
+
+## As built, step 2
+
+- The roof and its walls are those of the arched building, drawn from the deck up.
+- The entrance is a building 4.6 m deep against the side wall (`entranceOf` in `src/street/hall.ts`, drawn by `src/map/entrance3d.ts`):
+  a hall at street level with three doors, the name and a clock, and a broad stair inside it, up along the wall to an opening on to the
+  nearest platform. All 10 stations have room for it beside them; `planOf` looks for that, one way along the wall or the other, so two
+  of them moved by up to 70 m.
+- `hallWays` leads the walk in at the doors, up the stairs and along every platform, round the ends of the tracks as before.
+- The map shows the entrance building beside the roof. Nobody uses the stairs until step 3.
 
 ## Afterwards: ways across between platforms
 

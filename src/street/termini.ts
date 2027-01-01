@@ -11,7 +11,8 @@ import { BANK_REACH, GROUND_STEP, levelled, uncut } from './ground';
 import { addStairs } from './sunken';
 import { riseAt, shareCuttings } from './cuttings';
 import { inShape } from './near';
-import { FRONT, PITCH, ROOF, TRACKS, WALL, frontAt, halfWide, hallGate, hallPlan, hallPoint, hallWays } from './hall';
+import { FRONT, PITCH, ROOF, TRACKS, WALL, entranceOf, frontAt, halfWide, hallGate, hallPlan, hallPoint, hallWays, stairReach } from './hall';
+import { PLATFORM } from './platforms';
 
 /** Half the length of the tracks beside the platforms (m). */
 const HALL = TRACKS;
@@ -210,7 +211,7 @@ const orders = (n: number): number[][] => (n < 2 ? [[0]] : orders(n - 1).flatMap
 
 /** Where a path from a street starts: that road, how far along it, its middle there and its kerb. */
 interface Start { edge: GEdge; s: number; mid: Vec2; kerb: Vec2 }
-interface Site { at: Vec2; along: Vec2; side: 1 | -1; cost: number; from?: Start; up?: boolean }
+interface Site { at: Vec2; along: Vec2; side: 1 | -1; cost: number; from?: Start; up?: boolean; stairs?: 1 | -1 }
 interface Plan extends Site { curves: Curve[]; grades?: Grade[]; z?: number }
 const lanePoint = (s: Site, n: number, lane: number, x: number): Vec2 => {
   const off = (lane - (n - 1) / 2) * PITCH;
@@ -330,6 +331,16 @@ function planOf(city: City, n: RailNode, door: Vec2 | null, arms: Arm[], raised 
       const far = frontAt(m, raised) + ramp, half = raised ? DOORWAY : FRONT.half;
       for (let x = -half; x <= half && ok; x += 4) for (let o = wide; o <= far; o += raised ? 2 : 4) if (!free(x, s.side * o) || (raised && g.at({ x: s.at.x + along.x * x - along.y * s.side * o, y: s.at.y + along.y * x + along.x * s.side * o }) & (STREETS | HALL_BUILT))) { ok = false; break; }
       if (!ok) continue;
+      if (raised) {
+        // room beside it for the stairs, one way or the other
+        const long = stairReach(landOf(s)[0] + HIGH + PLATFORM.top - uncut(city, { x: s.at.x - along.y * s.side * (wide + 1), y: s.at.y + along.x * s.side * (wide + 1) })) + 1;
+        for (const e of [1, -1] as const) {
+          let room = true;
+          for (let x = DOORWAY; x < long + 2 && room; x += 2) for (const o of [wide + 1, wide + 3, far - ramp]) { const at = Math.min(x, long); if (!free(e * at, s.side * o) || g.at({ x: s.at.x + along.x * e * at - along.y * s.side * o, y: s.at.y + along.y * e * at + along.x * s.side * o }) & (STREETS | HALL_BUILT)) { room = false; break; } }
+          if (room) { s.stairs = e; break; }
+        }
+        if (!s.stairs) continue;
+      }
       const gate = { x: s.at.x - along.y * s.side * far, y: s.at.y + along.x * s.side * far }, out = { x: -along.y * s.side, y: along.x * s.side };
       if (door) {
         const long = dist(gate, door);
@@ -461,8 +472,9 @@ export function relay(city: City): Relaid {
     if (!plan) { arms = armsOf(city, n, at, nodes, MOST_UP); if (!arms.some((a) => a.edges.some((e) => edges.get(e.id) !== e))) plan = planOf(city, n, null, arms, true)(false); }
     if (!plan) continue;
     const rises: Rise[] = [];
-    const hall: RailNode = { ...n, x: plan.at.x, y: plan.at.y, hall: { along: plan.along, side: plan.side, plan: [], gate: plan.at, way: [], lanes: plan.curves.map((c) => ({ edge: arms[c.arm].edges[0].id, end: c.end })), ...(plan.grades ? { grades: plan.grades } : {}), ...(plan.z !== undefined ? { up: { z: plan.z, rises } } : {}) } };
+    const hall: RailNode = { ...n, x: plan.at.x, y: plan.at.y, hall: { along: plan.along, side: plan.side, plan: [], gate: plan.at, way: [], lanes: plan.curves.map((c) => ({ edge: arms[c.arm].edges[0].id, end: c.end })), ...(plan.grades ? { grades: plan.grades } : {}), ...(plan.z !== undefined ? { up: { stairs: plan.stairs!, far: 0, z: plan.z, rises } } : {}) } };
     const made: City = plan.grades ? { ...city, rail: { ...city.rail, nodes: [hall] } } : city;
+    if (hall.hall!.up) hall.hall!.up.far = entranceOf(made, hall).far;
     hall.hall!.plan = hallPlan(hall);
     hall.hall!.gate = hallGate(hall);
     moved.set(n.id, hall);
@@ -476,7 +488,7 @@ export function relay(city: City): Relaid {
       more.edges.push({ id: nextEdge++, a: door!.id, b: spot('ramp', gate), pts: [{ x: door!.x, y: door!.y }, gate], cls: 'footpath', width: 3, bridge: false });
       hall.hall!.way = [gate];
     }
-    if (!hall.hall!.up) for (const w of hallWays(made, hall)) more.edges.push({ id: nextEdge++, a: spot(w.a, w.pts[0]), b: spot(w.b, w.pts[w.pts.length - 1]), pts: w.pts, cls: 'footpath', width: 3, bridge: false, within: { name: n.station.name, level: w.level } });
+    for (const w of hallWays(made, hall)) more.edges.push({ id: nextEdge++, a: spot(w.a, w.pts[0]), b: spot(w.b, w.pts[w.pts.length - 1]), pts: w.pts, cls: 'footpath', width: 3, bridge: false, within: { name: n.station.name, level: w.level } });
     for (const c of plan.curves) {
       const arm = arms[c.arm], k = edgeAt(arm, c.upTo), last = arm.edges[k];
       const track = [lanePoint(plan, arms.length, c.lane, -c.end * HALL), lanePoint(plan, arms.length, c.lane, 0), ...c.pts];

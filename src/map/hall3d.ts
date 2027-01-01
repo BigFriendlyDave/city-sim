@@ -3,6 +3,9 @@
 import type * as ThreeNs from 'three';
 import { FRONT, ROOF, THICK, WALL } from '../street/hall';
 import type { Scene, SceneHall } from '../street/types';
+import { NAME, entrance } from './entrance3d';
+import { Pen } from './hallpen';
+import type { Opening } from './hallpen';
 import { Builder } from './roads3d';
 import type { Three } from './street3d';
 import type { Hold, Kit } from './textures';
@@ -13,52 +16,12 @@ export const SPRING = 5.4, RISE = 9.5;
 const PANES = 16, BAYS = 16, LEAD = 2;
 /** The ribs' depth and width, and the bars between the panes (m). */
 export const RIB = 0.45, RIB_W = 0.28, BAR = 0.1;
-/** An arched opening: half its width, its foot over the floor and where its curve starts (m). */
-interface Opening { at: number; half: number; foot: number; head: number }
 const WINDOW = { half: 1.3, foot: 1.3, head: 3 }, DOOR = { half: 1.5, foot: 0, head: 2.6 };
 const DOORS = [-6, 0, 6];
 /** The front's walls go this far over the floor (m). */
 const FRONT_TOP = 7.6;
-const CURVE = 8;
 /** The middle of the clock on the front, over the floor (m). */
 export const GABLE_CLOCK = FRONT_TOP + 1.35;
-
-/** Boxes and walls in the hall's own directions. */
-class Pen {
-  constructor(private readonly h: SceneHall) {}
-  v(b: Builder, x: number, y: number, z: number, u = x, w = z): number {
-    const { at, along } = this.h;
-    return b.vert(at.x + along.x * x - along.y * y, at.y + along.y * x + along.x * y, z, u, w);
-  }
-  quad(b: Builder, p: [number, number, number][], uv?: (p: [number, number, number]) => [number, number]): void {
-    const [a, c, d, e] = p.map((q) => { const [u, w] = uv ? uv(q) : [q[0] + q[1], q[2]]; return this.v(b, q[0], q[1], q[2], u, w); });
-    b.quad(0, a, c, d, e);
-  }
-  box(b: Builder, x0: number, x1: number, y0: number, y1: number, z0: number, z1: number): void {
-    for (const y of [y0, y1]) this.quad(b, [[x0, y, z0], [x1, y, z0], [x1, y, z1], [x0, y, z1]]);
-    for (const x of [x0, x1]) this.quad(b, [[x, y0, z0], [x, y1, z0], [x, y1, z1], [x, y0, z1]]);
-    for (const z of [z0, z1]) this.quad(b, [[x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]], (p) => [p[0], p[1]]);
-  }
-  /** A wall along the tracks with its middle at y, and arched openings through it; `pane` fills them. */
-  wall(b: Builder, x0: number, x1: number, y: number, foot: number, floor: number, top: number, openings: Opening[], pane?: Builder): void {
-    let x = x0;
-    for (const o of [...openings].sort((p, q) => p.at - q.at)) {
-      const l = o.at - o.half, r = o.at + o.half, sill = floor + o.foot, head = floor + o.head;
-      if (l > x) this.box(b, x, l, y - THICK, y + THICK, foot, top);
-      this.box(b, l, r, y - THICK, y + THICK, foot, sill);
-      const arc = Array.from({ length: CURVE + 1 }, (_, k): [number, number] => { const u = -1 + (2 * k) / CURVE; return [o.at + u * o.half, head + Math.sqrt(1 - u * u) * o.half]; });
-      for (let k = 1; k < arc.length; k++) {
-        const [a, za] = arc[k - 1], [c, zc] = arc[k];
-        for (const f of [y - THICK, y + THICK]) this.quad(b, [[a, f, za], [c, f, zc], [c, f, top], [a, f, top]]);
-        this.quad(b, [[a, y - THICK, za], [c, y - THICK, zc], [c, y + THICK, zc], [a, y + THICK, za]]);
-        if (pane) this.quad(pane, [[a, y, sill], [c, y, sill], [c, y, zc], [a, y, za]]);
-      }
-      this.quad(b, [[l, y - THICK, top], [r, y - THICK, top], [r, y + THICK, top], [l, y + THICK, top]]);
-      x = r;
-    }
-    if (x1 > x) this.box(b, x, x1, y - THICK, y + THICK, foot, top);
-  }
-}
 
 interface Parts { brick: Builder; stone: Builder; glass: Builder; lead: Builder; paving: Builder }
 type Slab = (x0: number, x1: number, y0: number, y1: number, z0: number, z1: number) => void;
@@ -107,8 +70,9 @@ export function hallMeshes(THREE: Three, kit: Kit, hold: Hold, scene: Scene): Th
     // the long walls, a window to each bay; the front's doors go through the one on its side
     const windows = Array.from({ length: BAYS }, (_, k) => ({ at: -ROOF + (k + 0.5) * bay, ...WINDOW })), doors = DOORS.map((at) => ({ at, ...DOOR }));
     pen.wall(brick, -ROOF, ROOF, -side * wallAt, foot, h.top, spring, windows, glass);
-    const clear = (w: Opening): boolean => h.up || Math.abs(w.at) - w.half > FRONT.half + 0.3;
-    pen.wall(brick, -ROOF, ROOF, side * wallAt, foot, floor, spring, [...windows.filter(clear), ...(h.up ? [] : doors)], undefined);
+    // the entrance building of a raised one is against it, with a way through at the top of its stairs
+    const clear = (w: Opening): boolean => { if (!h.up) return Math.abs(w.at) - w.half > FRONT.half + 0.3; const at = w.at * h.up.end; return at + w.half < -h.up.half - 0.3 || at - w.half > h.up.far + 0.3; };
+    pen.wall(brick, -ROOF, ROOF, side * wallAt, foot, floor, spring, [...windows.filter(clear), ...(h.up ? [{ at: h.up.end * h.up.way, ...DOOR }] : doors)], undefined);
     for (const w of windows) if (clear(w)) pen.quad(glass, [[w.at - w.half, side * wallAt, floor + w.foot], [w.at + w.half, side * wallAt, floor + w.foot], [w.at + w.half, side * wallAt, floor + w.head + w.half * 0.8], [w.at - w.half, side * wallAt, floor + w.head + w.half * 0.8]]);
     for (const s of [1, -1]) pen.box(stone, -ROOF - 0.1, ROOF + 0.1, s * wallAt - 0.4, s * wallAt + 0.4, spring - 0.05, spring + 0.3);
 
@@ -154,7 +118,8 @@ export function hallMeshes(THREE: Three, kit: Kit, hold: Hold, scene: Scene): Th
     };
     for (const f of h.floors) slab(f.x0, f.x1, f.y0, f.y1, f.z0, f.z1);
 
-    if (!h.up) front(pen, h, { brick, stone, glass, lead, paving }, doors, slab);
+    if (h.up) entrance(pen, h, { brick, stone, glass, lead, iron, paving });
+    else front(pen, h, { brick, stone, glass, lead, paving }, doors, slab);
 
     for (const [b, part, material] of [
       [brick, 'wall', kit.plain('#a65d45', { surface: 'brick' })], [stone, 'stone', kit.plain('#cdbf9f', { surface: 'stone' })], [glass, 'glass', kit.glass()], [lead, 'lead', kit.plain('#7d868c')],
@@ -164,14 +129,13 @@ export function hallMeshes(THREE: Three, kit: Kit, hold: Hold, scene: Scene): Th
       m.userData = { kind: 'hall', part, ...(part === 'glass' ? { board: true } : {}) };
       out.push(m);
     }
-    if (h.up) continue;
-    const face = side * (h.half + 2 * WALL + FRONT.deep);
+    const face = side * (h.half + 2 * WALL + (h.up ? h.up.deep : FRONT.deep)), low = h.up ? h.up.floor + NAME : floor + 5.6;
     // the name over the doors, and again inside
-    const wide = 13, tall = wide / 8;
+    const wide = h.up ? 9 : 13, tall = wide / 8;
     for (const [y, turn] of [[face + side * 0.1, 1], [side * (h.half + WALL - THICK - 0.05), -1]]) {
       const m = new THREE.Mesh(new THREE.PlaneGeometry(turn > 0 ? wide : wide * 0.6, turn > 0 ? tall : tall * 0.6), hold.board(h.name, '#1d3f72', '#ffffff', false));
       const n = { x: -h.along.y * side * turn, y: h.along.x * side * turn };
-      m.position.set(h.at.x - h.along.y * y, floor + (turn > 0 ? 5.6 : 4.75), h.at.y + h.along.x * y);
+      m.position.set(h.at.x - h.along.y * y, turn > 0 ? low : floor + 4.75, h.at.y + h.along.x * y);
       m.rotation.y = Math.atan2(n.x, n.y);
       m.userData = { kind: 'hall', part: 'name', text: h.name, board: true };
       out.push(m);

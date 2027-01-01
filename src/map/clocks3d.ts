@@ -10,6 +10,7 @@ import { PLATFORM } from '../street/platforms';
 import type { Scene } from '../street/types';
 import { CLOCK_POST, Faces, block } from './furniture3d';
 import type { P3 } from './furniture3d';
+import { CLOCK } from './entrance3d';
 import { GABLE_CLOCK, RIB, RISE, SPRING } from './hall3d';
 import type { Three } from './street3d';
 import type { Kit, Screen } from './textures';
@@ -148,7 +149,7 @@ export function makeClocks(THREE: Three, kit: Kit, city: City): Clocks {
         const { along, side, floor } = h, on = (x: number, y: number): Vec2 => ({ x: h.at.x + along.x * x - along.y * y, y: h.at.y + along.y * x + along.x * y });
         const out = { x: -along.y * side, y: along.x * side }, back = { x: -out.x, y: -out.y };
         // on the front
-        clock(on(0, side * (h.half + 2 * WALL + FRONT.deep + 0.05)), floor + GABLE_CLOCK, out, 0.97, 'front');
+        clock(on(0, side * (h.half + 2 * WALL + (h.up ? h.up.deep : FRONT.deep) + 0.05)), h.up ? h.up.floor + CLOCK : floor + GABLE_CLOCK, out, h.up ? 0.8 : 0.97, 'front');
         // under the arch, to be seen from both ends
         const z = h.top + SPRING + HUNG.over;
         for (const s of [1, -1]) clock(on(s * 0.16, 0), z, { x: along.x * s, y: along.y * s }, HUNG.r, 'hall');

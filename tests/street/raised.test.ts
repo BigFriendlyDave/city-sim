@@ -1,11 +1,13 @@
 import { beforeAll, describe, expect, it } from 'vitest';
-import { dist, pointAtChainage, polylineLength, projectToPolyline } from '../../src/core/geom';
+import { dist, pointAtChainage, pointInPolygon, polylineLength, projectToPolyline } from '../../src/core/geom';
 import { generateCity } from '../../src/gen/city';
 import type { City, RailNode } from '../../src/model/types';
 import { bedAt, riseAt } from '../../src/street/cuttings';
 import { uncut } from '../../src/street/ground';
 import { platformsOf } from '../../src/street/platforms';
 import { decksBy, overhead } from '../../src/street/raised';
+import { entranceOf, hallGate, hallPoint, halfWide, inHall, stairAt } from '../../src/street/hall';
+import { stepsFrom, viewpointAt } from '../../src/street/walk';
 import { buildScene, worldOf } from '../../src/street/scene';
 import { relay, relayTransit } from '../../src/street/termini';
 import type { World } from '../../src/street/greenery';
@@ -74,5 +76,39 @@ describe('a station raised over the streets', () => {
     const streets = scene.lines.filter((l) => l.kind === 'tram').flatMap((l) => l.pts.flatMap((p, i) => { const o = overhead(w, p); return o === null ? [] : [o - l.z[i]]; }));
     expect(streets.length).toBeGreaterThan(3);
     for (const room of streets) expect(room).toBeGreaterThan(5.6);
+  });
+
+  it('has an entrance at the street, clear of everything, with stairs no steeper than others', () => {
+    const e = entranceOf(city, finfield), { side, up, lanes } = finfield.hall!, wall = halfWide(lanes.length) + 0.7;
+    expect(e.far).toBe(up!.far);
+    expect(e.rise).toBeLessThanOrEqual(0.17);
+    expect(e.floor + e.steps * e.rise).toBeCloseTo(up!.z + 1.05, 6);
+    expect(Math.abs(e.floor - uncut(city, hallGate(finfield)))).toBeLessThan(0.7);
+    for (let x = -e.half; x <= e.far; x += 1) for (let o = 0.1; o <= e.deep; o += 0.5) {
+      const p = hallPoint(finfield, e.end * x, side * (wall + o)), b = { minX: p.x - 20, minY: p.y - 20, maxX: p.x + 20, maxY: p.y + 20 };
+      expect(inHall(finfield, p, 0.01)).toBe(true);
+      expect(stairAt(e, x)).toBeGreaterThan(uncut(city, p));
+      for (const r of w.roads.query(b)) if (!r.within && !r.meets) expect(projectToPolyline(r.pts, p).dist).toBeGreaterThan(r.cls === 'footpath' ? r.width / 2 : w.reach(r));
+      for (const q of w.plots.query(b)) if (q.type !== 'gap_site') expect(pointInPolygon(p, q.footprint)).toBe(false);
+    }
+  });
+
+  it('can be walked up to from the street, to every platform', () => {
+    const inside = new Set(city.roads.edges.filter((r) => r.within?.name === 'Finfield Central').map((r) => r.id)), path = city.roads.edges.find((r) => r.meets && dist(r.pts[r.pts.length - 1], hallGate(finfield)) < 0.01)!;
+    const seen = new Set<string>(), been = new Set<number>(), next = [viewpointAt(city, path.pts[0], 5)!];
+    let top = -Infinity;
+    while (next.length) {
+      const v = next.pop()!;
+      for (const { to } of stepsFrom(city, v)) {
+        const key = `${to.edgeId}:${to.s.toFixed(1)}`;
+        if (seen.has(key) || dist(to.pos, finfield) > 90) continue;
+        seen.add(key); been.add(to.edgeId); next.push(to);
+        // no step is a leap
+        expect(Math.abs(to.z - v.z)).toBeLessThan(7);
+        if (inside.has(to.edgeId)) top = Math.max(top, to.z);
+      }
+    }
+    for (const id of inside) expect(been.has(id)).toBe(true);
+    expect(top).toBeCloseTo(finfield.hall!.up!.z + 1.05 + 1.7, 6);
   });
 });
