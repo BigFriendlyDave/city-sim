@@ -83,7 +83,7 @@ function build(city: City, w: Near, e: RailEdge, back: boolean, s0: number, side
   };
   for (const step of [30, 6]) for (let x: number = YARD.from; x <= YARD.to; x += step) for (const t of step > 6 ? [0, 1] : [0, 0.25, 0.5, 0.75, 1]) if (!free(depotPoint(d, x, FENCE + (kind.wide - FENCE) * t), false)) return null;
   // the crossover and the first of the lead: on the railway, on its own ground, with no road or path across
-  for (let s = s0 - CROSS - GAP; s <= s0 + YARD.from; s += 4) if (dipAt(city, e, back ? total - s : s) > 0 || !free(on(s).pt, true)) return null;
+  for (let s = s0 - CROSS - GAP; s <= s0 + YARD.from; s += 4) if (dipAt(city, e, back ? total - s : s) !== 0 || !free(on(s).pt, true)) return null;
   const rail = (s: number): number => { const { pt, dir } = on(Math.max(0, Math.min(total, s))); return railAt(city, pt, dir); };
   const first = rail(s0 + 20), rise = Math.max(-RISE, Math.min(RISE, (rail(s0 + YARD.end) - first) / (YARD.end - 20))), base = first - rise * 20;
   const tracks: Depot['tracks'] = [];

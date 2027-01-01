@@ -10,7 +10,7 @@ import { platformFor } from './calls';
 import { clocksOf } from './clocks';
 import { furnitureOf } from './furniture';
 import type { World } from './greenery';
-import { FRONT, ROUND, WALL, frontAt, halfWide, hallPoint, laneAt, platformTop, walkAt, walkTop } from './hall';
+import { FRONT, ROUND, WALL, frontAt, halfWide, hallPoint, laneAt, platformTop, walkAt, walkTop, yardOf } from './hall';
 import { nearLine } from './near';
 import { HALL_PLATFORM, PLATFORM, SLOPE, onPlatform, platformsOf } from './platforms';
 import { COPING, STAIR, spanOf, stairPoint } from './sunken';
@@ -373,7 +373,7 @@ function callsOf(w: World, c: Cache): Place[] {
   const waysTo = (n: RailNode): Pick<Access, 'legs' | 'street'>[] => {
     let l = ways.get(n.id);
     if (!l) {
-      const at = n.hall ? hallPoint(n, 0, n.hall.side * (frontAt(n.hall.lanes.length) + FRONT.ramp)) : n;
+      const at = n.hall ? hallPoint(n, 0, n.hall.side * (frontAt(n.hall.lanes.length, !!n.hall.up) + yardOf(n))) : n;
       l = ends.filter((x) => dist(x.at, at) < 0.5).flatMap(({ id }) => paths.get(id)!.flatMap((e) => pathTo(w, c, e, id, paths) ?? []));
       ways.set(n.id, l);
     }
@@ -398,6 +398,7 @@ function callsOf(w: World, c: Cache): Place[] {
       out.push({ at: node, near: PATH + 400, make: () => {
         const all = platformsOf(w, node.id), f = platformFor(all, v, v.stops[k].s), base = baseOf(v, k, node);
         if (!f) return null;
+        if (node.hall?.up) return null;
         if (node.hall) { const [way] = waysTo(node); return way ? inHall(w, c, base, f, node, { ...way, grass: [], end: 0 }) : null; }
         let l = access.get(f);
         if (!l && node.down) access.set(f, (l = stairsTo(node, all.indexOf(f))));

@@ -23,6 +23,8 @@ const SLEEPERS_TO = 150;
 const BOARDS = RAIL_TRACK + 1.5, RAMP = BOARDS + 1.4, PLANK = 0.24, SPLIT = 0.02;
 /** However slantwise a path crosses, its boards are no longer than this along the track (m). */
 const LONGEST = 7;
+/** A path this far below the rails goes under them (m). */
+const UNDER = 3.3;
 /** Nor do they lean along it further than this for each metre across. */
 const LEAN = 1;
 /** A tram track's paving, half its width; its rails, and the groove beside each (m). */
@@ -96,6 +98,8 @@ export function crossings(scene: Pick<Scene, 'roads' | 'lines'>, l: SceneLine): 
         if (Math.abs(k) < 1e-9) continue;
         const t = ((p.x - a.x) * wy - (p.y - a.y) * wx) / k, u = ((p.x - a.x) * ry - (p.y - a.y) * rx) / k;
         if (t < -1e-6 || t > 1 + 1e-6 || u < -slack || u > 1 + slack) continue;
+        // it goes under a raised line
+        if (l.z[i] - r.z[j] > UNDER) continue;
         add({ x: a.x + rx * t, y: a.y + ry * t }, i, t, { x: wx, y: wy }, r.width);
       }
     }

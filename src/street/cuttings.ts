@@ -1,7 +1,7 @@
 import { bbox, dist, pointAtChainage, polylineLength } from '../core/geom';
 import type { BBox, Vec2 } from '../core/geom';
 import { SpatialGrid } from '../core/spatial';
-import type { City, GEdge, Plot, RailEdge, RailNode } from '../model/types';
+import type { City, GEdge, Plot, RailEdge, RailNode, Rise } from '../model/types';
 import { deckAt } from './deck';
 import { GROUND_STEP, corner, gradesIn, inCell, levelled, uncut } from './ground';
 import { inShape, nearLine, nearShape } from './near';
@@ -130,9 +130,12 @@ function cuttingsOf(city: City): Cuttings {
     const ends = [e.a, e.b].map((id) => { const n = node.get(id); return n?.hall ? HALL : n?.station ? STATION : 0; });
     const low = dips.slice();
     for (const o of over) {
+      if (riseAt(city, e, o.s) > 0) continue;
       if (low.some((d) => o.s - o.half >= d.from && o.s + o.half <= d.to)) continue;
       const from = o.s - o.half, to = o.s + o.half;
       let lo = ends[0], hi = len - ends[1];
+      // on a line from a raised station only where that is on the ground
+      for (let s = 0; s <= len; s += STEP) if (riseAt(city, e, s) > 0) { if (s <= o.s) lo = Math.max(lo, s); else hi = Math.min(hi, s); }
       for (const s of level) if (s <= o.s) lo = Math.max(lo, s + CROSSING); else hi = Math.min(hi, s - CROSSING);
       const up = Math.min(RAMP_MOST, from - lo), down = Math.min(RAMP_MOST, hi - to);
       if (up < RAMP_LEAST || down < RAMP_LEAST) continue;
@@ -357,11 +360,20 @@ export function fineCell(city: City, i: number, j: number): Float32Array | null 
   return out;
 }
 
-/** How far a railway edge has dipped below the ground `s` metres along it (m). */
+const risen = new WeakMap<City, Map<number, Rise & { z: number }>>();
+/** How far a railway edge is over the ground `s` metres along it, on its way down from a raised station (m). */
+export function riseAt(city: City, e: RailEdge, s: number): number {
+  let m = risen.get(city);
+  if (!m) { m = new Map(city.rail.nodes.flatMap((n) => (n.hall?.up?.rises ?? []).map((r) => [r.edge, { ...r, z: n.hall!.up!.z }] as const))); risen.set(city, m); }
+  const r = m.get(e.id), d = r ? r.at + r.dir * s : 0;
+  if (!r || d >= r.flat + r.long) return 0;
+  return (r.z - bedAt(city, e, s)) * (d <= r.flat ? 1 : ease((d - r.flat) / r.long));
+}
+/** How far a railway edge has dipped below the ground `s` metres along it: less than 0 where it is raised (m). */
 export function dipAt(city: City, e: RailEdge, s: number): number {
   let deep = 0;
   for (const d of cuttingsOf(city).dips.get(e.id) ?? []) deep = Math.max(deep, depthOf(d, s));
-  return deep;
+  return deep > 0 ? deep : 0 - riseAt(city, e, s);
 }
 /** How far down in a cutting of its own a station lies (m): 0 if it is on the ground. */
 export const sunkBy = (city: City, node: number): number => cuttingsOf(city).sunk.get(node) ?? 0;

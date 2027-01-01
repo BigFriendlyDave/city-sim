@@ -22,6 +22,7 @@ import type { Scene, SceneBuilding, SceneCar, SceneHall, SceneLamp, SceneLine, S
 import { EYE_HEIGHT, STEP_LENGTH } from './walk';
 import { passagesOf } from './passages';
 import { ROOF, hallOf, inHall } from './hall';
+import { decksBy, overhead } from './raised';
 import { STAIR, awningsOf, stairPoint, wallsOf as pitWallsOf } from './sunken';
 import { PLATFORM, onPlatform, platformsOf } from './platforms';
 import { heldOf } from './masts';
@@ -627,7 +628,7 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     roads.push({ edge: e.id, ...profile, width: e.width, pavement: PAVEMENT[e.cls], cls: e.cls, bridge: e.bridge, name, ...(ends ? { ends } : {}), ...(e.bridge ? longer(city, ctx, e, profile) : {}) });
     const placed = furnitureOf(ctx.world, e);
     for (const l of placed.lamps) {
-      if (dist(l.at, c) <= radius) lamps.push({ at: l.at, z: heightOn(e, profile, l.at, l.off), toRoad: l.toRoad, tall: l.tall });
+      if (dist(l.at, c) <= radius && overhead(ctx.world, l.at, 2) === null) lamps.push({ at: l.at, z: heightOn(e, profile, l.at, l.off), toRoad: l.toRoad, tall: l.tall });
     }
     for (const { at, facing } of placed.benches) if (dist(at, c) <= radius) benches.push({ at, z: surface(at), facing });
     for (const { at, facing, off } of placed.bins) if (dist(at, c) <= radius) bins.push({ at, z: heightOn(e, profile, at, off), facing });
@@ -643,7 +644,8 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
       cars.push({ id, at, z: (fr + fl + br + bl) / 4, along, rise: (fr + fl - br - bl) / (4 * AXLE), lean: (fr + br - fl - bl) / (4 * TRACK), shape, colour });
     }
     for (const s of spansOf(ctx.world, e)) {
-      if (dist(s.mid, c) <= radius) spans.push({ mid: s.mid, z: heightOn(e, profile, s.mid, 0), left: s.left, poles: s.poles.map((p) => ({ at: p.at, z: heightOn(e, profile, p.at, p.off) })) });
+      const poles = s.poles.filter((p) => overhead(ctx.world, p.at, 1.5) === null);
+      if (dist(s.mid, c) <= radius && poles.length && overhead(ctx.world, s.mid, 1.5) === null) spans.push({ mid: s.mid, z: heightOn(e, profile, s.mid, 0), left: s.left, poles: poles.map((p) => ({ at: p.at, z: heightOn(e, profile, p.at, p.off) })) });
     }
     if (name === null) continue;
     for (const nid of e.a === e.b ? [e.a] : [e.a, e.b]) {
@@ -668,7 +670,7 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
       const flat = pts.map((p, i) => (e.bridge ? deckAt(city, e.pts, along[i]) : uncut(city, p)));
       const beside = (off: number): number[] => (e.bridge ? flat : edgeHeights(pts, flat, off, (p) => uncut(city, p)));
       /** The ground at the foot of its bed, down in a cutting too. */
-      const foot = (off: number): number[] => (e.bridge ? flat : edgeHeights(pts, flat, off, surface));
+      const foot = (off: number): number[] => (e.bridge ? flat : edgeHeights(pts, flat, off, surface).map((h, i) => (dip[i] < -0.3 ? z[i] : h)));
       const bed = [beside(RAIL_BED), beside(-RAIL_BED)];
       const dip = along.map((s) => dipAt(city, e, s));
       // level across, on the higher side's ground
@@ -678,7 +680,7 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
         if (i < 0 || dist(m.at, c) > radius) continue;
         const line = z[i - 1] + ((z[i] - z[i - 1]) * (m.s - along[i - 1])) / (along[i] - along[i - 1]), { pt, dir } = pointAtChainage(e.pts, m.s), side = Math.sign(m.off);
         const over = (m.both ? [side, -side] : [side]).map((k) => ({ x: pt.x - dir.y * k * RAIL_TRACK, y: pt.y + dir.x * k * RAIL_TRACK }));
-        masts.push({ at: m.at, z: m.on === 'platform' ? line + PLATFORM.top : e.bridge ? line : surface(m.at), line, over });
+        masts.push({ at: m.at, z: m.on === 'platform' ? line + PLATFORM.top : e.bridge || dipAt(city, e, m.s) < 0 ? line : surface(m.at), line, over });
       }
       const cross = crossoversOf(ctx.world).filter((x) => x.edge === e.id).map((x): [number, number] => { const l = polylineLength(e.pts); return x.back ? [l - x.to, l - x.from] : [x.from, x.to]; });
       for (const d of depotsOf(city)) if (d.edge === e.id) cross.push(d.cross);
@@ -734,7 +736,7 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     for (const { edge, end } of (dist(nd, c) <= radius && nd.hall?.lanes) || []) {
       const { along } = nd.hall!, at = city.rail.edges.find((e) => e.id === edge)!.pts[0], dir = { x: along.x * end, y: along.y * end };
       const beside = (o: number): number => uncut(city, { x: at.x - dir.y * o, y: at.y + dir.x * o });
-      buffers.push({ at, dir, z: Math.max(beside(0), beside(RAIL_BED), beside(-RAIL_BED)) });
+      buffers.push({ at, dir, z: nd.hall!.up?.z ?? Math.max(beside(0), beside(RAIL_BED), beside(-RAIL_BED)) });
     }
     const under = nd.station.underground;
     if (sunkBy(city, nd.id) > 0 && dist(nd, c) <= radius + 200) pits.push(pitOf(ctx, nd));
@@ -760,5 +762,5 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     }
   }
 
-  return { centre: { x: c.x, y: c.y }, radius, ground: { x0, y0, step: GROUND_STEP, n, z, fine }, buildings, roads, lines, water, markers, trees: trees(ctx.world, c, radius).filter((t) => cutAt(city, t.at) < 0.3 && !platforms.some((f) => onPlatform(f, t.at, 1.5)) && !inside.some((h) => inHall(h, t.at, 3)) && !depots.some((d) => inDepot(d, t.at, 4))), fences: runs, lamps, cars, benches, bins, clocks, pits, platforms, buffers, spans, masts, halls, depots };
+  return { centre: { x: c.x, y: c.y }, radius, ground: { x0, y0, step: GROUND_STEP, n, z, fine }, buildings, roads, lines, water, markers, trees: trees(ctx.world, c, radius).filter((t) => cutAt(city, t.at) < 0.3 && !platforms.some((f) => onPlatform(f, t.at, 1.5)) && overhead(ctx.world, t.at, 2) === null && !inside.some((h) => inHall(h, t.at, 3)) && !depots.some((d) => inDepot(d, t.at, 4))), fences: runs, lamps, cars, benches, bins, clocks, pits, platforms, buffers, spans, masts, halls, decks: decksBy(ctx.world, c, radius), depots };
 }

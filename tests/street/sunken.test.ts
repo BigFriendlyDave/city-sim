@@ -14,17 +14,17 @@ import { relay, relayTransit } from '../../src/street/termini';
 import { stepsFrom, viewpointAt } from '../../src/street/walk';
 import type { Viewpoint } from '../../src/street/types';
 
-const made = generateCity(1, { size: 15000 }), laid = relay(made);
+const made = generateCity(3, { size: 15000 }), laid = relay(made);
 const city: City = { ...made, rail: laid.rail, roads: laid.roads, generated: { edges: made.rail.edges }, transit: relayTransit(made.transit!, laid.swaps) };
 const w = worldOf(city), stations = city.rail.nodes.filter((n) => n.station && !n.station.underground);
-const down = stations.filter((n) => sunkBy(city, n.id) > 0), finfield = stations.find((n) => n.station!.name === 'Finfield Central')!;
+const down = stations.filter((n) => sunkBy(city, n.id) > 0), langhaugh = stations.find((n) => n.station!.name === 'Langhaugh Station')!;
 const arms = (id: number): RailEdge[] => city.rail.edges.filter((e) => e.a === id || e.b === id);
 /** `s` metres from the station along one of its lines. */
 const on = (e: RailEdge, id: number, s: number): number => (e.a === id ? s : polylineLength(e.pts) - s);
 
 describe('stations below the street', () => {
   it('go down where a street crosses them, with all their lines and platforms', () => {
-    expect(down.map((n) => n.station!.name)).toContain('Finfield Central');
+    expect(down.map((n) => n.station!.name)).toContain('Langhaugh Station');
     expect(down.length).toBeLessThan(stations.length / 4);
     for (const n of down) {
       const deep = sunkBy(city, n.id);
@@ -33,7 +33,7 @@ describe('stations below the street', () => {
       expect(all.length).toBeGreaterThanOrEqual(2);
       for (const f of all) f.pts.forEach((p, k) => expect(uncut(city, p) - f.z[k]).toBeGreaterThan(deep - 1));
     }
-    expect(platformsOf(w, finfield.id)).toHaveLength(4);
+    expect(platformsOf(w, langhaugh.id)).toHaveLength(2);
   });
 
   it('have room for a train under every bridge, and come up again gently', () => {
@@ -62,7 +62,7 @@ describe('stations below the street', () => {
   });
 
   it('are drawn with no ground left standing in them', () => {
-    const { ground: g } = buildScene(city, { pos: { x: finfield.x, y: finfield.y } });
+    const { ground: g } = buildScene(city, { pos: { x: langhaugh.x, y: langhaugh.y } });
     expect(g.fine!.length).toBeGreaterThan(20);
     for (const f of g.fine!) expect(g.z[f.j * g.n + f.i]).toBeLessThan(f.z[0] + 0.01);
   });
@@ -123,8 +123,8 @@ describe('stations below the street', () => {
   });
 
   it('have people on their stairs, who wait clear of them', () => {
-    const used = new Set<number>(), all = platformsOf(w, finfield.id), stairs = finfield.down!.stairs;
-    for (let k = 0; k < 10; k++) for (const { way: { pts, level = [], stops } } of ridersNear(w, finfield, 40, { t: 30000 + k * 60, minute: 500 + k, runs: true })) {
+    const used = new Set<number>(), all = platformsOf(w, langhaugh.id), stairs = langhaugh.down!.stairs;
+    for (let k = 0; k < 10; k++) for (const { way: { pts, level = [], stops } } of ridersNear(w, langhaugh, 40, { t: 30000 + k * 60, minute: 500 + k, runs: true })) {
       const deep = pts.some((p, i) => level[i] != null && uncut(city, p) - level[i]! > 3);
       if (!deep) continue;
       const by = stairs.find((s) => pts.some((p) => onStair(s, p, 0.05)))!;
@@ -139,7 +139,7 @@ describe('stations below the street', () => {
   });
 
   it('pass under a footpath, which gets a bridge, and under a street whose bridge is made longer', () => {
-    const plain = generateCity(3, { size: 15000 }), on = relay(plain), there: City = { ...plain, rail: on.rail, roads: on.roads, generated: { edges: plain.rail.edges } };
+    const plain = made, on = laid, there = city;
     const n = on.rail.nodes.find((x) => x.station?.name === 'Langhaugh Station')!, [id] = n.down!.paths!, path = on.roads.edges.find((e) => e.id === id)!, was = plain.roads.edges.find((e) => e.id === id)!;
     expect(path.bridge).toBe(true);
     const parts = on.roads.edges.filter((e) => e.to === n.id && !e.within && (e.a === path.a || e.b === path.a || e.a === path.b || e.b === path.b));

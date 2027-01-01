@@ -4,6 +4,7 @@ import { onStair } from './sunken';
 import { dist, pointAtChainage, pointInPolygon, polylineLength, projectToPolyline } from '../core/geom';
 import type { BBox, Vec2 } from '../core/geom';
 import type { City, RailEdge } from '../model/types';
+import { riseAt } from './cuttings';
 import { depotsOf, inDepot } from './depots';
 import type { World } from './greenery';
 import { ROOF, inHall } from './hall';
@@ -27,10 +28,11 @@ const RIBS = [-0.75, -0.25, 0.25, 0.75].map((t) => t * ROOF);
 const caches = new WeakMap<City, Map<number, Held>>();
 const around = (p: Vec2, r: number): BBox => ({ minX: p.x - r, minY: p.y - r, maxX: p.x + r, maxY: p.y + r });
 
-function free(w: World, e: RailEdge, p: Vec2): boolean {
+function free(w: World, e: RailEdge, p: Vec2, up: boolean): boolean {
   if (projectToPolyline(e.pts, p).dist < BESIDE - 0.3) return false;
   if (depotsOf(w.city).some((d) => dist(d.at, p) < 300 && inDepot(d, p, 0.6))) return false;
   for (const o of w.rail.query(around(p, 5))) if (o !== e && !o.tunnel && projectToPolyline(o.pts, p).dist < TRACK) return false;
+  if (up) return true;
   for (const r of w.roads.query(around(p, 20))) if (!r.within && projectToPolyline(r.pts, p).dist < w.reach(r) + KERB) return false;
   if (e.bridge) return true;
   for (const q of w.plots.query(around(p, 2))) if (q.type !== 'gap_site' && (pointInPolygon(p, q.footprint) || projectToPolyline([...q.footprint, q.footprint[0]], p).dist < WALL)) return false;
@@ -68,7 +70,7 @@ export function heldOf(w: World, e: RailEdge): Held {
         const f = platforms.find((q) => onPlatform(q, beside(5), -1.2)), off = f ? BACK : BESIDE, at = beside(off);
         if (f ? dist(f.pts[f.board?.at ?? f.pts.length >> 1], pt) < NAME : platforms.some((q) => onPlatform(q, at, 0.3))) return [];
         if (stairs.some((t) => onStair(t, at, 0.5))) return [];
-        return free(w, e, at) ? [{ s, at, off: off * side, on: f ? 'platform' : 'ground', both: false }] : [];
+        return free(w, e, at, riseAt(w.city, e, s) > 0) ? [{ s, at, off: off * side, on: f ? 'platform' : 'ground', both: false }] : [];
       });
       if (found.length > best.length) best = found;
       if (best.length === 2) break;

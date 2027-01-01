@@ -1,5 +1,5 @@
 import type { Ends } from './offset';
-import type { Vec2 } from '../core/geom';
+import type { BBox, Vec2 } from '../core/geom';
 import type { Depot, RoadClass, Stair } from '../model/types';
 
 /** An eye position on the road graph. */
@@ -155,9 +155,14 @@ export interface ScenePlatform { to?: number; name: string; pts: Vec2[]; z: numb
  * The building of a station whose lines all end there (street/hall.ts), in its own directions: x along the tracks (`along`)
  * and y across them (to the right of it on the map), from its middle `at`. `side` is where the street is, `half` how far out
  * the platforms reach. `floor` is the height of the floor inside the doors, `top` of the highest platform, `foot` below all
- * the ground there and `ramp` the ground where the slope to the doors starts. `floors` join the platforms, z0 at x0 to z1 at x1.
+ * the ground there and `ramp` the ground where the slope to the doors starts. `floors` join the platforms, z0 at x0 to z1 at x1. `up`: it is raised over the streets.
  */
-export interface SceneHall { name: string; node: number; at: Vec2; along: Vec2; side: 1 | -1; half: number; floor: number; top: number; foot: number; ramp: number; floors: { x0: number; x1: number; y0: number; y1: number; z0: number; z1: number }[] }
+export interface SceneHall { name: string; node: number; at: Vec2; along: Vec2; side: 1 | -1; half: number; floor: number; top: number; foot: number; ramp: number; floors: { x0: number; x1: number; y0: number; y1: number; z0: number; z1: number }[]; up?: true }
+/**
+ * The deck of a raised station and of the viaducts to it: its pieces by their two sides, the walls that hold it up, and the
+ * parapets with the way out from each. `z` is the height that the tracks are laid from. `box` is round it all.
+ */
+export interface SceneDeck { box: BBox; slabs: { left: Vec2[]; right: Vec2[]; z: number[] }[]; walls: { pts: Vec2[]; foot: number[]; top: number[] }[]; parapets: { pts: Vec2[]; out: Vec2[]; z: number[] }[] }
 /** Poles that hold the tram wires up over the road, whose middle there is `mid`, at `z`; `left` is a unit vector across it. */
 export interface SceneSpan { mid: Vec2; z: number; left: Vec2; poles: { at: Vec2; z: number }[] }
 /** A mast by the railway, on what is at `z`; `line` is the railway's own height there and `over` the tracks whose wires it holds. */
@@ -189,6 +194,8 @@ export interface Scene {
   spans?: SceneSpan[];
   masts?: SceneMast[];
   halls?: SceneHall[];
+  /** The decks of the raised ones, and of their lines. */
+  decks?: SceneDeck[];
   /** Those of the big stations that reach into it, whole. */
   depots?: Depot[];
 }

@@ -60,6 +60,43 @@ class Pen {
   }
 }
 
+interface Parts { brick: Builder; stone: Builder; glass: Builder; lead: Builder; paving: Builder }
+type Slab = (x0: number, x1: number, y0: number, y1: number, z0: number, z1: number) => void;
+function front(pen: Pen, h: SceneHall, { brick, stone, glass, lead, paving }: Parts, doors: Opening[], slab: Slab): void {
+  const { side, floor, foot } = h;
+  // the station front: walls, a flat roof behind a parapet, and a gable for the clock
+  const near = side * (h.half + 2 * WALL - THICK), face = side * (h.half + 2 * WALL + FRONT.deep), to = side * (h.half + 2 * WALL + FRONT.deep + FRONT.ramp), H = FRONT.half, roof = floor + FRONT_TOP;
+  slab(-H, H, side * h.half, face, floor, floor);
+  const faceWindows = [-11, 11].map((at) => ({ at, ...WINDOW })), wallMid = face - side * THICK;
+  pen.wall(brick, -H, H, wallMid, foot, floor, roof, [...faceWindows, ...doors]);
+  for (const w of faceWindows) pen.quad(glass, [[w.at - w.half, wallMid, floor + w.foot], [w.at + w.half, wallMid, floor + w.foot], [w.at + w.half, wallMid, floor + w.head + w.half * 0.8], [w.at - w.half, wallMid, floor + w.head + w.half * 0.8]]);
+  const [y0, y1] = [Math.min(near, face), Math.max(near, face)];
+  for (const x of [-H, H]) pen.box(brick, x - THICK, x + THICK, y0, y1, foot, roof);
+  pen.box(lead, -H, H, Math.min(near, wallMid), Math.max(near, wallMid), roof - 0.6, roof - 0.4);
+  const out0 = Math.min(face, face + side * 0.25), out1 = Math.max(face, face + side * 0.25);
+  pen.box(stone, -H - 0.3, H + 0.3, out0, out1, roof - 0.2, roof + 0.15);
+  pen.box(stone, -H - 0.1, H + 0.1, out0, out1, floor + 0.02, floor + 0.1);
+  for (const x of [-H, -8.7, 8.7, H]) pen.box(stone, x - 0.35, x + 0.35, Math.min(face, face + side * 0.18), Math.max(face, face + side * 0.18), foot, roof - 0.2);
+  // stone round the doors
+  for (const d of DOORS) for (const s of [1, -1]) pen.box(stone, d + s * (DOOR.half + 0.15) - 0.15, d + s * (DOOR.half + 0.15) + 0.15, Math.min(face, face + side * 0.12), Math.max(face, face + side * 0.12), floor, floor + DOOR.head + 0.2);
+  const gable: [number, number][] = [[-3, roof + 0.1], [3, roof + 0.1], [3, roof + 1.5], [0, roof + 2.9], [-3, roof + 1.5]];
+  for (const y of [face, face - side * 0.5]) { pen.quad(brick, [gable[0], gable[1], gable[2], gable[4]].map(([x, z]) => [x, y, z])); pen.quad(brick, [gable[4], gable[2], gable[3], gable[3]].map(([x, z]) => [x, y, z])); }
+  for (let k = 1; k <= 4; k++) { const [a, za] = gable[k], [c, zc] = gable[(k + 1) % 5]; pen.quad(stone, [[a, face + side * 0.1, za], [c, face + side * 0.1, zc], [c, face - side * 0.6, zc], [a, face - side * 0.6, za]]); }
+  // the slope to the doors, with a low wall each side
+  const R = FRONT.rampHalf, g = h.ramp + 0.04, flat = face + side * 2;
+  pen.quad(paving, [[-R, face, floor], [R, face, floor], [R, flat, floor], [-R, flat, floor]], (p) => [p[0], p[1]]);
+  pen.quad(paving, [[-R, flat, floor], [R, flat, floor], [R, to, g], [-R, to, g]], (p) => [p[0], p[1]]);
+  for (const x of [-R, R]) for (const w of [-0.15, 0.15]) {
+    pen.quad(brick, [[x + w, face, foot], [x + w, flat, foot], [x + w, flat, floor + 0.7], [x + w, face, floor + 0.7]]);
+    pen.quad(brick, [[x + w, flat, foot], [x + w, to, foot], [x + w, to, g + 0.7], [x + w, flat, floor + 0.7]]);
+  }
+  for (const x of [-R, R]) {
+    pen.quad(stone, [[x - 0.2, face, floor + 0.7], [x + 0.2, face, floor + 0.7], [x + 0.2, flat, floor + 0.7], [x - 0.2, flat, floor + 0.7]]);
+    pen.quad(stone, [[x - 0.2, flat, floor + 0.7], [x + 0.2, flat, floor + 0.7], [x + 0.2, to, g + 0.7], [x - 0.2, to, g + 0.7]]);
+    pen.quad(brick, [[x - 0.15, to, foot], [x + 0.15, to, foot], [x + 0.15, to, g + 0.7], [x - 0.15, to, g + 0.7]]);
+  }
+}
+
 export function hallMeshes(THREE: Three, kit: Kit, hold: Hold, scene: Scene): ThreeNs.Object3D[] {
   const out: ThreeNs.Object3D[] = [];
   for (const h of scene.halls ?? []) {
@@ -70,8 +107,9 @@ export function hallMeshes(THREE: Three, kit: Kit, hold: Hold, scene: Scene): Th
     // the long walls, a window to each bay; the front's doors go through the one on its side
     const windows = Array.from({ length: BAYS }, (_, k) => ({ at: -ROOF + (k + 0.5) * bay, ...WINDOW })), doors = DOORS.map((at) => ({ at, ...DOOR }));
     pen.wall(brick, -ROOF, ROOF, -side * wallAt, foot, h.top, spring, windows, glass);
-    pen.wall(brick, -ROOF, ROOF, side * wallAt, foot, floor, spring, [...windows.filter((w) => Math.abs(w.at) - w.half > FRONT.half + 0.3), ...doors], undefined);
-    for (const w of windows) if (Math.abs(w.at) - w.half > FRONT.half + 0.3) pen.quad(glass, [[w.at - w.half, side * wallAt, floor + w.foot], [w.at + w.half, side * wallAt, floor + w.foot], [w.at + w.half, side * wallAt, floor + w.head + w.half * 0.8], [w.at - w.half, side * wallAt, floor + w.head + w.half * 0.8]]);
+    const clear = (w: Opening): boolean => h.up || Math.abs(w.at) - w.half > FRONT.half + 0.3;
+    pen.wall(brick, -ROOF, ROOF, side * wallAt, foot, floor, spring, [...windows.filter(clear), ...(h.up ? [] : doors)], undefined);
+    for (const w of windows) if (clear(w)) pen.quad(glass, [[w.at - w.half, side * wallAt, floor + w.foot], [w.at + w.half, side * wallAt, floor + w.foot], [w.at + w.half, side * wallAt, floor + w.head + w.half * 0.8], [w.at - w.half, side * wallAt, floor + w.head + w.half * 0.8]]);
     for (const s of [1, -1]) pen.box(stone, -ROOF - 0.1, ROOF + 0.1, s * wallAt - 0.4, s * wallAt + 0.4, spring - 0.05, spring + 0.3);
 
     // the arch
@@ -116,37 +154,7 @@ export function hallMeshes(THREE: Three, kit: Kit, hold: Hold, scene: Scene): Th
     };
     for (const f of h.floors) slab(f.x0, f.x1, f.y0, f.y1, f.z0, f.z1);
 
-    // the station front: walls, a flat roof behind a parapet, and a gable for the clock
-    const near = side * (h.half + 2 * WALL - THICK), face = side * (h.half + 2 * WALL + FRONT.deep), to = side * (h.half + 2 * WALL + FRONT.deep + FRONT.ramp), H = FRONT.half, roof = floor + FRONT_TOP;
-    slab(-H, H, side * h.half, face, floor, floor);
-    const faceWindows = [-11, 11].map((at) => ({ at, ...WINDOW })), wallMid = face - side * THICK;
-    pen.wall(brick, -H, H, wallMid, foot, floor, roof, [...faceWindows, ...doors]);
-    for (const w of faceWindows) pen.quad(glass, [[w.at - w.half, wallMid, floor + w.foot], [w.at + w.half, wallMid, floor + w.foot], [w.at + w.half, wallMid, floor + w.head + w.half * 0.8], [w.at - w.half, wallMid, floor + w.head + w.half * 0.8]]);
-    const [y0, y1] = [Math.min(near, face), Math.max(near, face)];
-    for (const x of [-H, H]) pen.box(brick, x - THICK, x + THICK, y0, y1, foot, roof);
-    pen.box(lead, -H, H, Math.min(near, wallMid), Math.max(near, wallMid), roof - 0.6, roof - 0.4);
-    const out0 = Math.min(face, face + side * 0.25), out1 = Math.max(face, face + side * 0.25);
-    pen.box(stone, -H - 0.3, H + 0.3, out0, out1, roof - 0.2, roof + 0.15);
-    pen.box(stone, -H - 0.1, H + 0.1, out0, out1, floor + 0.02, floor + 0.1);
-    for (const x of [-H, -8.7, 8.7, H]) pen.box(stone, x - 0.35, x + 0.35, Math.min(face, face + side * 0.18), Math.max(face, face + side * 0.18), foot, roof - 0.2);
-    // stone round the doors
-    for (const d of DOORS) for (const s of [1, -1]) pen.box(stone, d + s * (DOOR.half + 0.15) - 0.15, d + s * (DOOR.half + 0.15) + 0.15, Math.min(face, face + side * 0.12), Math.max(face, face + side * 0.12), floor, floor + DOOR.head + 0.2);
-    const gable: [number, number][] = [[-3, roof + 0.1], [3, roof + 0.1], [3, roof + 1.5], [0, roof + 2.9], [-3, roof + 1.5]];
-    for (const y of [face, face - side * 0.5]) { pen.quad(brick, [gable[0], gable[1], gable[2], gable[4]].map(([x, z]) => [x, y, z])); pen.quad(brick, [gable[4], gable[2], gable[3], gable[3]].map(([x, z]) => [x, y, z])); }
-    for (let k = 1; k <= 4; k++) { const [a, za] = gable[k], [c, zc] = gable[(k + 1) % 5]; pen.quad(stone, [[a, face + side * 0.1, za], [c, face + side * 0.1, zc], [c, face - side * 0.6, zc], [a, face - side * 0.6, za]]); }
-    // the slope to the doors, with a low wall each side
-    const R = FRONT.rampHalf, g = h.ramp + 0.04, flat = face + side * 2;
-    pen.quad(paving, [[-R, face, floor], [R, face, floor], [R, flat, floor], [-R, flat, floor]], (p) => [p[0], p[1]]);
-    pen.quad(paving, [[-R, flat, floor], [R, flat, floor], [R, to, g], [-R, to, g]], (p) => [p[0], p[1]]);
-    for (const x of [-R, R]) for (const w of [-0.15, 0.15]) {
-      pen.quad(brick, [[x + w, face, foot], [x + w, flat, foot], [x + w, flat, floor + 0.7], [x + w, face, floor + 0.7]]);
-      pen.quad(brick, [[x + w, flat, foot], [x + w, to, foot], [x + w, to, g + 0.7], [x + w, flat, floor + 0.7]]);
-    }
-    for (const x of [-R, R]) {
-      pen.quad(stone, [[x - 0.2, face, floor + 0.7], [x + 0.2, face, floor + 0.7], [x + 0.2, flat, floor + 0.7], [x - 0.2, flat, floor + 0.7]]);
-      pen.quad(stone, [[x - 0.2, flat, floor + 0.7], [x + 0.2, flat, floor + 0.7], [x + 0.2, to, g + 0.7], [x - 0.2, to, g + 0.7]]);
-      pen.quad(brick, [[x - 0.15, to, foot], [x + 0.15, to, foot], [x + 0.15, to, g + 0.7], [x - 0.15, to, g + 0.7]]);
-    }
+    if (!h.up) front(pen, h, { brick, stone, glass, lead, paving }, doors, slab);
 
     for (const [b, part, material] of [
       [brick, 'wall', kit.plain('#a65d45', { surface: 'brick' })], [stone, 'stone', kit.plain('#cdbf9f', { surface: 'stone' })], [glass, 'glass', kit.glass()], [lead, 'lead', kit.plain('#7d868c')],
@@ -156,6 +164,8 @@ export function hallMeshes(THREE: Three, kit: Kit, hold: Hold, scene: Scene): Th
       m.userData = { kind: 'hall', part, ...(part === 'glass' ? { board: true } : {}) };
       out.push(m);
     }
+    if (h.up) continue;
+    const face = side * (h.half + 2 * WALL + FRONT.deep);
     // the name over the doors, and again inside
     const wide = 13, tall = wide / 8;
     for (const [y, turn] of [[face + side * 0.1, 1], [side * (h.half + WALL - THICK - 0.05), -1]]) {

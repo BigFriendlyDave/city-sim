@@ -97,7 +97,8 @@ function hallPlatforms(city: City, node: RailNode, name: string): ScenePlatform[
     for (let k = 0; k <= n; k++) {
       const x = -HALL_PLATFORM + (2 * HALL_PLATFORM * k) / n, at = (o: number): Vec2 => ({ x: node.x + along.x * x - along.y * (mid + o), y: node.y + along.y * x + along.x * (mid + o) });
       const land = [PLATFORM.near, 4.45, 5.45, PLATFORM.far].map((o) => uncut(city, at(o * side)));
-      pts.push(at(0)); z.push(Math.max(...[0, RAIL_BED, -RAIL_BED].map((o) => uncut(city, at(o))))); foot.push(Math.min(...land));
+      const up = node.hall!.up;
+      pts.push(at(0)); z.push(up ? up.z : Math.max(...[0, RAIL_BED, -RAIL_BED].map((o) => uncut(city, at(o))))); foot.push(up ? up.z - 0.1 : Math.min(...land));
     }
     // clear of the doors, half way along, and of whoever walks down the middle of two platforms back to back
     const outer = lane + side < 0 || lane + side >= lanes.length;
