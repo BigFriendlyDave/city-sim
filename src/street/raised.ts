@@ -8,6 +8,7 @@ import { uncut } from './ground';
 import { DECK, ROOF, TRACKS, WALL, halfWide, hallPoint } from './hall';
 import { nearLine } from './near';
 import type { World } from './greenery';
+import { overNames } from './overnames';
 import type { SceneDeck } from './types';
 
 /** From the middle of a line to the outside of its viaduct (m). */
@@ -119,7 +120,8 @@ function raisedOf(w: World, n: RailNode): Raised {
       trace(line, (q) => q.z < Infinity && q.z - uncut(city, q.p) > ROOM && !open(q.p, q.z, r), (a, b, t) => { const p = { x: a.p.x + (b.p.x - a.p.x) * t, y: a.p.y + (b.p.y - a.p.y) * t }; return { p, z: Math.min(...regions.map((g) => g.inside(p) ?? Infinity)) }; }, wall);
     }
   }
-  const out: Raised = { regions, box, deck: { box, slabs: regions.map((r) => r.slab), walls, parapets } };
+  const names = overNames(w, n, box, regions.flatMap((r) => r.ring), (p) => { for (const r of regions) { const z = r.inside(p, 0.05); if (z !== null) return z; } return null; });
+  const out: Raised = { regions, box, deck: { box, slabs: regions.map((r) => r.slab), walls, parapets, names } };
   c.set(n.id, out);
   return out;
 }

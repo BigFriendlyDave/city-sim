@@ -46,3 +46,16 @@ Not wanted: lifts, subways, moving any platform, any change to journeys or cases
   what one can walk on does not depend on where one has been.
 - A few stations, one or two in a city, have no way in to either platform: their only path runs along or over the railway itself.
 - The arrow of a step on a stair is tilted to lie along it.
+
+## As built, step 3
+
+- `src/street/overnames.ts` finds the places, `src/map/overnames3d.ts` draws them. A name is on each open side of a raised station's deck or
+  viaduct over every street and footpath that goes under, except by the entrance itself, which has the name already, and over motorways.
+- The arrow points straight at the entrance, to the nearest eighth of a turn, as whoever reads the sign sees it. What lies behind them is
+  shown as left or right, whichever side it is on.
+
+## To plan after this: island platforms
+
+The user's suggestion, to save space: one platform between the two tracks, with a single stair from the footbridge. The tracks have to
+spread apart round it, so it is a change to how the track is laid out. First for stations where the footbridge has no room (South
+Drumfield in city 3), or where the two platforms are hemmed in.

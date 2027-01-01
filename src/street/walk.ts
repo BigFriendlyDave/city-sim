@@ -142,7 +142,9 @@ function nearest(ctx: Ctx, p: Vec2, maxDist: number, accept?: (e: GEdge) => bool
 /** Eye on the nearest road point within maxDist (default 150 m) of p, facing along the edge (a to b); null if none. */
 export function viewpointAt(city: City, p: Vec2, maxDist: number = SNAP_DIST): Viewpoint | null {
   const ctx = ctxOf(city);
-  stationsBy(ctx, city, p, maxDist);
+  // only a station whose ways may come nearer than the nearest road matters
+  const road = nearest(ctx, p, maxDist);
+  stationsBy(ctx, city, p, road ? Math.sqrt(road.d2) : maxDist);
   const h = nearest(ctx, p, maxDist);
   return h ? makeOutside(city, h.info, h.s, 1) : null;
 }

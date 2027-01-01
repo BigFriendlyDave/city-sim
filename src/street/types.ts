@@ -168,7 +168,12 @@ export interface SceneHall { name: string; node: number; at: Vec2; along: Vec2; 
  * The deck of a raised station and of the viaducts to it: its pieces by their two sides, the walls that hold it up, and the
  * parapets with the way out from each. `z` is the height that the tracks are laid from. `box` is round it all.
  */
-export interface SceneDeck { box: BBox; slabs: { left: Vec2[]; right: Vec2[]; z: number[] }[]; walls: { pts: Vec2[]; foot: number[]; top: number[] }[]; parapets: { pts: Vec2[]; out: Vec2[]; z: number[] }[] }
+export interface SceneDeck { box: BBox; slabs: { left: Vec2[]; right: Vec2[]; z: number[] }[]; walls: { pts: Vec2[]; foot: number[]; top: number[] }[]; parapets: { pts: Vec2[]; out: Vec2[]; z: number[] }[]; names: SceneOverName[] }
+/**
+ * A raised station's name on the side of its deck over a street, facing `out`: `z` is the height of the deck at its middle, and `slope` how
+ * that rises towards the right of who reads it. The `arrow` points to the entrance: to the left (-2), ahead and to the left, ahead (0), and so on.
+ */
+export interface SceneOverName { name: string; at: Vec2; out: Vec2; z: number; slope: number; arrow: -2 | -1 | 0 | 1 | 2 }
 /**
  * One stair of a footbridge: on the left of its line (`side` 1) or the right, going down along it (`dir` 1) or back. Across it is from `y0` to
  * `y1`, away from the line. From the walkway's side `steps` of `rise` by `tread` go down to `foot`, the platform's height, with a landing of

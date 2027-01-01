@@ -1,10 +1,14 @@
+import * as THREE from 'three';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { dist, pointAtChainage, pointInPolygon, polylineLength, projectToPolyline } from '../../src/core/geom';
 import { generateCity } from '../../src/gen/city';
+import { overNameMeshes } from '../../src/map/overnames3d';
+import { makeKit } from '../../src/map/textures';
 import type { City, RailNode } from '../../src/model/types';
 import { bedAt, riseAt } from '../../src/street/cuttings';
 import { uncut } from '../../src/street/ground';
 import { platformsOf } from '../../src/street/platforms';
+import { OVERNAME, arrowTo } from '../../src/street/overnames';
 import { decksBy, overhead } from '../../src/street/raised';
 import { entranceOf, hallGate, hallPoint, halfWide, inHall, stairAt } from '../../src/street/hall';
 import { ridersNear } from '../../src/street/riders';
@@ -151,5 +155,37 @@ describe('a station raised over the streets', () => {
     expect(crossed.length).toBeGreaterThan(0);
     const near = crossed.filter(({ r, e }) => !levelWith(w, r.pts, e));
     expect(near.length).toBeGreaterThan(0);
+  });
+
+  it('has its name over each street under it, both ways, with an arrow to the entrance', () => {
+    const names = decksBy(w, finfield, 1).flatMap((d) => d.names), gate = hallGate(finfield), kit = makeKit(THREE), hold = kit.hold();
+    expect(names.length).toBeGreaterThanOrEqual(2);
+    expect(names.some((a) => names.some((b) => a.out.x * b.out.x + a.out.y * b.out.y < -0.7))).toBe(true);
+    for (const q of names) {
+      expect(q.name).toBe(finfield.station!.name);
+      expect(q.out.x * q.out.x + q.out.y * q.out.y).toBeCloseTo(1, 9);
+      expect(q.z + OVERNAME.foot - uncut(city, q.at)).toBeGreaterThan(4);
+      // in the open, on the edge of the deck
+      expect(overhead(w, { x: q.at.x + q.out.x * 0.7, y: q.at.y + q.out.y * 0.7 })).toBeNull();
+      expect(overhead(w, { x: q.at.x - q.out.x * 0.8, y: q.at.y - q.out.y * 0.8 })).not.toBeNull();
+      expect(city.roads.edges.some((e) => !e.within && projectToPolyline(e.pts, q.at).dist < 6)).toBe(true);
+      const right = { x: q.out.y, y: -q.out.x }, to = { x: gate.x - q.at.x, y: gate.y - q.at.y }, r = to.x * right.x + to.y * right.y;
+      const parts = overNameMeshes(THREE, kit, hold, { ...buildScene(city, { pos: q.at }, 20), decks: [{ ...decksBy(w, finfield, 1)[0], names: [q] }] });
+      expect(parts.map((o) => o.userData.part).sort()).toEqual(['board', 'white', 'words']);
+      const words = parts.find((o) => o.userData.part === 'words')!;
+      words.updateMatrixWorld();
+      // it faces the street, upright, and is read from there
+      const way = new THREE.Vector3(0, 0, 1).transformDirection(words.matrixWorld), across = new THREE.Vector3(1, 0, 0).transformDirection(words.matrixWorld);
+      expect(way.x * q.out.x + way.z * q.out.y).toBeGreaterThan(0.99);
+      expect(across.x * right.x + across.z * right.y).toBeGreaterThan(0.99);
+      for (const o of parts.filter((x) => x !== words)) { const p = o.geometry.getAttribute('position'); for (let i = 0; i < p.count; i++) expect(dist({ x: p.getX(i), y: p.getZ(i) }, q.at)).toBeLessThan(OVERNAME.long / 2 + 0.2); }
+      if (q.arrow) expect(Math.sign(r)).toBe(Math.sign(q.arrow));
+      else expect(Math.abs(r)).toBeLessThan(dist(gate, q.at) * 0.4);
+    }
+  });
+
+  it('points to what is ahead, beside and behind', () => {
+    const at = { x: 0, y: 0 }, south = { x: 0, y: 1 }; // read by who looks north
+    expect([[0, -9], [9, -9], [9, 0], [9, 9], [-9, -9], [-9, 0], [-9, 9]].map(([x, y]) => arrowTo(at, south, { x, y }))).toEqual([0, 1, 2, 2, -1, -2, -2]);
   });
 });

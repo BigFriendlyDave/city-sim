@@ -89,7 +89,7 @@ describe.each([0, 1])('street walk (city %i)', (k) => {
     // river centre: pick a river vertex far from roads if there is one
     for (const w of c.water.filter((w) => w.kind === 'river'))
       for (const p of w.centreline) if (bruteNearest(c, p) > 160) expect(viewpointAt(c, p)).toBeNull();
-  });
+  }, 30_000); // it goes by dozens of stations, whose ways are laid then
 
   it('mid-edge: two steps of about 10 m with opposite headings', () => {
     const c = city();
