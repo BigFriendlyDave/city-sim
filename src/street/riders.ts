@@ -5,7 +5,7 @@ import { bbox, dist, lerp, pointAtChainage, pointInPolygon, polylineLength, proj
 import type { BBox, Vec2 } from '../core/geom';
 import { deriveSeed, makeRng } from '../core/rng';
 import type { Rng } from '../core/rng';
-import type { City, GEdge, RailNode } from '../model/types';
+import type { City, GEdge, RailNode, Stair } from '../model/types';
 import { platformFor } from './calls';
 import { clocksOf } from './clocks';
 import { furnitureOf } from './furniture';
@@ -13,6 +13,8 @@ import type { World } from './greenery';
 import { FRONT, ROUND, WALL, frontAt, halfWide, hallPoint, laneAt, platformTop, walkAt, walkTop } from './hall';
 import { nearLine } from './near';
 import { HALL_PLATFORM, PLATFORM, SLOPE, onPlatform, platformsOf } from './platforms';
+import { COPING, STAIR, spanOf, stairPoint } from './sunken';
+import { uncut } from './ground';
 import { signOf, spansOf, stopPostOf } from './poles';
 import { KIND, besideAt, placeOn } from './running';
 import type { Service } from './running';
@@ -59,9 +61,9 @@ const pick = <T>(l: readonly T[], rng: Rng): T => l[Math.floor(rng.next() * l.le
 interface Leg { e: GEdge; from: number; to: number }
 /**
  * The path to a station, from the street on: its roads, each from so far along to so far; where it comes from the street; and
- * the way over the grass from there to the foot of the platform's slope, and at which end of it that is.
+ * the way over the grass from there to the foot of the platform's slope, and at which end of it that is; or the `stair` down from there to a platform below the street.
  */
-interface Access { legs: Leg[]; street: { node: number; path: GEdge } | { edge: GEdge; s: number; side: 1 | -1 }; grass: Vec2[]; end: 0 | 1 }
+interface Access { legs: Leg[]; street: { node: number; path: GEdge } | { edge: GEdge; s: number; side: 1 | -1 }; grass: Vec2[]; end: 0 | 1; stair?: Stair }
 /** A train or tram's call: who gets on and off there, by what, and where its doors are. */
 interface Call {
   key: string; v: Service; k: number; at: Vec2; kind: keyof typeof RIDERS; most: number; on: boolean; off: boolean;
@@ -155,12 +157,12 @@ function onto(f: ScenePlatform, s: number, off: number): { at: Vec2; z: number; 
 const toTrack = (f: ScenePlatform, dir: Vec2): Vec2 => ({ x: dir.y * f.side, y: -dir.x * f.side });
 
 /** Where the doors of a train that stands at a platform are, along that; and some places to wait by each. */
-function doorsAt(f: ScenePlatform, v: Service, s: number, boards: number[]): { door: number; spots: number[] }[] {
+function doorsAt(f: ScenePlatform, v: Service, s: number, boards: number[], stairs: [number, number][] = []): { door: number; spots: number[] }[] {
   const long = polylineLength(f.pts);
   return RAIL_DOORS.flatMap((d) => {
     const { at, dir } = placeOn(v, s + d), o = besideAt(v, s + d), pr = projectToPolyline(f.pts, { x: at.x + dir.y * o, y: at.y - dir.x * o });
     if (pr.s < 1.5 || pr.s > long - 1.5) return [];
-    const spots = [-3.1, -2.3, -1.5, -0.7, 0.7, 1.5, 2.3, 3.1].map((x) => pr.s + x).filter((x) => x > 1 && x < long - 1 && boards.every((b) => Math.abs(x - b) > BOARD));
+    const spots = [-3.1, -2.3, -1.5, -0.7, 0.7, 1.5, 2.3, 3.1].map((x) => pr.s + x).filter((x) => x > 1 && x < long - 1 && boards.every((b) => Math.abs(x - b) > BOARD) && stairs.every(([a, b]) => x < a - SHOULDER * 2 || x > b + SHOULDER * 2));
     return spots.length ? [{ door: pr.s, spots }] : [];
   });
 }
@@ -242,9 +244,9 @@ type Base = Omit<Call, 'way' | 'reach' | 'time' | 'kind' | 'most'>;
 const lengthOf = (legs: Leg[]): number => legs.reduce((n, l) => n + Math.abs(l.to - l.from), 0);
 
 /** At a station with a platform beside the line each way. */
-function atPlatform(w: World, c: Cache, b: Base, f: ScenePlatform, ways: Access[]): Call | null {
+function atPlatform(w: World, c: Cache, b: Base, f: ScenePlatform, ways: Access[], stairs: Stair[] = []): Call | null {
   const s = b.v.stops[b.k].s, long = polylineLength(f.pts), at = (i: number): number => projectToPolyline(f.pts, f.pts[i]).s;
-  const n = f.pts.length, doors = doorsAt(f, b.v, s, [at(Math.floor(n / 2)), at(Math.max(1, Math.round((n - 1) * 0.25)))]);
+  const n = f.pts.length, doors = doorsAt(f, b.v, s, [at(Math.floor(n / 2)), at(Math.max(1, Math.round((n - 1) * 0.25)))], stairs.map(spanOf));
   if (!doors.length || !ways.length) return null;
   const far = Math.max(...ways.map((a) => lengthOf(a.legs))) + OVER_GRASS + long + 190;
   return {
@@ -255,12 +257,22 @@ function atPlatform(w: World, c: Cache, b: Base, f: ScenePlatform, ways: Access[
       const add = (p: Vec2, z: number): void => { m.pts.push(p); m.on.push(-1); m.level.push(z); };
       let last = m.pts[m.pts.length - 1];
       const top = a.end ? long : 0;
-      m.level[m.level.length - 1] = w.surface(last);
+      const t = a.stair, up = (x: number, off: number): void => { const o = onto(f, x, off); add(o.at, o.z); }, lane = WALK + rng.range(-0.1, 0.1), goal = back ? door : spot;
+      let begin = top + (a.end ? -1 : 1) * 2.5;
+      if (t) {
+        // over the landing and down, keeping to the left of whoever comes the other way
+        m.level[m.level.length - 1] = uncut(w.city, last);
+        const mid = (STAIR.near + STAIR.far) / 2 + (back ? 1 : -1) * (t.end ? 1 : -1) * f.side * 0.3, foot = STAIR.landing + t.run, high = t.top + COPING, on = (x: number, off: number, z: number): void => add(stairPoint(t, x, off), z);
+        on(STAIR.landing / 2, STAIR.over, high);
+        on(STAIR.landing / 2, mid, high);
+        on(STAIR.landing, mid, high);
+        on(foot, mid, t.foot);
+        begin = t.s + (t.end ? -1 : 1) * (foot + 1);
+      } else m.level[m.level.length - 1] = w.surface(last);
       for (const q of a.grass) { const steps = Math.ceil(dist(last, q) / 3); for (let k = 1; k <= steps; k++) { const p = lerp(last, q, k / steps); add(p, w.surface(p)); } last = q; }
-      const up = (x: number, off: number): void => { const o = onto(f, x, off); add(o.at, o.z); }, dir = a.end ? -1 : 1, lane = WALK + rng.range(-0.1, 0.1);
-      up(top, SLOPE_OFF);
+      const dir = t ? Math.sign(goal - begin) || 1 : a.end ? -1 : 1;
+      if (!t) up(top, SLOPE_OFF);
       // along it, and round its bends
-      const begin = top + dir * 2.5, goal = back ? door : spot;
       if ((goal - begin) * dir > 0) for (let x = begin; (goal - x) * dir > 2; x += dir * 5) up(x, lane);
       const wait = { i: m.pts.length, facing: toTrack(f, pointAtChainage(f.pts, goal).dir) };
       up(goal, back ? lane : some(rng, WAIT));
@@ -367,6 +379,11 @@ function callsOf(w: World, c: Cache): Place[] {
     }
     return l;
   };
+  /** Down to a platform below the street by its stair, from the end of the path to that. */
+  const stairsTo = (n: RailNode, platform: number): Access[] => n.down!.stairs.filter((t) => t.platform === platform).flatMap((stair) => {
+    const top = stairPoint(stair, STAIR.landing / 2, STAIR.over), e = city.roads.edges.find((x) => x.to === n.id && !x.within && dist(x.pts[x.pts.length - 1], top) < 0.5), way = e && pathTo(w, c, e, e.b, paths);
+    return way ? [{ ...way, grass: [], end: stair.end, stair }] : [];
+  });
   const baseOf = (v: Service, k: number, at: Vec2): Base => {
     const { from, till } = v.stops[k], last = v.stops.length - 1;
     return { key: `${v.id}${k}`, v, k, at, on: k < last, off: k > 0, came: from, from: k === 0 && v.begins ? till - STOOD : from, till };
@@ -383,11 +400,12 @@ function callsOf(w: World, c: Cache): Place[] {
         if (!f) return null;
         if (node.hall) { const [way] = waysTo(node); return way ? inHall(w, c, base, f, node, { ...way, grass: [], end: 0 }) : null; }
         let l = access.get(f);
+        if (!l && node.down) access.set(f, (l = stairsTo(node, all.indexOf(f))));
         if (!l) {
           l = waysTo(node).flatMap((way) => accessTo(w, f, all, way) ?? []);
           access.set(f, (l = l.length ? l : accessFrom(w, c, f, all)));
         }
-        return atPlatform(w, c, base, f, l);
+        return atPlatform(w, c, base, f, l, node.down?.stairs.filter((t) => t.platform === all.indexOf(f)));
       } });
     });
   }

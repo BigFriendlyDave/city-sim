@@ -76,11 +76,11 @@ export interface Depot {
   at: Vec2; along: Vec2; side: 1 | -1; base: number; rise: number; wide: number /* how far across its fence is */;
   tracks: { pts: Vec2[]; z: number[]; y: number }[]; shed: { y0: number; y1: number } /* what is between these is under its roof */; plan: { yard: Vec2[]; shed: Vec2[] } /* for the map */;
 }
-/** A stair at the back of a platform (by its place in the station's list, at its first end or its last), below the street: where its landing starts, on the middle of the line; the way down and the way out from the line; the heights of its top and its foot, and how long the steps are. */
-export interface Stair { platform: number; end: 0 | 1; at: Vec2; along: Vec2; out: Vec2; top: number; foot: number; run: number }
+/** A stair at the back of a platform (by its place in the station's list), below the street: how far along the platform its landing starts, and whether it goes down towards the first end (1) or the last (0); where that is, on the middle of the line; the way down and the way out from the line; the heights of its top and its foot, and how long the steps are. */
+export interface Stair { platform: number; s: number; end: 0 | 1; at: Vec2; along: Vec2; out: Vec2; top: number; foot: number; run: number }
 export interface RailNode {
   /** A station that lies below the street, as laid out for the map (street/sunken.ts): how deep, and how each of its lines goes down to it. */
-  down?: { deep: number; dips: { edge: number; dip: { from: number; to: number; deep: number; up: number; down: number; bank: number; station?: number } }[]; stairs: Stair[] };
+  down?: { deep: number; dips: { edge: number; dip: { from: number; to: number; deep: number; up: number; down: number; bank: number; station?: number; tight?: number } }[]; stairs: Stair[]; /** Footpaths that go over its lines on bridges. */ paths?: number[]; /** Bridges drawn longer than they are, and how much of which streets lies on them. */ spans?: { edge: number; pts: Vec2[]; on: { edge: number; start: number; end: number }[] }[] };
   id: number; x: number; y: number;
   station?: { name: string; terminus: boolean; underground: boolean };
   portal?: boolean; junction?: boolean;

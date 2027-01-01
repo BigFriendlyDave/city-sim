@@ -5,19 +5,21 @@ import { bbox, dist, pointAtChainage, pointInPolygon, polylineLength, projectToP
 import type { BBox, Vec2 } from '../core/geom';
 import { SpatialGrid } from '../core/spatial';
 import type { City, GEdge, GNode, Plot, RailEdge, RailNode, Stair } from '../model/types';
-import { KERBS, bedAt, depthIn, sunkIn, wallOf } from './cuttings';
+import { KERBS, bedAt, depthIn, sunkIn, trimmed, wallOf } from './cuttings';
 import type { Dip } from './cuttings';
 import { deckAt } from './deck';
 import { uncut } from './ground';
 import { nearLine, nearShape } from './near';
 import { PLATFORM, platformsOf } from './platforms';
 import type { Land } from './platforms';
-import type { Awning, PitWall } from './types';
+import type { Awning, PitWall, ScenePlatform } from './types';
 import type { World } from './greenery';
 
 /** From the line's middle: the stair's inner side, its outer, and how far over the top of the wall its landing reaches (m). */
 export const STAIR = { near: 5.3, far: 6.7, over: 9.6, landing: 1.5, rise: 0.17, tread: 0.28 } as const;
-/** It starts this far from the end of its platform, and leaves this much of it beyond its foot (m). */
+/** How thick the coping of a wall is, and a landing over the ground (m). */
+export const COPING = 0.14;
+/** It starts this far from the end of its platform, or further along if need be, and leaves this much of it beyond its foot (m). */
 const END = 1.2, BEYOND = 6;
 /** What it keeps from the side of a bridge (m). */
 const BRIDGE = 0.6;
@@ -55,7 +57,7 @@ const VERGE = [3.3, 2.4, 1.6, 0.8, 0.3];
 
 /** The walls of a sunk station: along each of its lines, and round its middle where the lines leave a gap. */
 export function wallsOf(w: Land, n: RailNode): PitWall[] {
-  const { city } = w, arms = armsOf(city, n.id), out: PitWall[] = [];
+  const { city } = w, arms = armsOf(city, n.id), out: PitWall[] = [], spans = sunkIn(city).get(n.id)?.spans;
   if (!arms.length) return out;
   type At = { p: Vec2; foot: number; out: Vec2 };
   const clear = (p: Vec2, own?: Arm): boolean => arms.every((a) => a === own || beyond(a, p) > -0.02);
@@ -70,9 +72,9 @@ export function wallsOf(w: Land, n: RailNode): PitWall[] {
       const q = at(t);
       let top = uncut(city, q.p), under = false;
       for (const r of w.roads.query(around(q.p, 20))) {
-        if (!r.bridge || r.cls === 'footpath') continue;
-        const pr = projectToPolyline(r.pts, q.p);
-        if (pr.dist < w.reach(r) + 0.1) { under = true; top = Math.min(top, deckAt(city, r.pts, pr.s) - 0.75); }
+        if (!r.bridge) continue;
+        const pr = projectToPolyline(r.pts, q.p), long = spans?.find((x) => x.edge === r.id);
+        if (pr.dist < w.reach(r) + 0.1 || (long && nearLine(long.pts, q.p, w.reach(r) + 0.1))) { under = true; top = Math.min(top, uncut(city, q.p), deckAt(city, r.pts, pr.s)) - 0.75; }
       }
       return { ...q, top, under };
     };
@@ -119,17 +121,38 @@ export function wallsOf(w: Land, n: RailNode): PitWall[] {
 /** A point of a stair: `x` metres on from where its landing starts, `off` from the middle of the line. */
 export const stairPoint = (s: Stair, x: number, off: number): Vec2 => ({ x: s.at.x + s.along.x * x + s.out.x * off, y: s.at.y + s.along.y * x + s.out.y * off });
 
-/** The stair at one end of a platform, if there is room. */
-function stairAt(w: Land, f: ReturnType<typeof platformsOf>[number], k: number, end: 0 | 1): Stair | null {
-  const long = polylineLength(f.pts), s = end ? long - END : END, way = end ? -1 : 1, mid = pointAtChainage(f.pts, s + way * 5), along = { x: mid.dir.x * way, y: mid.dir.y * way };
+/** How far along a platform its boards are: that with the trains (map/clocks3d.ts), and its name in the middle; and what a stair keeps from each (m). */
+export const boardsOf = (f: ScenePlatform): { s: number; clear: number }[] => {
+  const n = f.pts.length, at = (i: number): number => projectToPolyline(f.pts, f.pts[i]).s;
+  return [{ s: at(Math.max(1, Math.round((n - 1) * 0.25))), clear: 1.5 }, { s: at(Math.floor(n / 2)), clear: 2.3 }];
+};
+/** The part of its platform that a stair is on. */
+export const spanOf = (s: Stair): [number, number] => { const to = s.s + (s.end ? -1 : 1) * (STAIR.landing + s.run); return [Math.min(s.s, to), Math.max(s.s, to)]; };
+
+/** How high a platform is, so far along it. */
+export function topAt(f: ScenePlatform, s: number): number {
+  const n = f.z.length - 1, x = Math.max(0, Math.min(n, (s / polylineLength(f.pts)) * n)), i = Math.min(n - 1, Math.floor(x));
+  return f.z[i] + (f.z[i + 1] - f.z[i]) * (x - i) + PLATFORM.top;
+}
+
+/** The stair so far from one end of a platform, if there is room. */
+function stairAt(w: Land, f: ScenePlatform, k: number, end: 0 | 1, slide: number, over: Vec2[][]): Stair | null {
+  const long = polylineLength(f.pts), s = end ? long - END - slide : END + slide, way = end ? -1 : 1, mid = pointAtChainage(f.pts, s + way * 5), along = { x: mid.dir.x * way, y: mid.dir.y * way };
   const out = { x: -mid.dir.y * f.side, y: mid.dir.x * f.side }, at = { x: mid.pt.x - along.x * 5, y: mid.pt.y - along.y * 5 };
-  const i = end ? f.pts.length - 1 : 0, foot = f.z[i] + PLATFORM.top, st: Stair = { platform: k, end, at, along, out, top: 0, foot, run: 0 };
+  const st: Stair = { platform: k, s, end, at, along, out, top: 0, foot: 0, run: 0 };
   st.top = uncut(w.city, stairPoint(st, STAIR.landing / 2, STAIR.over)) + 0.05;
-  st.run = Math.ceil((st.top - foot) / STAIR.rise) * STAIR.tread;
-  if (long < END + STAIR.landing + st.run + BEYOND) return null;
+  // the platform may slope: how high it is where the steps come down to it depends on how many there are
+  for (let k = 0; k < 3; k++) {
+    st.foot = topAt(f, s + way * (STAIR.landing + st.run));
+    st.run = Math.ceil((st.top - st.foot) / STAIR.rise) * STAIR.tread;
+  }
+  if (long < END + slide + STAIR.landing + st.run + BEYOND) return null;
+  const [s0, s1] = spanOf(st);
+  if (boardsOf(f).some((b) => b.s > s0 - b.clear && b.s < s1 + b.clear)) return null;
   for (let x = 0; x <= STAIR.landing + st.run + 1; x += 0.5) for (const off of [STAIR.near, STAIR.far, ...(x <= STAIR.landing ? [STAIR.over + 1] : [])]) {
     const p = stairPoint(st, x, off);
-    for (const r of w.roads.query(around(p, 20))) if (r.cls !== 'footpath' && nearLine(r.pts, p, w.reach(r) + BRIDGE)) return null;
+    for (const r of w.roads.query(around(p, 20))) if ((r.bridge || r.cls !== 'footpath') && nearLine(r.pts, p, w.reach(r) + BRIDGE)) return null;
+    if (over.some((q) => nearLine(q, p, WIDTH / 2 + BRIDGE))) return null;
     for (const q of w.plots.query(around(p, 1))) if (nearShape(q.footprint, p, 0.4)) return null;
   }
   return st;
@@ -202,15 +225,29 @@ export function addStairs(city: City): { rail: City['rail']; roads: City['roads'
     reach: (e) => e.width / 2 + KERBS[e.cls],
   };
   let nextNode = city.roads.nodes.reduce((m, n) => Math.max(m, n.id), 0) + 1, nextEdge = city.roads.edges.reduce((m, e) => Math.max(m, e.id), 0) + 1;
-  const nodes: GNode[] = [], more: GEdge[] = [], changed = new Map<number, GEdge | null>(), down = new Map<number, NonNullable<RailNode['down']>>();
+  const nodes: GNode[] = [], added: GEdge[] = [], altered = new Map<number, GEdge | null>(), down = new Map<number, NonNullable<RailNode['down']>>();
   const spot = (p: Vec2): number => { nodes.push({ id: nextNode, x: p.x, y: p.y }); return nextNode++; };
   for (const n of [...city.rail.nodes].sort((a, b) => a.id - b.id)) {
     const s = sunk.get(n.id);
     if (!s) continue;
-    const arms = armsOf(city, n.id), stairs: Stair[] = [], ends: GNode[] = [];
+    const arms = armsOf(city, n.id), stairs: Stair[] = [], ends: GNode[] = [], more: GEdge[] = [], changed = new Map<number, GEdge | null>();
+    // a path that only goes over its lines has a bridge there
+    const over: Vec2[][] = [];
+    for (const pid of s.paths ?? []) {
+      const r = city.roads.edges.find((e) => e.id === pid)!, total = polylineLength(r.pts), into = (x: number): boolean => { const p = pointAtChainage(r.pts, x).pt; return arms.some((a) => beyond(a, p) < 0.8); };
+      let x0 = Infinity, x1 = -Infinity;
+      for (let x = 0; x <= total; x += 0.25) if (into(x)) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); }
+      if (x1 < x0) continue;
+      const part = (from: number, to: number): Vec2[] => trimmed(r.pts, from, to);
+      const first = x0 > 0.5, last = x1 < total - 0.5, a = first ? spot(pointAtChainage(r.pts, x0).pt) : r.a, b = last ? spot(pointAtChainage(r.pts, x1).pt) : r.b, mid = part(first ? x0 : 0, last ? x1 : total);
+      over.push(mid);
+      changed.set(r.id, { ...r, a, b, pts: mid, bridge: true, to: n.id });
+      if (first) more.push({ ...r, id: nextEdge++, b: a, pts: part(0, x0), to: n.id });
+      if (last) more.push({ ...r, id: nextEdge++, a: b, pts: part(x1, total), to: n.id });
+    }
     // the old path stops short of the pit, or goes if it only led into it
     for (const r of [...w.roads.query(around(n, 60))].sort((a, b) => a.id - b.id)) {
-      if (r.cls !== 'footpath' || r.within || r.to !== undefined || changed.has(r.id) || !r.pts.some((p, i) => i > 0 && arms.some((a) => crossesPit(a, r.pts[i - 1], p)))) continue;
+      if (r.cls !== 'footpath' || r.within || r.to !== undefined || altered.has(r.id) || changed.has(r.id) || !r.pts.some((p, i) => i > 0 && arms.some((a) => crossesPit(a, r.pts[i - 1], p)))) continue;
       const total = polylineLength(r.pts), into = dist(r.pts[0], n) < dist(r.pts[r.pts.length - 1], n), pts = into ? [...r.pts].reverse() : r.pts, clear = (x: number): boolean => { const p = pointAtChainage(pts, x).pt; return arms.every((a) => beyond(a, p) > EDGE) && ![...w.roads.query(around(p, 20))].some((o) => o.bridge && o.cls !== 'footpath' && nearLine(o.pts, p, w.reach(o) + 1)); };
       let keep = 0;
       while (keep < total && clear(keep)) keep += 0.5;
@@ -222,10 +259,17 @@ export function addStairs(city: City): { rail: City['rail']; roads: City['roads'
       ends.push({ id, x: last.x, y: last.y });
     }
     platformsOf(w, n.id).forEach((f, k) => {
-      let best: { st: Stair; way: Way } | null = null;
+      let best: { st: Stair; way: Way; slide: number } | null = null;
       for (const end of [0, 1] as const) {
-        const st = stairAt(w, f, k, end), way = st && wayFrom(w, arms, stairPoint(st, STAIR.landing / 2, STAIR.over + OFF), ends);
-        if (st && way && (!best || way.long < best.way.long - 1e-6)) best = { st, way };
+        for (let slide = 0, tried = 0; slide < polylineLength(f.pts) && tried < 3; slide += 2) {
+          const st = stairAt(w, f, k, end, slide, over);
+          if (!st) continue;
+          tried++;
+          const way = wayFrom(w, arms, stairPoint(st, STAIR.landing / 2, STAIR.over + OFF), ends);
+          if (!way) { slide += 4; continue; }
+          if (!best || way.long + slide < best.way.long + best.slide - 1e-6) best = { st, way, slide };
+          break;
+        }
       }
       if (!best) return;
       const { st, way } = best;
@@ -234,24 +278,28 @@ export function addStairs(city: City): { rail: City['rail']; roads: City['roads'
       stairs.push(st);
       const top = spot(way.pts[way.pts.length - 1]), base = { cls: 'footpath' as const, width: WIDTH, bridge: false, to: n.id };
       more.push({ id: nextEdge++, a: way.node ?? spot(way.pts[0]), b: top, pts: way.pts, ...base, ...(way.meets ? { meets: way.meets } : {}) });
-      const foot = STAIR.landing + st.run, from = st.end ? long - END : END, on = (x: number): { p: Vec2; z: number } => {
-        const at = st.end ? from - x : from + x, { pt, dir } = pointAtChainage(f.pts, at), i = Math.max(0, Math.min(f.z.length - 1, Math.round((at / long) * (f.z.length - 1))));
-        return { p: { x: pt.x - dir.y * f.side * LANE, y: pt.y + dir.x * f.side * LANE }, z: f.z[i] + PLATFORM.top };
+      const foot = STAIR.landing + st.run, from = st.s, on = (x: number): { p: Vec2; z: number } => {
+        const at = st.end ? from - x : from + x, { pt, dir } = pointAtChainage(f.pts, at), z = topAt(f, at);
+        return { p: { x: pt.x - dir.y * f.side * LANE, y: pt.y + dir.x * f.side * LANE }, z };
       };
       const turn = on(foot + 1.2), below = spot(turn.p);
       const flight = [way.pts[way.pts.length - 1], stairPoint(st, STAIR.landing / 2, mid), stairPoint(st, STAIR.landing, mid), stairPoint(st, foot, mid), stairPoint(st, foot + 0.6, mid), turn.p];
       more.push({ id: nextEdge++, a: top, b: below, pts: flight, ...base, within: { name, level: [st.top, st.top, st.top, st.foot, st.foot, turn.z] } });
       // along the platform, each way from the foot of the stair
-      for (const to of [0, long - 2 * END]) {
+      for (const to of st.end ? [from - long + END, from - END] : [END - from, long - END - from]) {
         const a = foot + 1.2, steps = Math.max(1, Math.ceil(Math.abs(to - a) / 5)), list = Array.from({ length: steps + 1 }, (_, i) => on(a + ((to - a) * i) / steps));
         more.push({ id: nextEdge++, a: below, b: spot(list[steps].p), pts: list.map((q) => q.p), ...base, within: { name, level: list.map((q) => q.z) } });
       }
     });
+    // one that nobody could get down to stays where it is
+    if (!stairs.length) continue;
     down.set(n.id, { ...s, stairs });
+    added.push(...more);
+    for (const [id, e] of changed) altered.set(id, e);
   }
   return {
     rail: { ...rail, nodes: city.rail.nodes.map((n) => { const d = down.get(n.id); return d ? { ...n, down: d } : n; }) },
-    roads: { nodes: [...city.roads.nodes, ...nodes], edges: [...city.roads.edges.flatMap((e) => { const c = changed.get(e.id); return c === null ? [] : [c ?? e]; }), ...more] },
+    roads: { nodes: [...city.roads.nodes, ...nodes], edges: [...city.roads.edges.flatMap((e) => { const c = altered.get(e.id); return c === null ? [] : [c ?? e]; }), ...added] },
   };
 }
 
@@ -266,22 +314,22 @@ export const AWNING = { long: 14, near: 3.9, high: 3.35 } as const;
 /** The awnings of a sunk station's platforms, each as near the middle as it can be, clear of stairs, masts, boards and bridges. `held` are its lines' masts. */
 export function awningsOf(w: World, n: RailNode, held: Vec2[]): Awning[] {
   return platformsOf(w, n.id).flatMap((f) => {
-    const long = polylineLength(f.pts), half = AWNING.long / 2, stairs = n.down?.stairs ?? [], count = f.pts.length;
+    const long = polylineLength(f.pts), half = AWNING.long / 2, stairs = n.down?.stairs ?? [];
     const at = (s: number, off: number): Vec2 => { const { pt, dir } = pointAtChainage(f.pts, s); return { x: pt.x - dir.y * f.side * off, y: pt.y + dir.x * f.side * off }; };
     // the board with the trains has a clock on it, which stands higher than the roof (map/clocks3d.ts)
-    const clock = at(projectToPolyline(f.pts, f.pts[Math.max(1, Math.round((count - 1) * 0.25))]).s, 5);
+    const clock = at(boardsOf(f)[0].s, 5);
     const ok = (s: number): boolean => {
       for (let d = -half; d <= half; d++) for (const off of [AWNING.near, 5.3, 6.7]) {
         const p = at(s + d, off);
         if (stairs.some((t) => onStair(t, p, 0.6)) || held.some((m) => dist(m, p) < 1) || dist(clock, p) < 1.8) return false;
-        for (const r of w.roads.query(around(p, 20))) if (r.cls !== 'footpath' && nearLine(r.pts, p, w.reach(r) + 0.5)) return false;
+        for (const r of w.roads.query(around(p, 20))) if ((r.bridge || r.cls !== 'footpath') && nearLine(r.pts, p, w.reach(r) + 0.5)) return false;
       }
       return true;
     };
     for (let k = 0; k < long; k++) for (const s of [long / 2 + k / 2, long / 2 - k / 2]) {
       if (s < half + 1 || s > long - half - 1 || !ok(s)) continue;
       const steps = Array.from({ length: 6 }, (_, i) => s - half + (AWNING.long * i) / 5);
-      return [{ pts: steps.map((x) => pointAtChainage(f.pts, x).pt), z: steps.map((x) => f.z[Math.max(0, Math.min(count - 1, Math.round((x / long) * (count - 1))))] + PLATFORM.top), side: f.side }];
+      return [{ pts: steps.map((x) => pointAtChainage(f.pts, x).pt), z: steps.map((x) => topAt(f, x)), side: f.side }];
     }
     return [];
   });

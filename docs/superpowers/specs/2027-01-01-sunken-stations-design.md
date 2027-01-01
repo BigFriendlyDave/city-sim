@@ -44,3 +44,11 @@ every cutting: before, a spike of uncut ground could stand at its corners, in th
 - Each platform has a roof of its own where there is room, in place of the one canopy over the tracks. The station's name is on a post at the top of its first stair.
 - Left for step 3: people still go by the old paths.
 - Laying out the railway (`relay`) takes about 0.5 to 1 s longer than before for a city: to be looked at in step 4.
+
+## As built, step 3
+
+- People go to and from a platform below the street by its stair (`stairsTo` in `src/street/riders.ts`), and wait clear of it. Nobody uses a platform that has no stair.
+- 41 of the 45 stations in 12 cities go down, where 29 did. What made the room, each only where it is needed: a street may come right up to the railing (`OVER_CUT`), as it is drawn on the uncut ground; the pit is narrow near the middle and wide at the platforms (`TIGHT`); a bridge is drawn up to 6 m longer at each end, over the wider pit (`LONGER`, `Sunk.spans`; the street itself is unchanged); a footpath that crosses gets a bridge (`Sunk.paths`).
+- A station goes down only if it has a platform and a stair there. The four that stay up have a street along the tracks beside them (Cairn Central, North Kirk and North Westermuir Central) or no way for a stair (Fernbrae). Their platforms were clear of the street already; the crossing itself is as it was.
+- A stair can be further along its platform than the end, clear of the boards: 77 of 86 platforms have one.
+- Put right: at the very end of a line the track could jump up to street level, by rounding; and the foot of a stair on a sloping platform was up to 0.9 m off.

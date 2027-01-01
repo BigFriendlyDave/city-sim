@@ -5,7 +5,8 @@ import { SpatialGrid } from '../core/spatial';
 import type { City, GEdge, Plot, RailEdge, RailNode, RoadClass, TransitMode, WaterBody } from '../model/types';
 import { crossoversOf } from './crossovers';
 import { YARD, depotPoint, depotsOf, inDepot } from './depots';
-import { RAIL_BED, RAIL_TRACK, cutAt, dipAt, fineCell, sunkBy, surfaceAt } from './cuttings';
+import { RAIL_BED, RAIL_TRACK, cutAt, dipAt, fineCell, sunkBy, sunkIn, surfaceAt } from './cuttings';
+import type { Span } from './cuttings';
 import { CUT_BELOW_BANK, deckAt, waterInfo } from './deck';
 import { GROUND_STEP, gradesIn, ground, overCell, uncut } from './ground';
 import { furnitureOf } from './furniture';
@@ -77,6 +78,8 @@ interface Ctx {
   ends: Map<number, Ends>;
   joints: Map<number, Joint>;
   mouths: SpatialGrid<Vec2[]>;
+  /** The bridges that are made longer, over stations below the street. */
+  spans: Map<number, Span>;
 }
 
 /** The two roads that meet in one mitre at a node; `lead` is the one it is worked out along. */
@@ -171,7 +174,7 @@ function ctxOf(city: City): Ctx {
     reach: (e) => e.width / 2 + PAVEMENT[e.cls],
     stand: (p) => { const look = lookOf(city, p); return look && standOf(city, p, look); },
   };
-  c = { plots, roads, rail, water: city.water.map((body) => ({ body, box: boxOf(body.polygon) })), streetName, roadNodes, railNodeById, doors, levels, world, ends, joints, mouths };
+  c = { plots, roads, rail, water: city.water.map((body) => ({ body, box: boxOf(body.polygon) })), streetName, roadNodes, railNodeById, doors, levels, world, ends, joints, mouths, spans: new Map([...sunkIn(city).values()].flatMap((s) => s.spans ?? []).map((s) => [s.edge, s])) };
   cache.set(city, c);
   return c;
 }
@@ -413,8 +416,8 @@ type Profile = Pick<SceneRoad, 'pts' | 'z' | 'edgeZ' | 'kerbZ'>;
 
 /** A road's points, with one at least every ROAD_STEP inside `grid`, and its heights: centre, edges and kerbs. */
 function profileOf(city: City, e: GEdge, grid: BBox, drawn: (p: Vec2) => number, ends?: Ends): Profile {
-  // a path to a station's stairs is at the top of its wall, where the ground behind is cut away
-  const surface = e.to === undefined ? drawn : (p: Vec2): number => uncut(city, p) + 0.02;
+  // by a station below the street a road is at the top of the wall, where the ground behind is cut away; no road goes down into a cutting
+  const surface = (p: Vec2): number => Math.max(drawn(p), uncut(city, p)) + (e.to === undefined ? 0 : 0.02);
   const pts = resample(e.pts, grid, ROAD_STEP);
   const z = e.bridge ? chainages(pts).map((s) => deckAt(city, e.pts, s)) : pts.map((p) => surface(p));
   const pavement = PAVEMENT[e.cls];
@@ -427,6 +430,14 @@ function profileOf(city: City, e: GEdge, grid: BBox, drawn: (p: Vec2) => number,
     settle(pts, strips, surface, ends);
   }
   return { pts, z, edgeZ, kerbZ };
+}
+
+/** A bridge over a station below the street that is made longer, on to the streets it runs on as. */
+function longer(city: City, c: Ctx, e: GEdge, { pts, z }: Profile): { span?: { pts: Vec2[]; z: number[] } } {
+  const s = c.spans.get(e.id);
+  if (!s) return {};
+  const more = s.pts.filter((p) => !e.pts.some((q) => dist(p, q) < 0.01)), first = s.pts.findIndex((p) => dist(p, e.pts[0]) < 0.01), before = more.slice(0, first), after = more.slice(first), up = (p: Vec2): number => uncut(city, p);
+  return { span: { pts: [...before, ...pts, ...after], z: [...before.map(up), ...z, ...after.map(up)] } };
 }
 
 /** The height a road or its pavement is drawn at, at a point `off` metres to the side of its line (+ is left). */
@@ -600,7 +611,7 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     const profile = profileOf(city, e, grid, surface, ends);
     if (ends) join(city, ctx, e, profile, surface);
     if (e.cls !== 'footpath') profiles.push({ e, profile, box: eb });
-    roads.push({ edge: e.id, ...profile, width: e.width, pavement: PAVEMENT[e.cls], cls: e.cls, bridge: e.bridge, name, ...(ends ? { ends } : {}) });
+    roads.push({ edge: e.id, ...profile, width: e.width, pavement: PAVEMENT[e.cls], cls: e.cls, bridge: e.bridge, name, ...(ends ? { ends } : {}), ...(e.bridge ? longer(city, ctx, e, profile) : {}) });
     const placed = furnitureOf(ctx.world, e);
     for (const l of placed.lamps) {
       if (dist(l.at, c) <= radius) lamps.push({ at: l.at, z: heightOn(e, profile, l.at, l.off), toRoad: l.toRoad, tall: l.tall });

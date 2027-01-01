@@ -110,6 +110,8 @@ export interface SceneRoad {
   kerbZ: { left: number[]; right: number[] } | null;
   /** Where it runs on as another road at its first or last point: the mitre the two share (see offset.ts). */
   ends?: Ends;
+  /** A bridge that is longer than its road: its line and heights. */
+  span?: { pts: Vec2[]; z: number[] };
 }
 /**
  * A railway or a tram street's pair of tracks. `z` is per point, the height its bed or the road there is drawn from, and

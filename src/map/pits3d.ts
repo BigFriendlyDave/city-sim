@@ -2,7 +2,7 @@
 import type * as ThreeNs from 'three';
 import type { Vec2 } from '../core/geom';
 import type { Stair } from '../model/types';
-import { AWNING, STAIR, stairPoint } from '../street/sunken';
+import { AWNING, COPING, STAIR, stairPoint } from '../street/sunken';
 import type { Awning, PitWall, Scene } from '../street/types';
 import { Builder } from './roads3d';
 import type { Square } from './roads3d';
@@ -10,9 +10,11 @@ import type { Three } from './street3d';
 import type { Kit } from './textures';
 
 /** The coping: how far it goes over the wall and back from it, and how thick it is (m). */
-const OVER = 0.12, BACK = 0.4, THICK = 0.14;
+const OVER = 0.12, BACK = 0.4, THICK = COPING;
 /** The railing: its rails above the coping, how thick they are, and from post to post; it stands so far back (m). */
 const RAILS = [0.12, 0.6, 1.1], BAR = 0.05, POST = 2, SET = 0.14;
+/** The sides of a stair go down this far below its foot, as its platform may slope (m). */
+const DEEP = 0.9;
 /** A wall's pieces are no longer than this, so that the gaps for the stairs are where they should be (m). */
 const PIECE = 0.3;
 
@@ -74,8 +76,8 @@ function stair(to: Pens, s: Stair): void {
   // the landing, over the wall and on to the ground
   flat(to.steps, 0, landing, near, over, s.top + THICK);
   for (const x of [0, landing]) across(to.steps, x, far, over, s.top - 0.3, s.top + THICK);
-  across(to.wall, 0, near, 6.95, s.foot, s.top + THICK);
-  beside(to.wall, 0, landing, near, s.foot, s.top + THICK);
+  across(to.wall, 0, near, 6.95, s.foot - DEEP, s.top + THICK);
+  beside(to.wall, 0, landing, near, s.foot - DEEP, s.top + THICK);
   // a low step off it
   flat(to.steps, 0, landing, over, over + 0.3, s.top + THICK / 2);
   beside(to.steps, 0, landing, over, s.top, s.top + THICK);
@@ -84,7 +86,7 @@ function stair(to: Pens, s: Stair): void {
     const x = landing + k * STAIR.tread, z = s.top - (k + 1) * rise;
     across(to.steps, x, near, far, z, k ? z + rise : s.top + THICK);
     flat(to.steps, x, x + STAIR.tread, near, far, z);
-    for (const o of [near, far]) beside(to.wall, x, x + STAIR.tread, o, s.foot - 0.05, z);
+    for (const o of [near, far]) beside(to.wall, x, x + STAIR.tread, o, s.foot - DEEP, z);
   }
   // rails on the side of the track
   const in0 = near + 0.08, top = s.top + THICK, p = (x: number, o = in0): Vec2 => stairPoint(s, x, o), line = (x: number): number => s.top - ((x - landing) / STAIR.tread) * rise, end = landing + s.run;

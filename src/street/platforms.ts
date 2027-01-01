@@ -4,7 +4,8 @@ import { bbox, dist, pointAtChainage, polylineLength, projectToPolyline } from '
 import type { BBox, Vec2 } from '../core/geom';
 import { nearLine, nearShape } from './near';
 import type { City, RailEdge, RailNode } from '../model/types';
-import { RAIL_BED, dipAt, sunkBy } from './cuttings';
+import { RAIL_BED, dipAt, solidOf, sunkBy, sunkIn, wideAt } from './cuttings';
+import type { Span } from './cuttings';
 import type { World } from './greenery';
 import { uncut } from './ground';
 import type { ScenePlatform } from './types';
@@ -30,9 +31,9 @@ const caches = new WeakMap<City, Map<number, ScenePlatform[]>>();
 const around = (p: Vec2, r: number): BBox => ({ minX: p.x - r, minY: p.y - r, maxX: p.x + r, maxY: p.y + r });
 
 /** Whether p, a point of a platform beside edge e, has nothing there. */
-function free(w: Land, e: RailEdge, p: Vec2, down: boolean): boolean {
+function free(w: Land, e: RailEdge, p: Vec2, down: boolean, spans?: readonly Span[]): boolean {
   for (const q of w.plots.query(around(p, 1))) if (nearShape(q.footprint, p, CLEAR)) return false;
-  for (const r of w.roads.query(around(p, 20))) if (!(down && (r.bridge || r.cls === 'footpath')) && nearLine(r.pts, p, w.reach(r) + CLEAR)) return false;
+  for (const r of w.roads.query(around(p, 20))) if (!(down && (r.bridge || r.cls === 'footpath')) && nearLine(solidOf(r, spans), p, w.reach(r) + CLEAR)) return false;
   for (const r of w.rail.query(around(p, 5))) if (r !== e && !r.tunnel && nearLine(r.pts, p, PLATFORM.near - 0.05)) return false;
   // a bend in its own line
   if (nearLine(e.pts, p, PLATFORM.near - 0.05)) return false;
@@ -45,8 +46,8 @@ interface Built { f: ScenePlatform; e: RailEdge; gap: number }
 function build(w: Land, node: { id: number; station: { name: string } }, on: RailEdge[], first?: Built): Built | null {
   const { city } = w, edges = on.filter((e) => !e.tunnel && !e.bridge && (e.a === node.id || e.b === node.id)).sort((a, b) => a.id - b.id);
   /** Down in a cutting, level and wide enough all along. */
-  const deep = sunkBy(city, node.id), down = deep > 0;
-  const gaps = first ? [first.gap, ...GAPS.filter((g) => g !== first.gap)] : GAPS;
+  const deep = sunkBy(city, node.id), down = deep > 0, spans = sunkIn(city).get(node.id)?.spans;
+  const from = down ? [...GAPS, 32] : GAPS, gaps = first ? [first.gap, ...from.filter((g) => g !== first.gap)] : from;
   if (first) edges.sort((a, b) => Number(b === first.e) - Number(a === first.e) || a.id - b.id);
   for (const length of LENGTHS) for (const gap of gaps) for (const e of edges) {
     const back = e.a !== node.id, pts = back ? [...e.pts].reverse() : e.pts, total = polylineLength(pts);
@@ -62,7 +63,7 @@ function build(w: Land, node: { id: number; station: { name: string } }, on: Rai
         const bed = Math.max(uncut(city, pt), uncut(city, at(RAIL_BED)), uncut(city, at(-RAIL_BED)));
         const own = [PLATFORM.near, 4.45, 5.45, PLATFORM.far].map((o) => at(o * side)), land = own.map((p) => uncut(city, p));
         const dip = dipAt(city, e, back ? total - s : s);
-        if (Math.abs(dip - deep) > 0.02 || (!down && (Math.max(...land) > bed + ABOVE || Math.min(...land) < bed - BELOW)) || !own.every((p) => free(w, e, p, down))) { ok = false; break; }
+        if (Math.abs(dip - deep) > 0.02 || (down && !wideAt(city, e, back ? total - s : s)) || (!down && (Math.max(...land) > bed + ABOVE || Math.min(...land) < bed - BELOW)) || !own.every((p) => free(w, e, p, down, spans))) { ok = false; break; }
         line.push(pt); z.push(bed - dip); foot.push(down ? bed - dip - 0.2 : Math.min(...land));
       }
       if (ok) return { f: { name: node.station.name, pts: line, z, foot, side }, e, gap };

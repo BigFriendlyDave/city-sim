@@ -1,4 +1,4 @@
-import { bbox, dist, pointAtChainage } from '../core/geom';
+import { bbox, dist, pointAtChainage, polylineLength } from '../core/geom';
 import type { BBox, Vec2 } from '../core/geom';
 import { SpatialGrid } from '../core/spatial';
 import type { City, GEdge, Plot, RailEdge, RailNode } from '../model/types';
@@ -22,13 +22,19 @@ const BANKS = [1.3, 0.8, 0.35];
 const STATION = 45, HALL = 100, CROSSING = 8, WATER = 15;
 /** What a bank keeps from buildings, from roads and from another railway (m). */
 const WALL = 1, KERB = 0.5, TRACK = 3;
+/** A station's wall stands in front of its cut, so a street, which is drawn on the uncut ground, can come right up to the railing: this far over the edge of the cut (m). */
+const OVER_CUT = 1.25;
 /** No cutting where the hillside above it rises further than this over the track (m). */
 const RISE = 2.5;
 const STEP = 5, CELL = 100;
 /** A station's cutting has walls in place of banks. */
 const UPRIGHT = 0.08;
-/** A station goes down if a road bridge is this close to its middle, and then is level this far along each line; its floor is wide enough for platforms, and as narrow as any again after a while (m). */
-const SUNK_NEAR = 72, SUNK_LEVEL = 74, SUNK_FLOOR = 8.2, SUNK_LEAST = 6, NARROWS = 15;
+/** A station goes down if a road bridge is this close to its middle, and then is level this far along each line, or a little less where the line is short; its floor is wide enough for platforms, and as narrow as any again a while after that (m). */
+const SUNK_NEAR = 72, SUNK_LEVEL = 74, SUNK_SHORT = 60, SUNK_FLOOR = 8.2, SUNK_LEAST = 6, NARROWS = 15, STAYS = 3;
+/** The bridges over a station are made this much longer at each end, the least that will do (m). */
+const LONGER = [0, 3, 6];
+/** Where a street is too close to the middle of a station its floor is narrow that far, the least that will do, and widens over so many metres to where its platforms can be. */
+const TIGHT = [0, 8, 14, 20, 26], WIDENS = 5;
 /** The walls stand this far in front of where the ground is cut away, which is as ragged as the grid it is drawn by (m). */
 const WALL_BEFORE = 1.3;
 /** A footpath that comes this near to a sunk station's middle is its own way in (m). */
@@ -36,8 +42,8 @@ const WAY_IN = 12;
 /** A cell of the ground is cut into this many squares each way. */
 export const FINE = 8;
 
-/** One dip of a railway edge: level between `from` and `to` metres along it, `deep` below the ground, back up over `up`/`down`. */
-export interface Dip { from: number; to: number; deep: number; up: number; down: number; bank: number; station?: number }
+/** One dip of a railway edge, with its floor narrow for `tight` metres from a station's middle: level between `from` and `to` metres along it, `deep` below the ground, back up over `up`/`down`. */
+export interface Dip { from: number; to: number; deep: number; up: number; down: number; bank: number; station?: number; tight?: number }
 interface Over { s: number; road: GEdge; at: number; half: number }
 interface Piece { a: Vec2; b: Vec2; za: number; zb: number; wa: number; wb: number; bank: number }
 interface Cuttings { sunk: Map<number, number>; all: Map<number, Sunk>; dips: Map<number, Dip[]>; pieces: Map<number, Piece[]>; fine: Map<number, Float32Array | null> }
@@ -47,9 +53,15 @@ const cache = new WeakMap<City, Cuttings>();
 export const KERBS: Record<GEdge['cls'], number> = { motorway: 0, main: 2.5, local: 2, lane: 1.2, footpath: 0 };
 const key = (i: number, j: number): number => i * 1e6 + j;
 const ease = (t: number): number => (t <= 0 ? 1 : t >= 1 ? 0 : 1 - t * t * (3 - 2 * t));
-const depthOf = (d: Dip, s: number): number => d.deep * (s < d.from ? ease((d.from - s) / d.up) : s > d.to ? ease((s - d.to) / d.down) : 1);
+/** A dip that ends at a station, on the line's very end, has no slope there: a hair beyond it is as deep. */
+const depthOf = (d: Dip, s: number): number => d.deep * (s < d.from && d.up > 0 ? ease((d.from - s) / d.up) : s > d.to && d.down > 0 ? ease((s - d.to) / d.down) : 1);
 /** From the middle of the line to where the banks start: further beside platforms. */
-const floorOf = (d: Dip, s: number): number => (d.station === undefined ? FLOOR : SUNK_LEAST + (SUNK_FLOOR - SUNK_LEAST) * Math.max(0, 1 - Math.max(0, d.from - s, s - d.to) / NARROWS));
+const floorOf = (d: Dip, s: number): number => {
+  if (d.station === undefined) return FLOOR;
+  // the station is at the end that the line does not come up at
+  const wide = Math.max(0, 1 - Math.max(0, d.from - s - STAYS, s - d.to - STAYS) / NARROWS), from = d.up > 0 ? d.to - s : s - d.from;
+  return SUNK_LEAST + (SUNK_FLOOR - SUNK_LEAST) * (d.tight ? Math.min(wide, Math.max(0, Math.min(1, (from - d.tight) / WIDENS))) : wide);
+};
 const grow = (b: BBox, r: number): BBox => ({ minX: b.minX - r, minY: b.minY - r, maxX: b.maxX + r, maxY: b.maxY + r });
 
 /** Where segments a→b and p→q cross, as shares of each. */
@@ -73,10 +85,10 @@ function cuttingsOf(city: City): Cuttings {
   const waysIn = new Set<number>();
   for (const n of city.rail.nodes) if (n.station && !n.station.underground && !n.hall) for (const r of roads.query(grow(bbox([n]), WAY_IN))) if (r.cls === 'footpath' && nearLine(r.pts, n, WAY_IN)) waysIn.add(r.id);
   /** What is over each edge, and where it has to be on the ground. */
-  const seen = new Map<number, { over: Over[]; level: number[]; len: number }>();
+  const seen = new Map<number, Seen>();
   for (const e of [...city.rail.edges].sort((a, b) => a.id - b.id)) {
     if (e.tunnel || e.bridge) continue;
-    const over: Over[] = [];
+    const over: Over[] = [], foot: Seen['foot'] = [];
     let len = 0;
     /** Where the railway has to be on the ground: no dip reaches further than these. */
     const level: number[] = [];
@@ -89,7 +101,7 @@ function cuttingsOf(city: City): Cuttings {
           if (hit) {
             const s = len + hit[0] * l, sin = Math.abs((b.x - a.x) * (q.y - p.y) - (b.y - a.y) * (q.x - p.x)) / (l * m);
             if (r.bridge) over.push({ s, road: r, at: along + hit[1] * m, half: (r.width / 2 + KERBS[r.cls] + 1) / Math.max(sin, 0.3) });
-            else if (!waysIn.has(r.id)) level.push(s);
+            else if (!waysIn.has(r.id)) { level.push(s); if (r.cls === 'footpath') foot.push({ s, edge: r.id }); }
           }
           along += m;
         }
@@ -100,7 +112,7 @@ function cuttingsOf(city: City): Cuttings {
       const p = pointAtChainage(e.pts, s).pt;
       if (city.water.some((w) => inShape(w.polygon, p))) level.push(s - WATER + CROSSING, s + WATER - CROSSING);
     }
-    seen.set(e.id, { over, level, len });
+    seen.set(e.id, { over, level, len, foot });
   }
   // once the city is laid out it is known which go down, and the paths to their stairs do not change that
   const sunk = city.rail.sunk ? new Map(city.rail.nodes.flatMap((n) => (n.down ? [[n.id, n.down] as const] : []))) : sink(city, node, seen, roads, plots, rail, waysIn);
@@ -137,6 +149,45 @@ function cuttingsOf(city: City): Cuttings {
   return c;
 }
 
+/** The bridges over a station, each made longer by so much at each end where it runs on as one other street. */
+function lengthen(over: GEdge[], by: number, at: ReadonlyMap<number, GEdge[]>): Span[] {
+  return [...new Set(over)].flatMap((b) => {
+    const on: Span['on'] = [];
+    let pts = b.pts;
+    for (const end of [b.a, b.b]) {
+      const next = (at.get(end) ?? []).filter((r) => r !== b && r.cls !== 'footpath' && !r.within), [r] = next;
+      if (next.length !== 1 || r.bridge || r.a === r.b || polylineLength(r.pts) < by + 4) continue;
+      const start = r.a === end, more = trimmed(start ? r.pts : [...r.pts].reverse(), 0, by);
+      on.push({ edge: r.id, start: start ? by : 0, end: start ? 0 : by });
+      pts = end === b.b ? [...pts, ...more.slice(1)] : [...more.slice(1).reverse(), ...pts];
+    }
+    return on.length ? [{ edge: b.id, pts, on }] : [];
+  });
+}
+/** The part of a line from so far along to so far. */
+export function trimmed(pts: Vec2[], from: number, to: number): Vec2[] {
+  let gone = 0;
+  const mid = pts.filter((p, i) => { if (i) gone += dist(pts[i - 1], p); return gone > from + 0.01 && gone < to - 0.01; });
+  return [pointAtChainage(pts, from).pt, ...mid, pointAtChainage(pts, to).pt];
+}
+const solids = new WeakMap<readonly Span[], Map<number, Vec2[]>>();
+/** The line of a street without what lies on a bridge made longer. */
+export function solidOf(r: GEdge, spans: readonly Span[] | undefined): Vec2[] {
+  if (!spans?.length) return r.pts;
+  let m = solids.get(spans);
+  if (!m) { m = new Map(); solids.set(spans, m); }
+  let out = m.get(r.id);
+  if (!out) {
+    const on = spans.flatMap((x) => x.on.filter((o) => o.edge === r.id)), start = Math.max(0, ...on.map((o) => o.start)), end = Math.max(0, ...on.map((o) => o.end)), total = on.length ? polylineLength(r.pts) : 0;
+    out = on.length && start + end < total - 1 ? trimmed(r.pts, start, total - end) : r.pts;
+    m.set(r.id, out);
+  }
+  return out;
+}
+
+/** What crosses a railway edge, and how far along: `level`: where it has to be on the ground; `foot`: those of them that are footpaths. */
+interface Seen { over: Over[]; level: number[]; len: number; foot: { s: number; edge: number }[] }
+
 /** How far the railway has to go down to pass under a bridge. */
 function deepUnder(city: City, e: RailEdge, o: Over, len: number): number {
   let high = -Infinity, under = Infinity;
@@ -145,48 +196,64 @@ function deepUnder(city: City, e: RailEdge, o: Over, len: number): number {
   return high - under + HEADROOM;
 }
 
-export interface Sunk { deep: number; dips: { edge: number; dip: Dip }[] }
+/** A bridge that is drawn longer than it is, over the wider cutting of a station: its line, and how much of the streets it runs on as lies on it, at their starts and ends (m). */
+export interface Span { edge: number; pts: Vec2[]; on: { edge: number; start: number; end: number }[] }
+/** `paths`: the footpaths that go over its lines, which need bridges; `spans`: the bridges that are made longer. */
+export interface Sunk { deep: number; dips: { edge: number; dip: Dip }[]; paths?: number[]; spans?: Span[] }
 /** The stations that go down under the road over them, where there is room along every line: how far, and their dips. */
-function sink(city: City, node: Map<number, RailNode>, seen: Map<number, { over: Over[]; level: number[]; len: number }>, roads: SpatialGrid<GEdge>, plots: SpatialGrid<Plot>, rail: SpatialGrid<RailEdge>, waysIn: ReadonlySet<number>): Map<number, Sunk> {
-  const out = new Map<number, Sunk>();
+function sink(city: City, node: Map<number, RailNode>, seen: Map<number, Seen>, roads: SpatialGrid<GEdge>, plots: SpatialGrid<Plot>, rail: SpatialGrid<RailEdge>, waysIn: ReadonlySet<number>): Map<number, Sunk> {
+  const out = new Map<number, Sunk>(), at = new Map<number, GEdge[]>();
+  for (const r of city.roads.edges) for (const k of [r.a, r.b]) { const l = at.get(k); if (l) l.push(r); else at.set(k, [r]); }
   for (const n of [...node.values()].sort((a, b) => a.id - b.id)) {
     if (!n.station || n.station.underground || n.hall) continue;
     const own = city.rail.edges.filter((e) => e.a === n.id || e.b === n.id).sort((a, b) => a.id - b.id);
     if (!own.length || own.some((e) => !seen.has(e.id) || e.a === e.b)) continue;
     // along each line from the station
     const arms = own.map((e) => {
-      const { over, level, len } = seen.get(e.id)!, back = e.a !== n.id, far = node.get(back ? e.a : e.b);
+      const { over, level, len, foot } = seen.get(e.id)!, back = e.a !== n.id, far = node.get(back ? e.a : e.b);
       const from = (s: number): number => (back ? len - s : s);
-      return { e, back, len, over: over.map((o) => ({ o, s: from(o.s) })), end: Math.min(len - (far?.hall ? HALL : far?.station ? STATION : 0), ...level.map((s) => from(s) - CROSSING)) };
+      const most = len - (far?.hall ? HALL : far?.station ? STATION : 0), until = (l: number[]): number => Math.min(most, ...l.map((s) => from(s) - CROSSING));
+      // footpaths can go over it on bridges, but for one where it comes up
+      const end = until(level), past = until(level.filter((s) => !foot.some((f) => f.s === s && from(s) < SUNK_LEVEL)));
+      return { e, back, len, over: over.map((o) => ({ o, s: from(o.s) })), end: past, paths: end < past ? foot.filter((f) => from(f.s) < SUNK_LEVEL) : [] };
     });
     const above = arms.flatMap((a) => a.over.filter((x) => x.s < SUNK_NEAR).map((x) => deepUnder(city, a.e, x.o, a.len)));
     if (!above.length) continue;
     const deep = Math.max(...above);
     if (deep < 1) continue; // the road is high enough already
-    const dips: Sunk['dips'] = [];
-    for (const a of arms) {
-      // a bridge just past the platforms is passed under before the line comes up again, if there is room
-      const more = a.over.filter((x) => x.s + x.o.half > SUNK_LEVEL && x.s < SUNK_LEVEL + RAMP_MOST && deepUnder(city, a.e, x.o, a.len) <= deep + 0.3).map((x) => x.s + x.o.half);
-      let dip: Dip | null = null;
-      for (const to of [...more.sort((p, q) => q - p), SUNK_LEVEL]) {
-        const up = Math.min(RAMP_MOST, a.end - to);
-        if (up < RAMP_LEAST) continue;
-        for (const ramp of [up, (up + RAMP_LEAST) / 2, RAMP_LEAST]) {
-          const d: Dip = a.back ? { from: a.len - to, to: a.len, deep, up: ramp, down: 0, bank: UPRIGHT, station: n.id } : { from: 0, to, deep, up: 0, down: ramp, bank: UPRIGHT, station: n.id };
-          if (!dip && clear(city, a.e, d, roads, plots, rail, own, waysIn)) dip = d;
+    const bridges = arms.flatMap((a) => a.over.filter((x) => x.s - x.o.half < SUNK_LEVEL + RAMP_MOST).map((x) => x.o.road)), ways = new Set([...waysIn, ...arms.flatMap((a) => a.paths.map((p) => p.edge))]);
+    for (const [by, tight] of LONGER.flatMap((b) => TIGHT.map((t) => [b, t] as const))) {
+      const spans = by ? lengthen(bridges, by, at) : undefined;
+      const dips: Sunk['dips'] = [];
+      for (const a of arms) {
+        // a bridge just past the platforms is passed under before the line comes up again, if there is room
+        const more = a.over.filter((x) => x.s + x.o.half > SUNK_LEVEL && x.s < SUNK_LEVEL + RAMP_MOST && deepUnder(city, a.e, x.o, a.len) <= deep + 0.3).map((x) => x.s + x.o.half);
+        let dip: Dip | null = null;
+        for (const to of [...more.sort((p, q) => q - p), SUNK_LEVEL, SUNK_SHORT]) {
+          const up = Math.min(RAMP_MOST, a.end - to);
+          if (up < RAMP_LEAST) continue;
+          for (const ramp of [up, (up + RAMP_LEAST) / 2, RAMP_LEAST]) {
+            const d: Dip = a.back ? { from: a.len - to, to: a.len, deep, up: ramp, down: 0, bank: UPRIGHT, station: n.id, ...(tight ? { tight } : {}) } : { from: 0, to, deep, up: 0, down: ramp, bank: UPRIGHT, station: n.id, ...(tight ? { tight } : {}) };
+            if (!dip && clear(city, a.e, d, roads, plots, rail, own, ways, spans)) dip = d;
+          }
+          if (dip) break;
         }
-        if (dip) break;
+        if (!dip) break;
+        dips.push({ edge: a.e.id, dip });
       }
-      if (!dip) break;
-      dips.push({ edge: a.e.id, dip });
+      if (dips.length !== arms.length) continue;
+      const paths = arms.flatMap((a) => a.paths.map((p) => ({ ...p, e: a.e })));
+      // a bridge for a path is no higher than the ground beside it
+      if (paths.some((p) => bedAt(city, p.e, p.s) - deep + HEADROOM > uncut(city, pointAtChainage(p.e.pts, p.s).pt) + 0.5)) break;
+      out.set(n.id, { deep, dips, ...(spans?.length ? { spans } : {}), ...(paths.length ? { paths: [...new Set(paths.map((p) => p.edge))] } : {}) });
+      break;
     }
-    if (dips.length === arms.length) out.set(n.id, { deep, dips });
   }
   return out;
 }
 
 /** Whether a dip's banks stay clear of everything beside the railway; `own`: the lines that go down with it, `ways`: paths that lead down to it. */
-function clear(city: City, e: RailEdge, d: Dip, roads: SpatialGrid<GEdge>, plots: SpatialGrid<Plot>, rail: SpatialGrid<RailEdge>, own: readonly RailEdge[] = [e], ways?: ReadonlySet<number>): boolean {
+function clear(city: City, e: RailEdge, d: Dip, roads: SpatialGrid<GEdge>, plots: SpatialGrid<Plot>, rail: SpatialGrid<RailEdge>, own: readonly RailEdge[] = [e], ways?: ReadonlySet<number>, spans?: readonly Span[]): boolean {
   for (let s = d.from - d.up; s <= d.to + d.down; s += STEP) {
     const FLOOR = floorOf(d, s);
     const deep = depthOf(d, s), { pt: p, dir } = pointAtChainage(e.pts, s);
@@ -205,7 +272,7 @@ function clear(city: City, e: RailEdge, d: Dip, roads: SpatialGrid<GEdge>, plots
     if (rise > RISE) return false;
     const wide = FLOOR + (deep + rise) * d.bank, near = grow(bbox([p]), wide + 20);
     for (const q of plots.query(near)) if (nearShape(q.footprint, p, wide + WALL)) return false;
-    for (const r of roads.query(near)) if (!r.bridge && !ways?.has(r.id) && nearLine(r.pts, p, r.width / 2 + KERBS[r.cls] + wide + KERB)) return false;
+    for (const r of roads.query(near)) if (!r.bridge && !ways?.has(r.id) && nearLine(solidOf(r, spans), p, r.width / 2 + KERBS[r.cls] + wide + (d.bank === UPRIGHT ? -OVER_CUT : KERB))) return false;
     for (const o of rail.query(near)) if (!own.includes(o) && nearLine(o.pts, p, wide + TRACK)) return false;
   }
   return true;
@@ -261,6 +328,8 @@ export function surfaceAt(city: City, p: Vec2): number {
   const z = uncut(city, p), list = cuttingsOf(city).pieces.get(key(Math.floor(p.x / GROUND_STEP), Math.floor(p.y / GROUND_STEP)));
   return list ? carved(list, p, z) : z;
 }
+/** Whether there is room for a platform `s` metres along an edge in a station's dip. */
+export const wideAt = (city: City, e: RailEdge, s: number): boolean => (cuttingsOf(city).dips.get(e.id) ?? []).every((d) => d.station === undefined || floorOf(d, s) > SUNK_FLOOR - 0.01);
 /** How far the ground at p has been cut down (m). */
 export const cutAt = (city: City, p: Vec2): number => uncut(city, p) - surfaceAt(city, p);
 

@@ -38,7 +38,8 @@ export function bridgeMeshes(THREE: Three, kit: Kit, scene: Scene, sq: Square): 
       .filter((o) => [0, o.pts.length - 1].some((i) => [0, r.pts.length - 1].some((k) => Math.hypot(o.pts[i].x - r.pts[k].x, o.pts[i].y - r.pts[k].y) < 0.01 && Math.abs(o.z[i] - r.z[k]) < SAME_LEVEL)));
     // the way of a road that meets it at an end, up to its own edge
     const open = others.length ? (p: Vec2, within = 0): boolean => others.some((o) => projectToPolyline(o.pts, p).dist < o.width / 2 + o.pavement - 0.3 + within) : undefined;
-    bridge(r.pts, r.z, r.width / 2 + r.pavement, open);
+    const { pts, z } = r.span ?? r;
+    bridge(pts, z, r.width / 2 + r.pavement, open);
   }
   for (const l of scene.lines) if (l.kind === 'rail' && l.bridge) bridge(l.pts, l.z, RAIL_HALF);
   const out: ThreeNs.Mesh[] = [];

@@ -7,8 +7,9 @@ import { deckAt } from '../../src/street/deck';
 import { uncut } from '../../src/street/ground';
 import { heldOf } from '../../src/street/masts';
 import { PLATFORM, platformsOf } from '../../src/street/platforms';
+import { ridersNear } from '../../src/street/riders';
 import { buildScene, worldOf } from '../../src/street/scene';
-import { STAIR, awningsOf, onStair, stairPoint, wallsOf } from '../../src/street/sunken';
+import { STAIR, awningsOf, onStair, spanOf, stairPoint, topAt, wallsOf } from '../../src/street/sunken';
 import { relay, relayTransit } from '../../src/street/termini';
 import { stepsFrom, viewpointAt } from '../../src/street/walk';
 import type { Viewpoint } from '../../src/street/types';
@@ -27,7 +28,7 @@ describe('stations below the street', () => {
     expect(down.length).toBeLessThan(stations.length / 4);
     for (const n of down) {
       const deep = sunkBy(city, n.id);
-      for (const e of arms(n.id)) for (const s of [0, 20, 40, 70]) expect(dipAt(city, e, on(e, n.id, s))).toBeCloseTo(deep, 5);
+      for (const e of arms(n.id)) for (const s of [-1e-9, 0, 20, 40, 70]) expect(dipAt(city, e, on(e, n.id, s))).toBeCloseTo(deep, 5);
       const all = platformsOf(w, n.id);
       expect(all.length).toBeGreaterThanOrEqual(2);
       for (const f of all) f.pts.forEach((p, k) => expect(uncut(city, p) - f.z[k]).toBeGreaterThan(deep - 1));
@@ -85,7 +86,7 @@ describe('stations below the street', () => {
       expect(stairs.length).toBeGreaterThan(0);
       for (const s of stairs) {
         const f = all[s.platform];
-        expect(s.foot).toBeCloseTo(f.z[s.end ? f.z.length - 1 : 0] + PLATFORM.top, 5);
+        expect(s.foot).toBeCloseTo(topAt(f, spanOf(s)[s.end ? 0 : 1]), 1);
         expect(Math.abs(s.top - uncut(city, stairPoint(s, 0.75, STAIR.over)))).toBeLessThan(0.1);
         expect(held.some((m) => onStair(s, m.at, 0.3))).toBe(false);
         for (let x = 0; x < STAIR.landing + s.run; x += 1) for (const off of [STAIR.near, STAIR.far]) {
@@ -120,4 +121,36 @@ describe('stations below the street', () => {
       expect(Math.max(...lows)).toBeGreaterThan(sunkBy(city, n.id) - PLATFORM.top - 1);
     }
   });
+
+  it('have people on their stairs, who wait clear of them', () => {
+    const used = new Set<number>(), all = platformsOf(w, finfield.id), stairs = finfield.down!.stairs;
+    for (let k = 0; k < 10; k++) for (const { way: { pts, level = [], stops } } of ridersNear(w, finfield, 40, { t: 30000 + k * 60, minute: 500 + k, runs: true })) {
+      const deep = pts.some((p, i) => level[i] != null && uncut(city, p) - level[i]! > 3);
+      if (!deep) continue;
+      const by = stairs.find((s) => pts.some((p) => onStair(s, p, 0.05)))!;
+      expect(by).toBeDefined();
+      used.add(by.platform);
+      // down by the steps and no other way
+      for (let i = 1; i < pts.length; i++) if (level[i] != null && level[i - 1] != null && Math.abs(level[i]! - level[i - 1]!) > 1) expect(onStair(by, pts[i], 0.05) && onStair(by, pts[i - 1], 0.05)).toBe(true);
+      for (const s of stops) { let i = 0, gone = 0; while (i + 1 < pts.length && gone + dist(pts[i], pts[i + 1]) < s.at - 0.01) { gone += dist(pts[i], pts[i + 1]); i++; } expect(onStair(by, pts[Math.min(i + 1, pts.length - 1)], 0.2)).toBe(false); }
+    }
+    expect([...used].sort()).toEqual(stairs.map((s) => s.platform).sort());
+    expect(all.length).toBeGreaterThanOrEqual(used.size);
+  });
+
+  it('pass under a footpath, which gets a bridge, and under a street whose bridge is made longer', () => {
+    const plain = generateCity(3, { size: 15000 }), on = relay(plain), there: City = { ...plain, rail: on.rail, roads: on.roads, generated: { edges: plain.rail.edges } };
+    const n = on.rail.nodes.find((x) => x.station?.name === 'Langhaugh Station')!, [id] = n.down!.paths!, path = on.roads.edges.find((e) => e.id === id)!, was = plain.roads.edges.find((e) => e.id === id)!;
+    expect(path.bridge).toBe(true);
+    const parts = on.roads.edges.filter((e) => e.to === n.id && !e.within && (e.a === path.a || e.b === path.a || e.a === path.b || e.b === path.b));
+    expect(parts.reduce((s, e) => s + polylineLength(e.pts), 0)).toBeCloseTo(polylineLength(was.pts), 3);
+    for (const e of on.rail.edges.filter((x) => x.a === n.id || x.b === n.id)) for (const f of platformsOf(worldOf(there), n.id)) expect(dipAt(there, e, e.a === n.id ? 10 : polylineLength(e.pts) - 10)).toBeGreaterThan(uncut(there, f.pts[0]) - f.z[0] - 1);
+    // streets are as they were: a longer bridge is only drawn
+    for (const x of on.rail.nodes.flatMap((q) => q.down?.spans ?? [])) {
+      const b = on.roads.edges.find((e) => e.id === x.edge)!;
+      expect(b).toEqual(plain.roads.edges.find((e) => e.id === x.edge));
+      expect(polylineLength(x.pts)).toBeGreaterThan(polylineLength(b.pts) + 2);
+      expect(polylineLength(x.pts)).toBeLessThan(polylineLength(b.pts) + 12.5);
+    }
+  }, 60_000);
 });
