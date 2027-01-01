@@ -172,6 +172,7 @@ function endsOf(w: World, f: ScenePlatform, all: ScenePlatform[]): { ends: { end
     const before = (d: number): Vec2 => ({ x: top.at.x + top.dir.x * out * (SLOPE + d), y: top.at.y + top.dir.y * out * (SLOPE + d) });
     return { end, foot: before(0.3), ways: [[before(0.3)], [before(5), before(0.3)], [before(10), before(0.3)]] };
   });
+  const [p0, p1] = ends.map((e) => e.foot), far = OVER_GRASS + 20, wet = w.city.water.filter((b) => { const o = bbox(b.polygon); return [p0, p1].some((p) => p.x > o.minX - far && p.x < o.maxX + far && p.y > o.minY - far && p.y < o.maxY + far); });
   const free = (a: Vec2, b: Vec2, last: boolean): boolean => {
     const n = Math.ceil(dist(a, b));
     for (let k = 0; k <= n; k++) {
@@ -180,11 +181,13 @@ function endsOf(w: World, f: ScenePlatform, all: ScenePlatform[]): { ends: { end
       if (all.some((o) => onPlatform(o, p, 0.2)) && !(last && k === n)) return false;
       for (const q of w.plots.query(around(p, 0.6))) if (pointInPolygon(p, q.footprint) || projectToPolyline([...q.footprint, q.footprint[0]], p).dist < 0.5) return false;
       for (const r of w.roads.query(around(p, 10))) if (r.cls !== 'footpath' && nearLine(r.pts, p, r.width / 2)) return false;
-      for (const b2 of w.city.water) if (pointInPolygon(p, b2.polygon)) return false;
+      if (wet.some((b) => pointInPolygon(p, b.polygon))) return false;
     }
     return true;
   };
-  return { ends, clear: (pts) => pts.every((q, k) => k === 0 || free(pts[k - 1], q, k === pts.length - 1)) };
+  // what cannot be come to at all is left out at once
+  const open = ends.flatMap((e) => { const ways = e.ways.filter((x) => x.length === 1 ? free(e.foot, e.foot, true) : free(x[0], x[1], true)); return ways.length ? [{ ...e, ways }] : []; });
+  return { ends: open, clear: (pts) => pts.every((q, k) => k === 0 || free(pts[k - 1], q, k === pts.length - 1)) };
 }
 
 /** From the pavement of a street close by, where no path leads to a platform; none if there is no such street. */

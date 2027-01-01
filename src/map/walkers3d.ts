@@ -19,6 +19,8 @@ const SEEN = 95, MOST = 120;
 const LOOK = 0.5;
 /** Two who meet pass so far apart (m), turning aside from so far off; and no one goes further out of their way than this, or nearer to a wall. */
 const APART = 0.62, AHEAD = 1.8, ASIDE = 0.38, TO_WALL = 0.08;
+/** They step aside no faster than this (m/s). */
+const SIDLE = 0.8;
 /** Nobody is drawn this near to the viewer's eyes (m), who would be inside them. */
 const TOO_NEAR = 0.8;
 /** Someone who stops takes so long to turn, and then to sit down (s); sitting, their hips are so high over the ground (m). */
@@ -96,7 +98,7 @@ export function makeWalkers(THREE: Three, city: City): Walkers {
 
   let roads = new Map<number, SceneRoad>(), out: Walker[] = [], asked = { t: NaN, minute: NaN, at: { x: NaN, y: NaN } };
   let drawn: { id: string; at: Vec2; z: number; doing: 'walk' | 'stand' | 'sit' }[] = [];
-  const looks = new Map<string, Figure>(), heights = new Map<string, { t: number; z: number }>(), seats = new Map<string, Vec2>(), colours = new Map<string, ThreeNs.Color>();
+  const looks = new Map<string, Figure>(), steps = new Map<string, { t: number; z: number; off: Vec2 }>(), seats = new Map<string, Vec2>(), colours = new Map<string, ThreeNs.Color>();
   const colour = (c: string): ThreeNs.Color => { let k = colours.get(c); if (!k) colours.set(c, (k = new THREE.Color(c))); return k; };
 
   /** The height of the ground, pavement or steps where someone is; null if their road is not drawn. */
@@ -174,7 +176,7 @@ export function makeWalkers(THREE: Three, city: City): Walkers {
     street(scene) {
       roads = new Map(scene.roads.flatMap((r) => (r.edge === undefined ? [] : [[r.edge, r]])));
       asked = { t: NaN, minute: NaN, at: { x: NaN, y: NaN } };
-      heights.clear();
+      steps.clear();
     },
     place(time, eye, still) {
       const here = { x: eye.x, y: eye.y }, { t } = time;
@@ -201,14 +203,16 @@ export function makeWalkers(THREE: Three, city: City): Walkers {
       const kept = new Set<string>();
       for (const { w, s, at, dir, on, stop, since, left, aside } of now) {
         // at a door they keep straight on
-        const free = Math.min(1, Math.max(0, Math.min(s, w.way.length - s) - 1.5)), right = Math.max(w.way.wall > 0 ? -ASIDE : -TO_WALL, Math.min(w.way.wall > 0 ? TO_WALL : ASIDE, aside)) * free;
-        const p = { x: at.x - dir.y * right, y: at.y + dir.x * right };
+        const free = Math.min(1, Math.max(0, Math.min(s, w.way.length - s) - 1.5)), wish = Math.max(w.way.wall > 0 ? -ASIDE : -TO_WALL, Math.min(w.way.wall > 0 ? TO_WALL : ASIDE, aside)) * free;
+        const was = steps.get(w.id), ago = was ? Math.abs(t - was.t) : Infinity, off = { x: -dir.y * wish, y: dir.x * wish };
+        if (was && ago < 1) { const far = dist(was.off, off), k = far > SIDLE * ago ? (SIDLE * ago) / far : 1; off.x = was.off.x + (off.x - was.off.x) * k; off.y = was.off.y + (off.y - was.off.y) * k; }
+        const p = { x: at.x + off.x, y: at.y + off.y };
         if (dist(p, here) < TOO_NEAR) continue;
         const under = footing(w, s, p, on);
         if (under === null) continue;
         // over a kerb or from one road's pavement to another's, a little at a time
-        const was = heights.get(w.id), z = was && Math.abs(t - was.t) < 1 ? was.z + (under - was.z) * Math.min(1, Math.abs(t - was.t) * 9) : under;
-        heights.set(w.id, { t, z });
+        const z = was && ago < 1 ? was.z + (under - was.z) * Math.min(1, ago * 9) : under;
+        steps.set(w.id, { t, z, off });
         kept.add(w.id);
         let f = looks.get(w.id);
         if (!f) looks.set(w.id, (f = figureOf(w.seed)));
@@ -236,7 +240,7 @@ export function makeWalkers(THREE: Three, city: City): Walkers {
         pose(f, p, z, face, s, step, sit, stop ? 0.55 * ease(stay - 1) * Math.sin(t * 0.45 + (w.seed % 7)) : 0);
         drawn.push({ id: w.id, at: p, z, doing: stop ? (stop.seat ? 'sit' : 'stand') : 'walk' });
       }
-      for (const id of heights.keys()) if (!kept.has(id)) { heights.delete(id); looks.delete(id); }
+      for (const id of steps.keys()) if (!kept.has(id)) { steps.delete(id); looks.delete(id); }
       for (const id of seats.keys()) if (!now.some((x) => x.w.id === id && x.stop?.seat)) seats.delete(id);
       for (const { mesh, n } of parts) {
         mesh.count = n;

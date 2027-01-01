@@ -8,7 +8,7 @@ import { furnitureOf } from '../../src/street/furniture';
 import { PLATFORM, platformsOf } from '../../src/street/platforms';
 import { buildScene, worldOf } from '../../src/street/scene';
 import { relay, relayTransit } from '../../src/street/termini';
-import { along, progress, walkersNear } from '../../src/street/walkers';
+import { along, lasts, progress, walkersNear } from '../../src/street/walkers';
 
 let city: City;
 beforeAll(() => { city = generateCity(433, { size: 15000 }); }, 120_000);
@@ -47,6 +47,24 @@ describe('people drawn', () => {
     });
     expect(feet.length).toBeGreaterThan(2);
     for (const f of feet) expect(Math.abs(f)).toBeLessThan(0.12);
+    v.dispose();
+  });
+
+  it('go smoothly, and come and go only at doors or far off', () => {
+    const at = city.centre, v = made(at), ends = new Map<string, [number, number]>();
+    let was = new Map<string, { x: number; y: number }>(), n = 0;
+    for (let k = 0; k < 600; k++) {
+      const t = 5000 + k / 20;
+      if (k % 10 === 0) for (const x of walkersNear(worldOf(city), at, 95, noon(t))) ends.set(x.id, [x.start, x.start + lasts(x)]);
+      v.place(noon(t), { ...at, z: 0 }, false);
+      const now = new Map(v.shown().map((p) => [p.id, p.at]));
+      for (const [id, p] of now) { const o = was.get(id); if (o) { n++; expect(dist(o, p)).toBeLessThan(0.2); } }
+      const near = (p: { x: number; y: number }): boolean => dist(p, at) < 45 && dist(p, at) > 1.5;
+      if (k) for (const [id, p] of now) if (!was.has(id) && near(p)) expect(Math.abs(ends.get(id)![0] - t)).toBeLessThan(0.7);
+      for (const [id, p] of was) if (!now.has(id) && near(p)) expect(Math.abs(ends.get(id)![1] - t)).toBeLessThan(0.7);
+      was = now;
+    }
+    expect(n).toBeGreaterThan(2000);
     v.dispose();
   });
 
