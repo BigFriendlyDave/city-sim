@@ -71,7 +71,7 @@ export interface ShopFront { trade: string; paint: string; ink: string; serif: b
 /** A stretch of a wall from `a` to `b`, facing `n`, with the lowest (`foot`) and highest (`floor`) drawn ground along it. */
 export interface Stretch { a: Vec2; b: Vec2; n: Vec2; foot: number; floor: number }
 /**
- * A shopping centre: its entrances, its shops' windows, and the paving round it, one strip a side: rows of `along` points
+ * A shopping centre: its entrances, its shops' windows (two for a shop round a corner), and the paving round it, one strip a side: rows of `along` points
  * from the wall outwards, with the drawn ground at each.
  */
 export interface Centre {
