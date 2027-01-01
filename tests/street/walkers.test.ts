@@ -26,9 +26,9 @@ describe('people walking', () => {
     expect(out.length).toBeGreaterThan(100);
     for (const p of out) {
       const { way, start } = p;
-      expect(way.pts[0]).toBe(way.from.at);
-      expect(way.pts[way.pts.length - 1]).toBe(way.to.at);
-      expect(way.from.id).not.toBe(way.to.id);
+      expect(way.pts[0]).toBe(way.from!.at);
+      expect(way.pts[way.pts.length - 1]).toBe(way.to!.at);
+      expect(way.from!.id).not.toBe(way.to!.id);
       if (!p.id.startsWith('park')) expect(way.length).toBeLessThanOrEqual(210);
       expect(start).toBeLessThanOrEqual(T);
       expect(start + lasts(p)).toBeGreaterThan(T);
@@ -71,7 +71,7 @@ describe('people walking', () => {
     const w = worldOf(city), n = (minute: number): Walker[] => walkersNear(w, city.centre, R, at1(T, minute));
     expect(n(NOON).length).toBeGreaterThan(300);
     expect(n(180).length).toBeLessThan(n(NOON).length / 15);
-    for (const x of n(1200)) expect(['office', 'shop', 'shopping_centre']).not.toContain(x.way.to.type);
+    for (const x of n(1200)) expect(['office', 'shop', 'shopping_centre']).not.toContain(x.way.to!.type);
     for (const kind of ['home', 'shop', 'office', 'park'] as const) for (let m = 0; m < 1440; m += 10) { expect(busy(kind, m)).toBeGreaterThanOrEqual(0); expect(busy(kind, m)).toBeLessThanOrEqual(1); }
     expect(busy('home', 480)).toBe(1);
     expect(busy('home', 1440)).toBe(busy('home', 0));

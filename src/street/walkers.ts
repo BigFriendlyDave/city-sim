@@ -13,8 +13,8 @@ import { inBox } from './near';
 
 /** A door that people use, and where along which side of its road it is (+ is where the road's own offsets are +); `climb` is what its steps rise, over `run` (m). */
 export interface Doorstep { id: string; type: Plot['type']; at: Vec2; out: Vec2; edge: number; s: number; side: 1 | -1; climb: number; run: number }
-/** The way someone takes: `at` is how far along each point is (m), `on` the road by which each piece of it lies, and `wall` whether the buildings are on their right (1) or left (-1). */
-export interface Way { pts: Vec2[]; at: number[]; on: number[]; length: number; from: Doorstep; to: Doorstep; wall: 1 | -1; stops: Stop[] }
+/** The way someone takes: `at` is how far along each point is (m), `on` the road by which each piece of it lies, and `wall` whether the buildings are on their right (1) or left (-1). `from` or `to` is null where that is a train or a tram, and `level` the height of each point that is not on a road's own ground. */
+export interface Way { pts: Vec2[]; at: number[]; on: number[]; length: number; from: Doorstep | null; to: Doorstep | null; wall: 1 | -1; stops: Stop[]; level?: (number | null)[] }
 /** Where someone stands or sits for a while: how far along their way, for how long (s), and facing where; `seat` is the place they sit down at, and `other` the other end of the bench, if that one is taken. */
 export interface Stop { at: number; secs: number; facing: Vec2; seat?: Vec2; other?: Vec2 }
 /** The trains' time (s), the minute of the day, and whether that runs on with it or stands still, as in a case. */
@@ -26,7 +26,7 @@ export interface Walker { id: string; seed: number; start: number; pace: number;
 const SPELL = 300;
 /** They walk between these, and no way is longer than the last (m). */
 const NEAREST = 40, FURTHEST = 150, LONGEST = 210;
-const SLOW = 1.05, FAST = 1.6;
+export const SLOW = 1.05, FAST = 1.6;
 /** So many of those who pass shops on the side by the windows stop at one, for so long (s); its door is so far to one side (m). */
 const WINDOW = 0.8, LOOKS = [7, 28] as const, BY_DOOR = [1.5, 2.3] as const;
 /** Nobody is out in the streets for longer than this (s). */
@@ -38,7 +38,7 @@ const SITS = 0.65, SITTING = [60, 330] as const, SEAT = 0.42;
 /** How many people an hour go into a park at each of its ends, and how many spells ago the last of those still there can have set out. */
 const STROLLS = 40, SPELLS_BACK = 6;
 /** How far across the pavement from the kerb they go: next to the buildings if those are on their left, or else further out. */
-const INNER = [0.76, 0.84] as const, OUTER = [0.51, 0.56] as const;
+export const INNER = [0.76, 0.84] as const, OUTER = [0.51, 0.56] as const;
 /** They keep so far from walls, some of which stand forward over the pavement, but no nearer to the kerb than the lamps and bins let them (m). */
 const WALL = 0.32, FROM_KERB = 0.85, SHOULDER = 0.22;
 /** A door is no further from its road than this, and no higher over the ground without steps (m). */
@@ -54,12 +54,13 @@ const LEAVE: Partial<Record<Plot['type'], number>> = {
 };
 const LEAVE_OTHER = 14;
 /** So many times as many in the streets of a shopping area. */
-const SHOPPING = { hub: 2.5, high_street: 2, parade: 1.3 } as const;
+export const SHOPPING = { hub: 2.5, high_street: 2, parade: 1.3 } as const;
 /** How busy each kind of place is through the day, against its busiest: at these hours, and evenly between them. */
 const DAYS = {
   home: [[0, 0.03], [5, 0.03], [6.5, 0.4], [8, 1], [9.2, 0.75], [10.5, 0.55], [15, 0.65], [17.3, 1], [19, 0.7], [21, 0.4], [23, 0.15], [24, 0.03]],
   shop: [[0, 0.02], [6, 0.02], [8.5, 0.35], [11, 0.85], [13, 1], [16.5, 0.95], [18, 0.6], [19.5, 0.2], [22, 0.08], [24, 0.02]],
   office: [[0, 0.01], [6.5, 0.02], [8.5, 0.8], [10, 0.3], [12, 0.6], [13, 1], [14.2, 0.35], [16.3, 0.4], [17.3, 1], [18.5, 0.3], [20, 0.05], [24, 0.01]],
+  ride: [[0, 0.02], [5, 0.04], [7, 0.6], [8.2, 1], [9.5, 0.55], [12, 0.5], [15, 0.6], [17.3, 1], [19, 0.55], [22, 0.25], [24, 0.05]],
   park: [[0, 0], [5.5, 0.02], [8, 0.35], [11, 0.7], [14, 1], [17, 0.85], [20, 0.4], [22, 0.05], [24, 0]],
 } as const;
 const KIND: Partial<Record<Plot['type'], keyof typeof DAYS>> = { tenement: 'home', tower: 'home', terrace: 'home', semi: 'home', detached: 'home', villa: 'home', shop: 'shop', shop_with_flats: 'shop', shopping_centre: 'shop' };
@@ -69,12 +70,12 @@ export function busy(kind: keyof typeof DAYS, minute: number): number {
   return b0 + ((b1 - b0) * (h - h0)) / (h1 - h0);
 }
 /** Shops and offices are open between these minutes of the day, and nobody goes into one otherwise. */
-const OPEN = [450, 1170] as const;
+export const OPEN = [450, 1170] as const;
 const WINDOWS = new Set<Plot['type']>(['shop', 'shop_with_flats', 'shopping_centre']);
 
 /** A road as it leaves a junction; `out` is whether it starts there. */
-interface Arm { e: GEdge; out: boolean; dir: Vec2; total: number }
-interface Cache {
+export interface Arm { e: GEdge; out: boolean; dir: Vec2; total: number }
+export interface Cache {
   transit: City['transit'];
   /** The roads at each junction in turn round it, or null where nobody goes. */
   arms: Map<number, Arm[] | null>;
@@ -98,7 +99,7 @@ interface Cache {
 interface Setting { id: string; start: number; from: Doorstep | number; if: number }
 
 const caches = new WeakMap<City, Cache>();
-function cacheOf(w: World): Cache {
+export function cacheOf(w: World): Cache {
   let c = caches.get(w.city);
   if (!c || c.transit !== w.city.transit) {
     const at = new Map<number, GEdge[]>();
@@ -132,7 +133,7 @@ function parksOf(w: World): Pick<Cache, 'paths' | 'parks'> {
 
 const around = (p: Vec2, r: number): BBox => ({ minX: p.x - r, minY: p.y - r, maxX: p.x + r, maxY: p.y + r });
 const pavementOf = (w: World, e: GEdge): number => w.reach(e) - e.width / 2;
-const crossing = (a: Vec2[], b: Vec2[]): boolean => a.some((p, i) => i > 0 && b.some((q, k) => k > 0 && segIntersect(a[i - 1], p, b[k - 1], q) !== null));
+export const crossing = (a: Vec2[], b: Vec2[]): boolean => a.some((p, i) => i > 0 && b.some((q, k) => k > 0 && segIntersect(a[i - 1], p, b[k - 1], q) !== null));
 
 /** Whether people walk along a road: it has pavements, and no railway crosses it on the level. */
 function openTo(w: World, c: Cache, e: GEdge): boolean {
@@ -165,16 +166,16 @@ function wallOf(w: World, c: Cache, e: GEdge, side: 1 | -1): number {
   return l[side > 0 ? 1 : 0];
 }
 /** How far from the middle of a road people walk on one side of it, `share` of the way over its pavement if there is room. */
-function laneOf(w: World, c: Cache, e: GEdge, side: 1 | -1, share: number): number {
+export function laneOf(w: World, c: Cache, e: GEdge, side: 1 | -1, share: number): number {
   const kerb = e.width / 2, wish = pavementOf(w, e) * share;
   return kerb + Math.min(wish, Math.max(Math.min(FROM_KERB, wish), wallOf(w, c, e, side) - WALL - kerb));
 }
 /** Whether there is room to walk along one side of a road: here and there a wall takes up its pavement. */
-const roomBy = (w: World, c: Cache, e: GEdge, side: 1 | -1): boolean => openTo(w, c, e) && wallOf(w, c, e, side) - laneOf(w, c, e, side, OUTER[0]) >= SHOULDER;
+export const roomBy = (w: World, c: Cache, e: GEdge, side: 1 | -1): boolean => openTo(w, c, e) && wallOf(w, c, e, side) - laneOf(w, c, e, side, OUTER[0]) >= SHOULDER;
 
 /** Which half of the turn from +x a direction is in, for putting directions in order round a point. */
 const half = (d: Vec2): number => (d.y > 0 || (d.y === 0 && d.x > 0) ? 0 : 1);
-function armsAt(w: World, c: Cache, node: number): Arm[] | null {
+export function armsAt(w: World, c: Cache, node: number): Arm[] | null {
   let l = c.arms.get(node);
   if (l !== undefined) return l;
   l = (c.at.get(node) ?? []).map((e): Arm => {
@@ -201,12 +202,12 @@ function cornerOf(node: Vec2, a: Arm, b: Arm, ha: number, hb: number): Vec2 | nu
 }
 
 /** The point beside a road, `off` from its middle: + is on the right of whoever goes along it, as y points south. */
-function besideRoad(e: GEdge, s: number, off: number): Vec2 {
+export function besideRoad(e: GEdge, s: number, off: number): Vec2 {
   const { pt, dir } = pointAtChainage(e.pts, s);
   return { x: pt.x - dir.y * off, y: pt.y + dir.x * off };
 }
 /** The points beside a road's own bends between two places along it, in the order they are passed. */
-function bends(e: GEdge, s0: number, s1: number, off: number): Vec2[] {
+export function bends(e: GEdge, s0: number, s1: number, off: number): Vec2[] {
   const out: Vec2[] = [], lo = Math.min(s0, s1) + 0.5, hi = Math.max(s0, s1) - 0.5;
   let s = 0;
   for (let i = 1; i + 1 < e.pts.length; i++) {
@@ -256,18 +257,18 @@ function threshold(e: GEdge, d: Doorstep, off: number): Vec2 {
 }
 
 /** A way as it is made: its points so far, the road of each piece, its length, and the shops and benches passed. */
-interface Trail { pts: Vec2[]; on: number[]; gone: number; shops: { door: Doorstep; by: Vec2 }[]; benches: { at: Vec2; facing: Vec2; by: Vec2 }[] }
-const trailFrom = (p: Vec2): Trail => ({ pts: [p], on: [], gone: 0, shops: [], benches: [] });
+export interface Trail { pts: Vec2[]; on: number[]; gone: number; shops: { door: Doorstep; by: Vec2 }[]; benches: { at: Vec2; facing: Vec2; by: Vec2 }[] }
+export const trailFrom = (p: Vec2): Trail => ({ pts: [p], on: [], gone: 0, shops: [], benches: [] });
 const go = (t: Trail, p: Vec2, edge: number): void => { t.gone += dist(t.pts[t.pts.length - 1], p); t.pts.push(p); t.on.push(edge); };
 /** Beside a road: on its + or - side, going along it or back, from so far along. */
-interface Beside { e: GEdge; side: 1 | -1; ahead: boolean; s: number }
+export interface Beside { e: GEdge; side: 1 | -1; ahead: boolean; s: number }
 /** Whether the buildings are on one's left: the + side of a road is on the right of whoever goes along it, as y points south. */
-const onLeft = ({ side, ahead }: Beside): boolean => (side < 0) === ahead;
+export const onLeft = ({ side, ahead }: Beside): boolean => (side < 0) === ahead;
 /** The corner from an arm to the next one round, on the line people walk. */
 const between = (w: World, c: Cache, node: Vec2, a: Arm, b: Arm, share: number): Vec2 | null => cornerOf(node, a, b, laneOf(w, c, a.e, a.out ? 1 : -1, share), laneOf(w, c, b.e, b.out ? -1 : 1, share));
 
 /** Goes on along the pavements to the first door after `wish` metres, but not `not`'s; the door, or null if none is found within `most`. */
-function toDoor(w: World, c: Cache, t: Trail, from: Beside, share: number, wish: number, most: number, not: Doorstep | null, late: boolean, rng: Rng): Doorstep | null {
+export function toDoor(w: World, c: Cache, t: Trail, from: Beside, share: number, wish: number, most: number, not: Doorstep | null, late: boolean, rng: Rng): Doorstep | null {
   let { e, side, ahead, s } = from;
   for (let turns = 0; turns < 8; turns++) {
     const total = polylineLength(e.pts), lane = laneOf(w, c, e, side, share), off = side * lane;
@@ -355,7 +356,7 @@ function wayFrom(w: World, c: Cache, from: Doorstep, late: boolean, rng: Rng): W
 }
 
 /** From the end of a path at a street to a door, or null. The first point is on the pavement by the path. */
-function fromPath(w: World, c: Cache, node: number, path: GEdge, back: boolean, late: boolean, rng: Rng): { t: Trail; to: Doorstep; left: boolean } | null {
+export function fromPath(w: World, c: Cache, node: number, path: GEdge, back: boolean, late: boolean, rng: Rng): { t: Trail; to: Doorstep; left: boolean } | null {
   const arms = armsAt(w, c, node), out = path.a === node;
   if (!arms || !arms.length) return null;
   const total = polylineLength(path.pts), near = pointAtChainage(path.pts, out ? Math.min(6, total) : Math.max(0, total - 6)).pt, at = out ? path.pts[0] : path.pts[path.pts.length - 1], d = { x: near.x - at.x, y: near.y - at.y };

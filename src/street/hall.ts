@@ -65,15 +65,19 @@ export function hallOf(city: City, n: RailNode): SceneHall {
   };
 }
 
+/** How far across the ways along the platforms are, from one side to the other: between pairs of tracks these are back to back, and one way serves both. */
+export const walkAt = (m: number, k: number): number => (k === 0 ? 1.5 - halfWide(m) : k === m ? halfWide(m) - 1.5 : laneAt(m, k - 1) + PLATFORM.far);
+/** The height of the floor there. */
+export const walkTop = (city: City, n: RailNode, x: number, k: number): number => Math.max(...[k - 1, k].filter((l) => l >= 0 && l < n.hall!.lanes.length).map((l) => platformTop(city, n, x, l)));
+/** People go round the ends of the tracks this far along (m). */
+export const ROUND = (BEYOND + ROOF) / 2;
+
 /** A way for walking in the hall, by its points and the height of each. */
 export interface HallWay { a: string; b: string; pts: Vec2[]; level: number[] }
 /** Every way in the hall: up the slope, through the front, along each platform and round the ends of the tracks. */
 export function hallWays(city: City, n: RailNode): HallWay[] {
-  const { side, lanes } = n.hall!, m = lanes.length, w = halfWide(m), out: HallWay[] = [];
-  /** Between pairs of tracks the platforms are back to back, and one way serves both. */
-  const across = (k: number): number => (k === 0 ? 1.5 - w : k === m ? w - 1.5 : laneAt(m, k - 1) + PLATFORM.far);
-  const top = (x: number, k: number): number => Math.max(...[k - 1, k].filter((l) => l >= 0 && l < m).map((l) => platformTop(city, n, x, l)));
-  const middle = (BEYOND + ROOF) / 2;
+  const { side, lanes } = n.hall!, m = lanes.length, out: HallWay[] = [];
+  const across = (k: number): number => walkAt(m, k), top = (x: number, k: number): number => walkTop(city, n, x, k), middle = ROUND;
   const joined = (k: number, e: number): boolean => [k - 1, k].some((l) => lanes[l]?.end === -e);
   const last = (k: number, e: number): number => e * (joined(k, e) ? middle : HALL_PLATFORM - 2);
   const way = (a: string, b: string, from: [number, number, number], to: [number, number, number], k: number): void => {

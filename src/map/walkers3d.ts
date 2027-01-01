@@ -7,7 +7,8 @@ import { makeRng } from '../core/rng';
 import type { City } from '../model/types';
 import { heightOn, worldOf } from '../street/scene';
 import type { Scene, SceneRoad } from '../street/types';
-import { along, progress, walkersNear } from '../street/walkers';
+import { everyoneNear } from '../street/riders';
+import { along, progress } from '../street/walkers';
 import type { Doorstep, Now, Walker } from '../street/walkers';
 import { SUN } from './light';
 import type { Three } from './street3d';
@@ -100,12 +101,19 @@ export function makeWalkers(THREE: Three, city: City): Walkers {
 
   /** The height of the ground, pavement or steps where someone is; null if their road is not drawn. */
   const footing = (w: Walker, s: number, p: Vec2, on: number): number | null => {
+    const { level, at } = w.way;
+    if (level) {
+      let i = 1;
+      while (i + 1 < at.length && at[i] < s) i++;
+      const a = level[i - 1], b = level[i];
+      if (a !== null && b !== null) return a + (b - a) * Math.max(0, Math.min(1, (s - at[i - 1]) / (at[i] - at[i - 1] || 1)));
+    }
     const r = roads.get(on);
     if (!r) return null;
     const near = projectToPolyline(r.pts, p), reach = r.width / 2 + r.pavement;
     const paved = heightOn(r, r, p, (near.side === 1 ? -1 : 1) * Math.min(near.dist, reach));
     let z = near.dist <= reach ? paved : Math.max(world.surface(p), near.dist < reach + 1 ? paved - (near.dist - reach) : -Infinity);
-    const up = (d: Doorstep, from: number): void => { if (d.climb > 0 && from < d.run + 0.3) z = Math.max(z, world.surface(d.at) + d.climb * Math.min(1, 1 - (from - 0.15) / (d.run + 0.15))); };
+    const up = (d: Doorstep | null, from: number): void => { if (d && d.climb > 0 && from < d.run + 0.3) z = Math.max(z, world.surface(d.at) + d.climb * Math.min(1, 1 - (from - 0.15) / (d.run + 0.15))); };
     up(w.way.from, s);
     up(w.way.to, w.way.length - s);
     return z;
@@ -170,7 +178,7 @@ export function makeWalkers(THREE: Three, city: City): Walkers {
     },
     place(time, eye, still) {
       const here = { x: eye.x, y: eye.y }, { t } = time;
-      if (!(Math.abs(t - asked.t) < LOOK) || !(Math.abs(time.minute - asked.minute) < LOOK) || !(dist(here, asked.at) < 2)) { out = walkersNear(world, here, SEEN, time); asked = { t, minute: time.minute, at: here }; }
+      if (!(Math.abs(t - asked.t) < LOOK) || !(Math.abs(time.minute - asked.minute) < LOOK) || !(dist(here, asked.at) < 2)) { out = everyoneNear(world, here, SEEN, time); asked = { t, minute: time.minute, at: here }; }
       const now = out.flatMap((w) => {
         const { s, stop, since, left } = progress(w, t);
         if (s < 0 || s > w.way.length) return [];

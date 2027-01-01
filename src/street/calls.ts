@@ -5,6 +5,7 @@ import { PLATFORM, platformsOf } from './platforms';
 import { besideAt, placeOn } from './running';
 import type { Service } from './running';
 import { worldOf } from './scene';
+import type { ScenePlatform } from './types';
 import { trainServices } from './services';
 
 /** A train at a station: where it goes to, or comes from, its platform (from 1; 0 if none) and in how many seconds it leaves or comes in. */
@@ -13,6 +14,18 @@ interface Regular { service: Service; place: string; platform: number; at: numbe
 const caches = new WeakMap<City, Map<number, { from: Regular[]; to: Regular[] }>>();
 
 const short = (name: string): string => name.replace(/ Station$/, '');
+
+/** The platform that a train stands at, from among its station's: the one beside the track that it is on; null if none is. */
+export function platformFor(platforms: ScenePlatform[], v: Service, s: number): ScenePlatform | null {
+  const { at, dir } = placeOn(v, s), o = besideAt(v, s), train = { x: at.x + dir.y * o, y: at.y - dir.x * o };
+  let out: ScenePlatform | null = null, near: number = PLATFORM.far;
+  for (const f of platforms) {
+    const i = Math.floor(f.pts.length / 2), p = f.pts[i], q = f.pts[i - 1], l = dist(p, q), u = { x: (p.x - q.x) / l, y: (p.y - q.y) / l }, off = f.side * PLATFORM.near;
+    const d = dist(train, { x: p.x - u.y * off, y: p.y + u.x * off });
+    if (d < near) { near = d; out = f; }
+  }
+  return out;
+}
 
 function regular(city: City, node: number): { from: Regular[]; to: Regular[] } {
   let all = caches.get(city);
@@ -29,13 +42,7 @@ function regular(city: City, node: number): { from: Regular[]; to: Regular[] } {
     ids.forEach((id, k) => {
       if (id !== `r${node}`) return;
       // the platform is the one that the train stands at, on whichever track that is
-      const { s, from, till } = v.stops[k], { at, dir } = placeOn(v, s), o = besideAt(v, s), train = { x: at.x + dir.y * o, y: at.y - dir.x * o };
-      let platform = 0, near: number = PLATFORM.far;
-      for (const f of platforms) {
-        const i = Math.floor(f.pts.length / 2), p = f.pts[i], q = f.pts[i - 1], l = dist(p, q), u = { x: (p.x - q.x) / l, y: (p.y - q.y) / l }, off = f.side * PLATFORM.near;
-        const d = dist(train, { x: p.x - u.y * off, y: p.y + u.x * off });
-        if (d < near) { near = d; platform = f.number ?? 0; }
-      }
+      const { s, from, till } = v.stops[k], platform = platformFor(platforms, v, s)?.number ?? 0;
       if (k < last) out!.from.push({ service: v, place: short(names.get(ids[last])!), platform, at: till });
       if (k > 0) out!.to.push({ service: v, place: short(names.get(ids[0])!), platform, at: from });
     });

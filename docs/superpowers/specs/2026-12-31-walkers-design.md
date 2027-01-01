@@ -25,3 +25,8 @@ ways would have to be worked out, and it could mark suspects. (3) Passers-by and
 
 **Steps.** 1. The figures, walking on the pavements. 2. How many, by place and time; windows, benches, parks. 3. Stations and tram stops. 4. Speed, the
 full tests and a final review.
+
+
+**As built, step 3.** Each person's way is worked out back from, or on from, the call of the train or tram that they go by (`src/street/riders.ts`), so
+they board only what stands there. To a platform they come by the station's path on that side of the line, or else from a street close by. A platform
+with neither, which could only be reached over the line, has nobody on it: about one in ten.

@@ -1,11 +1,13 @@
 import * as THREE from 'three';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { dist } from '../../src/core/geom';
+import { dist, projectToPolyline } from '../../src/core/geom';
 import { generateCity } from '../../src/gen/city';
 import { figureOf, makeWalkers } from '../../src/map/walkers3d';
 import type { City } from '../../src/model/types';
 import { furnitureOf } from '../../src/street/furniture';
+import { PLATFORM, platformsOf } from '../../src/street/platforms';
 import { buildScene, worldOf } from '../../src/street/scene';
+import { relay, relayTransit } from '../../src/street/termini';
 import { along, progress, walkersNear } from '../../src/street/walkers';
 
 let city: City;
@@ -48,12 +50,23 @@ describe('people drawn', () => {
     v.dispose();
   });
 
+  it('stand on the platforms of a station', () => {
+    const laid = relay(city), own: City = { ...city, rail: laid.rail, roads: laid.roads, generated: { edges: city.rail.edges }, transit: relayTransit(city.transit!, laid.swaps) };
+    const n = own.rail.nodes.find((x) => x.hall)!, v = makeWalkers(THREE, own), on = platformsOf(worldOf(own), n.id);
+    v.street(buildScene(own, { pos: n } as never));
+    v.place({ t: 5000, minute: 1038, runs: false }, { x: n.x, y: n.y, z: 0 }, false);
+    const up = v.shown().flatMap((p) => on.flatMap((f) => { const q = projectToPolyline(f.pts, p.at); return q.dist > PLATFORM.near && q.dist < PLATFORM.far && q.s > 2 && q.s < 70 ? [{ z: p.z, low: Math.min(...f.z), high: Math.max(...f.z) }] : []; }));
+    expect(up.length).toBeGreaterThan(5);
+    for (const p of up) { expect(p.z).toBeGreaterThan(p.low + PLATFORM.top - 0.2); expect(p.z).toBeLessThan(p.high + PLATFORM.top + 0.2); }
+    v.dispose();
+  });
+
   it('come down the steps of their door', () => {
     const w = worldOf(city), stairs = city.plots.filter((p) => p.type === 'terrace' || p.type === 'tenement');
     for (let k = 0; k < stairs.length; k += 97) {
-      const at = stairs[k].footprint[0], up = walkersNear(w, at, 40, noon(5000)).find((x) => x.way.from.climb > 0.3 && dist(x.way.from.at, at) < 40);
+      const at = stairs[k].footprint[0], up = walkersNear(w, at, 40, noon(5000)).find((x) => x.way.from!.climb > 0.3 && dist(x.way.from!.at, at) < 40);
       if (!up) continue;
-      const v = made(at), t = up.start + 0.05, door = up.way.from, eye = { ...at, z: 0 };
+      const v = made(at), t = up.start + 0.05, door = up.way.from!, eye = { ...at, z: 0 };
       v.place(noon(t), eye, false);
       const top = v.shown().find((x) => x.id === up.id);
       if (!top) { v.dispose(); continue; }

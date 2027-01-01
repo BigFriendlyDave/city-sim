@@ -1562,6 +1562,21 @@ try {
   await page.click('#streetview .svmap');
   console.log(`people walking OK: ${strolls.n}`);
 
+  // and at a station, in the rush, some wait on the platforms while others come and go
+  const rushAt = await page.evaluate(() => { const n = window.__city.rail.nodes.find((x) => x.station?.name === 'Eastfield Central'); return { x: n.x, y: n.y }; });
+  await page.click('#streetbtn');
+  await svClickAt(rushAt.x, rushAt.y);
+  await page.waitForFunction(() => window.__debug.streetView?.frames > 0, null, { timeout: 60000 });
+  const riders = await page.evaluate(async () => {
+    const v = window.__debug.streetView, n = v.frames;
+    v.holdTrams(5000, 1038);
+    while (window.__debug.streetView.frames === n) await new Promise((r) => setTimeout(r, 5));
+    return window.__debug.streetView.walkers().filter((w) => /^[LT]/.test(w.id)).map((w) => w.doing);
+  });
+  assert(riders.includes('stand') && riders.includes('walk'), `people at a station: ${riders.join(' ')}`);
+  await page.click('#streetview .svmap');
+  console.log(`people at a station OK: ${riders.length}`);
+
   // the clocks and boards of a station go by the time here
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   const place = await page.evaluate(() => { const n = window.__city.rail.nodes.find((q) => q.hall) ?? window.__city.rail.nodes.find((q) => q.station && !q.station.underground); return { x: n.x, y: n.y }; });
