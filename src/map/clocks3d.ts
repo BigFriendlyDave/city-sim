@@ -161,8 +161,8 @@ export function makeClocks(THREE: Three, kit: Kit, city: City): Clocks {
         // departures on the left and arrivals on the right, between the doors: for those who come in, and for those on the platforms
         for (const [title, way, k] of [['Departures', 'from', -3], ['Arrivals', 'to', 3]] as const) {
           const places = [out, back].map((to) => {
-            const wall = h.half + WALL + (to === out ? 1 : -1) * (THICK + 0.05), m = on(0, side * wall), right = { x: to.y, y: -to.x };
-            return { p: { x: m.x + right.x * k, y: m.y + right.y * k }, z: floor + BIG.foot + BIG.tall / 2, to };
+            const low = to === out && h.up, wall = low ? h.half + 2 * WALL + 0.12 : h.half + WALL + (to === out ? 1 : -1) * (THICK + 0.05), m = on(0, side * wall), right = { x: to.y, y: -to.x };
+            return { p: { x: m.x + right.x * k, y: m.y + right.y * k }, z: (low ? low.floor : floor) + BIG.foot + BIG.tall / 2, to };
           });
           board(`${title}|${h.node}`, BIG, title, false, places, (t) => nextCalls(city, h.node, way, t, BIG.lines));
         }

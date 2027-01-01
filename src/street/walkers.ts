@@ -5,7 +5,8 @@ import { bbox, dist, dot, cross, lerp, pointAtChainage, polylineLength, projectT
 import type { BBox, Vec2 } from '../core/geom';
 import { deriveSeed, makeRng } from '../core/rng';
 import type { Rng } from '../core/rng';
-import type { City, GEdge, Plot } from '../model/types';
+import type { City, GEdge, Plot, RailEdge } from '../model/types';
+import { riseAt } from './cuttings';
 import { furnitureOf, tramAlong } from './furniture';
 import type { World } from './greenery';
 import { frontNormal } from './looks';
@@ -115,7 +116,7 @@ function parksOf(w: World): Pick<Cache, 'paths' | 'parks'> {
   const paths = new Map<number, GEdge[]>(), parks: Cache['parks'] = [], seen = new Set<number>(), streets = new Set<number>();
   for (const e of w.city.roads.edges) {
     if (e.cls !== 'footpath') { streets.add(e.a); streets.add(e.b); continue; }
-    if (e.within || e.meets || e.a === e.b || (!e.bridge && [...w.rail.query(bbox(e.pts))].some((r) => !r.tunnel && !r.bridge && crossing(e.pts, r.pts)))) continue;
+    if (e.within || e.meets || e.a === e.b || (!e.bridge && [...w.rail.query(bbox(e.pts))].some((r) => levelWith(w, e.pts, r)))) continue;
     for (const n of [e.a, e.b]) { const l = paths.get(n); if (l) l.push(e); else paths.set(n, [e]); }
   }
   for (const first of paths.keys()) {
@@ -135,11 +136,22 @@ const around = (p: Vec2, r: number): BBox => ({ minX: p.x - r, minY: p.y - r, ma
 const pavementOf = (w: World, e: GEdge): number => w.reach(e) - e.width / 2;
 export const crossing = (a: Vec2[], b: Vec2[]): boolean => a.some((p, i) => i > 0 && b.some((q, k) => k > 0 && segIntersect(a[i - 1], p, b[k - 1], q) !== null));
 
+/** A railway this far over a street or a path is no crossing (m). */
+const OVERHEAD = 3.3;
+/** Whether a railway crosses a way on the level. */
+export function levelWith(w: World, pts: Vec2[], r: RailEdge): boolean {
+  if (r.tunnel || r.bridge) return false;
+  return pts.some((p, i) => i > 0 && r.pts.some((q, k) => {
+    const x = k > 0 ? segIntersect(pts[i - 1], p, r.pts[k - 1], q) : null;
+    return x !== null && riseAt(w.city, r, projectToPolyline(r.pts, x.pt).s) < OVERHEAD;
+  }));
+}
+
 /** Whether people walk along a road: it has pavements, and no railway crosses it on the level. */
 function openTo(w: World, c: Cache, e: GEdge): boolean {
   let o = c.open.get(e.id);
   if (o === undefined) {
-    o = pavementOf(w, e) > 0 && e.a !== e.b && (e.bridge || [...w.rail.query(bbox(e.pts))].every((r) => r.tunnel || r.bridge || !crossing(e.pts, r.pts)));
+    o = pavementOf(w, e) > 0 && e.a !== e.b && (e.bridge || [...w.rail.query(bbox(e.pts))].every((r) => !levelWith(w, e.pts, r)));
     c.open.set(e.id, o);
   }
   return o;

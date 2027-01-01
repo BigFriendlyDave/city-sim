@@ -53,7 +53,7 @@ export function entrance(pen: Pen, h: SceneHall, { brick, stone, glass, lead, ir
   const in2 = e.floor + 0.02;
   pen.quad(paving, [[X(-e.half), back, in2], [X(e.from), back, in2], [X(e.from), face, in2], [X(-e.half), face, in2]], flat);
   const to = face + side * 2, g = h.ramp + 0.04;
-  pen.quad(paving, [[X(-e.half), face, e.floor], [X(e.half), face, e.floor], [X(e.half), to, g], [X(-e.half), to, g]], flat);
+  pen.quad(paving, [[X(-e.half), face, in2], [X(e.half), face, in2], [X(e.half), to, g], [X(-e.half), to, g]], flat);
   for (const x of [-e.half, e.half]) pen.quad(stone, [[X(x), face, foot], [X(x), to, foot], [X(x), to, g], [X(x), face, e.floor]]);
   pen.quad(stone, [[X(-e.half), to, foot], [X(e.half), to, foot], [X(e.half), to, g], [X(-e.half), to, g]]);
 

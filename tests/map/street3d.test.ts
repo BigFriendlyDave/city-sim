@@ -5,6 +5,7 @@ import { relay } from '../../src/street/termini';
 import { sunkBy } from '../../src/street/cuttings';
 import { disposeObject, sceneToObject } from '../../src/map/street3d';
 import { dist, projectToPolyline } from '../../src/core/geom';
+import type { Vec2 } from '../../src/core/geom';
 import type { City } from '../../src/model/types';
 import { buildScene } from '../../src/street/scene';
 import type { Scene, SceneBuilding } from '../../src/street/types';
@@ -412,6 +413,16 @@ describe('station entrances', () => {
     const sign = s.markers.find((m) => m.kind === 'station' && m.text === node.station!.name)!, t = node.down!.stairs[0];
     expect(sign.below).toBe(true);
     expect(dist(sign.at, t.at)).toBeLessThan(12);
+  });
+
+  it('takes the railing and the coping round the corner where two walls of a cutting meet', () => {
+    const node = city.rail.nodes.find((n) => n.station)!, s = buildScene(city, { pos: { x: node.x, y: node.y } }, 60), { x, y } = node, verge = [{ wide: 1, z: 6 }, { wide: 1, z: 6 }];
+    const wall = (a: Vec2, b: Vec2, out: Vec2) => ({ pts: [a, b], out: [out, out], foot: [0, 0], top: [6, 6], under: false, verge });
+    const walls = [wall({ x: x - 5, y }, { x, y }, { x: 0, y: -1 }), wall({ x, y }, { x, y: y + 5 }, { x: 1, y: 0 })];
+    const draw = (list: typeof walls): THREE.Mesh => sceneToObject(THREE, { ...s, buildings: [], water: [], pits: [{ walls: list, stairs: [], awnings: [] }] }).children.find((o) => o.userData.part === 'railing') as THREE.Mesh;
+    const count = (m: THREE.Mesh): number => m.geometry.getAttribute('position').count;
+    const both = draw(walls), apart = draw([walls[0]]), other = draw([walls[1]]);
+    expect(count(both)).toBeGreaterThan(count(apart) + count(other));
   });
 
   it('turns the canopy along the track and stands its posts clear of rails, streets and paths, at every station', () => {

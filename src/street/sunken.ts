@@ -92,12 +92,22 @@ export function wallsOf(w: Land, n: RailNode): PitWall[] {
     /** Where between a place that is clear and one that is not the wall ends. */
     const edge = (good: number, bad: number): number => { for (let k = 0; k < 8; k++) { const m = (good + bad) / 2; if (clear(at(m).p, own)) good = m; else bad = m; } return good; };
     const count = Math.ceil((t1 - t0) / step);
-    let was: number | null = null, ok = false;
+    let was: number | null = null, ok = false, last = false;
     for (let k = 0; k <= count; k++) {
       const t = t0 + ((t1 - t0) * k) / count, here = clear(at(t).p, own);
       if (here && !ok && was !== null) run.push(look(edge(t, was)));
       if (!here && ok) { run.push(look(edge(was!, t))); end(); }
-      if (here) { const q = look(t); if (q.top - q.foot > LEAST || q.under) run.push(q); else end(); }
+      if (here) {
+        const q = look(t);
+        // the railing goes right up to a bridge
+        if (ok && run.length && q.under !== last) {
+          let a = was!, b = t;
+          for (let j = 0; j < 7; j++) { const m = (a + b) / 2; if (look(m).under === last) a = m; else b = m; }
+          run.push(look(a), look(b));
+        }
+        if (q.top - q.foot > LEAST || q.under) run.push(q); else end();
+        last = q.under;
+      }
       was = t; ok = here;
     }
     end();

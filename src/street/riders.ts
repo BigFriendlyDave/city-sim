@@ -10,7 +10,7 @@ import { platformFor } from './calls';
 import { clocksOf } from './clocks';
 import { furnitureOf } from './furniture';
 import type { World } from './greenery';
-import { FRONT, ROUND, WALL, frontAt, halfWide, hallPoint, laneAt, platformTop, walkAt, walkTop, yardOf } from './hall';
+import { ROUND, WALL, entranceOf, frontAt, halfWide, hallPoint, laneAt, platformTop, stairAt, walkAt, walkTop, yardOf } from './hall';
 import { nearLine } from './near';
 import { HALL_PLATFORM, PLATFORM, SLOPE, onPlatform, platformsOf } from './platforms';
 import { COPING, STAIR, spanOf, stairPoint } from './sunken';
@@ -20,7 +20,7 @@ import { KIND, besideAt, placeOn } from './running';
 import type { Service } from './running';
 import { trainServices, tramServices } from './services';
 import type { ScenePlatform } from './types';
-import { FAST, INNER, OPEN, OUTER, SLOW, armsAt, bends, besideRoad, busy, cacheOf, crossing, fromPath, laneOf, lasts, onLeft, roomBy, toDoor, trailFrom, walkersNear } from './walkers';
+import { FAST, INNER, OPEN, OUTER, SLOW, armsAt, bends, besideRoad, busy, cacheOf, fromPath, laneOf, lasts, levelWith, onLeft, roomBy, toDoor, trailFrom, walkersNear } from './walkers';
 import type { Beside, Cache, Doorstep, Now, Stop, Walker, Way } from './walkers';
 
 /** So many at the most get on, and as many off, at one call of a train at a big station or another, or of a tram; and in a shopping street so many times that. */
@@ -49,7 +49,10 @@ const PATH = 900;
 const READS = 0.6, READING = [4, 15] as const;
 /** Half as wide as somebody is, and a little more (m). */
 const SHOULDER = 0.35;
-const DOORS = [-6, 0, 6];
+/** The doors of a big station, and of a raised one. */
+const DOORS = [-6, 0, 6], ENTRANCES = [-3, 0, 3];
+/** On the stairs of a raised station people keep so far to the left of the rail in the middle (m). */
+const STAIRS = [0.45, 1.35] as const;
 /** From a tram stop nobody goes further than this; there they wait this far in from the kerb, and so far from posts and bins (m). */
 const TRAM_REACH = 210, KERB = [0.55, 0.8] as const, CLEAR = 0.6;
 
@@ -235,7 +238,7 @@ function accessTo(w: World, f: ScenePlatform, all: ScenePlatform[], way: Pick<Ac
   if (best) for (const { e, from, to } of best.legs) {
     if (e.bridge) continue;
     const pts = [pointAtChainage(e.pts, from).pt, ...bends(e, from, to, 0), pointAtChainage(e.pts, to).pt];
-    if ([...w.rail.query(bbox(pts))].some((r) => !r.tunnel && !r.bridge && crossing(pts, r.pts))) return null;
+    if ([...w.rail.query(bbox(pts))].some((r) => levelWith(w, pts, r))) return null;
   }
   return best;
 }
@@ -284,12 +287,12 @@ function atPlatform(w: World, c: Cache, b: Base, f: ScenePlatform, ways: Access[
   };
 }
 
-/** In a big station: up the slope, through the front and round the ends of the tracks. */
+/** In a big station: up the slope, or in at the doors and up the stairs, through the front and round the ends of the tracks. */
 function inHall(w: World, c: Cache, b: Base, f: ScenePlatform, node: RailNode, access: Access): Call | null {
   const { lanes, side } = node.hall!, m = lanes.length, lane = ((f.number ?? 1) - 1) >> 1, doors = doorsAt(f, b.v, b.v.stops[b.k].s, [19, 57]);
   if (!doors.length) return null;
-  const entry = side > 0 ? m : 0, goal = f.side > 0 ? lane + 1 : lane, front = side * frontAt(m), wall = side * (halfWide(m) + 2 * WALL), floor = platformTop(w.city, node, 0, side > 0 ? m - 1 : 0);
-  const far = lengthOf(access.legs) + 190 + 50 + (2 * HALL_PLATFORM + 30) * (1 + Math.abs(goal - entry));
+  const entry = side > 0 ? m : 0, goal = f.side > 0 ? lane + 1 : lane, up = node.hall!.up && entranceOf(w.city, node), front = side * frontAt(m, !!up), wall = side * (halfWide(m) + 2 * WALL), floor = platformTop(w.city, node, 0, side > 0 ? m - 1 : 0);
+  const far = lengthOf(access.legs) + 190 + 50 + (2 * HALL_PLATFORM + 30) * (1 + Math.abs(goal - entry)) + (up ? 2 * up.far : 0);
   return {
     ...b, kind: 'hall', most: RIDERS.hall, reach: far, time: far / SLOW + EARLY.hall[1] + READING[1],
     way(rng, back, late) {
@@ -299,19 +302,35 @@ function inHall(w: World, c: Cache, b: Base, f: ScenePlatform, node: RailNode, a
       const at = (x: number, y: number, z: number): void => { made.pts.push(hallPoint(node, x, y)); made.on.push(-1); made.level.push(z); };
       const last = made.pts[made.pts.length - 1], keep = (back ? -1 : 1) * rng.range(0.2, 0.8);
       made.level[made.level.length - 1] = w.surface(last);
-      const gate = hallPoint(node, 0, front + side * FRONT.ramp), d = pick(DOORS, rng) + keep, d2 = pick(DOORS, rng) + keep;
-      at(d * 0.5, front + side * FRONT.ramp, w.surface(gate) + 0.04);
-      at(d, front + side * 2, floor);
-      at(d, front - side * 0.8, floor);
-      if (!back && rng.next() < READS) {
-        // departures are to the left of the middle door, for whoever comes in
-        at(-3 * side + rng.range(-1.1, 1.1), wall + side * rng.range(2, 4), floor);
-        read = { i: made.pts.length - 1, facing: { x: node.hall!.along.y * side, y: -node.hall!.along.x * side } };
-      }
-      at(d2, wall + side * 0.9, floor);
+      const yard = yardOf(node), gate = hallPoint(node, 0, front + side * yard);
+      let x = 0, k = entry;
       const shift = keep * ISLAND.walk, walk = (k: number): number => walkAt(m, k) + (k === 0 || k === m ? shift * 0.3 : shift);
       const step = (x: number, k: number): void => at(x, walk(k), walkTop(w.city, node, x, k));
-      let x = d2, k = entry;
+      /** Whoever comes in may stop to look at the departures, to the left of the middle door. */
+      const look = (floor: number, off: readonly [number, number]): void => {
+        if (back || rng.next() >= READS) return;
+        at(-3 * side + rng.range(-1.1, 1.1), wall + side * some(rng, off), floor);
+        read = { i: made.pts.length - 1, facing: { x: node.hall!.along.y * side, y: -node.hall!.along.x * side } };
+      };
+      if (up) {
+        // through the doors and up the stairs, on the left of whoever comes the other way
+        const d = pick(ENTRANCES, rng) + keep * 0.7, mid = wall + side * (up.deep / 2 - 0.25), on = mid - up.end * (back ? -1 : 1) * some(rng, STAIRS), turn = up.from + up.rest * up.tread, out = up.end * up.way + keep;
+        at(d * 0.5, front + side * yard, w.surface(gate) + 0.04);
+        at(d, front + side * 0.3, up.floor);
+        at(d, front - side * 0.8, up.floor);
+        look(up.floor, [1.9, 3.3]);
+        for (const q of [up.from - 0.4, up.from, turn, turn + up.landing, up.top]) at(up.end * q, on, stairAt(up, q));
+        at(out, on, floor);
+        x = out;
+      } else {
+        const d = pick(DOORS, rng) + keep, d2 = pick(DOORS, rng) + keep;
+        at(d * 0.5, front + side * yard, w.surface(gate) + 0.04);
+        at(d, front + side * 2, floor);
+        at(d, front - side * 0.8, floor);
+        look(floor, [2, 4]);
+        at(d2, wall + side * 0.9, floor);
+        x = d2;
+      }
       const to = (x1: number): void => { const n = Math.max(1, Math.ceil(Math.abs(x1 - x) / 10)); for (let i = 1; i <= n; i++) step(x + ((x1 - x) * i) / n, k); x = x1; };
       step(x, k);
       while (k !== goal) {
@@ -398,7 +417,6 @@ function callsOf(w: World, c: Cache): Place[] {
       out.push({ at: node, near: PATH + 400, make: () => {
         const all = platformsOf(w, node.id), f = platformFor(all, v, v.stops[k].s), base = baseOf(v, k, node);
         if (!f) return null;
-        if (node.hall?.up) return null;
         if (node.hall) { const [way] = waysTo(node); return way ? inHall(w, c, base, f, node, { ...way, grass: [], end: 0 }) : null; }
         let l = access.get(f);
         if (!l && node.down) access.set(f, (l = stairsTo(node, all.indexOf(f))));

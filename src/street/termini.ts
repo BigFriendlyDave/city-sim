@@ -53,8 +53,8 @@ interface Curve { climb?: Climb; arm: number; end: 1 | -1; lane: number; upTo: n
 const HIGH = 7, OVER_STREET = 6.9, OVER_PATH = 3.6;
 /** It comes down over one of these lengths, no steeper than this on the whole; then it is on the ground for so long before a street (m). */
 const DOWN = [240, 200, 160, 130], DOWN_GRADE = 0.07, DOWN_CLEAR = [50, 12];
-/** Its lines may be back on their own ways further out, and the path to its doors longer and at more of an angle (m; the cosine). Half the width of its doorway (m). */
-const MOST_UP = 640, STREET_UP = 170, AHEAD_UP = 0.05, DOORWAY = 8;
+/** Its lines may be back on their own ways further out, and the path to its doors longer and at more of an angle (m; the cosine). Half the width of its doorway (m). It had better not come from nearer than the first to where two roads meet, which people may not get round: that counts as so much more. */
+const OFF_END = 3, AT_CORNER = 4, MOST_UP = 640, STREET_UP = 170, AHEAD_UP = 0.05, DOORWAY = 8;
 const BUILT = 1, ROAD = 2, WATER = 4, OTHER = 8, HALL_BUILT = 16, HOUSE = 32, STREETS = 64, SHORE = 128;
 /** What is around a station, on a fine grid: what is within its clearance of each cell. */
 class Ground {
@@ -210,7 +210,7 @@ function best(g: Ground, arm: Arm, i: number, from: Vec2, way: Vec2, end: 1 | -1
 const orders = (n: number): number[][] => (n < 2 ? [[0]] : orders(n - 1).flatMap((o) => Array.from({ length: n }, (_, k) => [...o.slice(0, k), n - 1, ...o.slice(k)])));
 
 /** Where a path from a street starts: that road, how far along it, its middle there and its kerb. */
-interface Start { edge: GEdge; s: number; mid: Vec2; kerb: Vec2 }
+interface Start { edge: GEdge; s: number; mid: Vec2; kerb: Vec2; corner?: number }
 interface Site { at: Vec2; along: Vec2; side: 1 | -1; cost: number; from?: Start; up?: boolean; stairs?: 1 | -1 }
 interface Plan extends Site { curves: Curve[]; grades?: Grade[]; z?: number }
 const lanePoint = (s: Site, n: number, lane: number, x: number): Vec2 => {
@@ -263,7 +263,7 @@ function startOf(g: Ground, streets: GEdge[], gate: Vec2, out: Vec2, raised = fa
     }
     if (!ok) continue;
     least = far;
-    best = { edge, s, mid, kerb: { x: mid.x - to.x * (reach - 0.2), y: mid.y - to.y * (reach - 0.2) } };
+    best = { ...(raised && (s < OFF_END || s > polylineLength(edge.pts) - OFF_END) ? { corner: AT_CORNER } : {}), edge, s, mid, kerb: { x: mid.x - to.x * (reach - 0.2), y: mid.y - to.y * (reach - 0.2) } };
   }
   return best;
 }
@@ -352,7 +352,7 @@ function planOf(city: City, n: RailNode, door: Vec2 | null, arms: Arm[], raised 
       }
       if (!ok) continue;
       const up = raised ? { city, z: landOf(s)[0] + HIGH } : undefined;
-      s.cost = Math.sqrt(u * u + v * v) / 20 + (s.from ? dist(gate, s.from.kerb) / 40 : 0);
+      s.cost = Math.sqrt(u * u + v * v) / 20 + (s.from ? dist(gate, s.from.kerb) / 40 + (s.from.corner ?? 0) : 0);
       for (const [i, arm] of arms.entries()) {
         let least = Infinity;
         for (const end of [1, -1] as const) least = Math.min(least, best(g, arm, i, lanePoint(s, 1, 0, end * HALL), { x: along.x * end, y: along.y * end }, end, 0, HOP, [0.35, 0.5], up)?.cost ?? Infinity);
@@ -373,7 +373,7 @@ function planOf(city: City, n: RailNode, door: Vec2 | null, arms: Arm[], raised 
       if (!slope && !raised && high - low > LEVEL) continue;
       const z = high + HIGH, up = raised ? { city, z } : undefined;
       let here: Plan | null = null;
-      const base = dist(s.at, n) / 20 + (s.from ? dist(hallPoint({ ...s.at, hall: { along: s.along } as never }, 0, s.side * (frontAt(m, raised) + ramp)), s.from.kerb) / 40 : 0);
+      const base = dist(s.at, n) / 20 + (s.from ? dist(hallPoint({ ...s.at, hall: { along: s.along } as never }, 0, s.side * (frontAt(m, raised) + ramp)), s.from.kerb) / 40 + (s.from.corner ?? 0) : 0);
       const ways = arms.map((arm, i) => Array.from({ length: m }, (_, lane) => ([1, -1] as const).map((end) => best(g, arm, i, lanePoint(s, m, lane, end * HALL), { x: s.along.x * end, y: s.along.y * end }, end, lane, HOP, [0.35, 0.5], up))));
       for (const o of order) for (let ends = 0; ends < 1 << m; ends++) {
         const curves = o.map((i, lane) => ways[i][lane][(ends >> lane) & 1]);

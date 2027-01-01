@@ -7,6 +7,9 @@ import { uncut } from '../../src/street/ground';
 import { platformsOf } from '../../src/street/platforms';
 import { decksBy, overhead } from '../../src/street/raised';
 import { entranceOf, hallGate, hallPoint, halfWide, inHall, stairAt } from '../../src/street/hall';
+import { ridersNear } from '../../src/street/riders';
+import { crossing, levelWith } from '../../src/street/walkers';
+import type { Walker } from '../../src/street/walkers';
 import { stepsFrom, viewpointAt } from '../../src/street/walk';
 import { buildScene, worldOf } from '../../src/street/scene';
 import { relay, relayTransit } from '../../src/street/termini';
@@ -110,5 +113,43 @@ describe('a station raised over the streets', () => {
     }
     for (const id of inside) expect(been.has(id)).toBe(true);
     expect(top).toBeCloseTo(finfield.hall!.up!.z + 1.05 + 1.7, 6);
+  });
+
+  it('has people on its stairs, who keep to the left, and beside every track', () => {
+    const { along, side, lanes } = finfield.hall!, e = entranceOf(city, finfield), wall = halfWide(lanes.length) + 0.7, seen = new Map<string, Walker>();
+    for (let t = 5000; t < 5900; t += 90) for (const x of ridersNear(w, finfield, 60, { t, minute: 1038, runs: false })) seen.set(x.id, x);
+    expect(seen.size).toBeGreaterThan(100);
+    const used = new Set<number>(), all = platformsOf(w, finfield.id);
+    let climbed = 0;
+    for (const { id, way: { pts, level = [], from } } of seen.values()) {
+      // those who go by tram pass it by
+      if (id.startsWith('T')) continue;
+      const board = from ? pts[pts.length - 1] : pts[0];
+      used.add(all.findIndex((f) => { const q = projectToPolyline(f.pts, board), { pt, dir } = pointAtChainage(f.pts, q.s); return q.dist < 2.2 && ((board.y - pt.y) * dir.x - (board.x - pt.x) * dir.y) * f.side > 0; }));
+      for (let i = 1; i < pts.length; i++) {
+        if (level[i] == null || level[i - 1] == null) continue;
+        const [a, b] = [i - 1, i].map((k) => { const dx = pts[k].x - finfield.x, dy = pts[k].y - finfield.y; return { x: (dx * along.x + dy * along.y) * e.end, y: (dy * along.x - dx * along.y) * side - wall }; });
+        if (Math.abs(level[i]! - level[i - 1]!) < 1) continue;
+        // up or down by the stairs and no other way
+        climbed++;
+        for (const [q, k] of [[a, i - 1], [b, i]] as const) {
+          expect(q.x).toBeGreaterThan(e.from - 0.01); expect(q.x).toBeLessThan(e.top + 0.01);
+          expect(level[k]!).toBeCloseTo(stairAt(e, q.x), 6);
+        }
+        const mid = e.deep / 2 - 0.25, up = b.x > a.x;
+        expect(Math.sign(a.y - mid)).toBe((up ? -1 : 1) * e.end * side);
+      }
+    }
+    expect(climbed).toBeGreaterThan(100);
+    // beside each pair of tracks: some lines use only one side of theirs
+    expect([...new Set([...used].map((k) => k >> 1))].sort()).toEqual([0, 1, 2]);
+  });
+
+  it('is not in the way of whoever walks along the street under it', () => {
+    const over = finfield.hall!.up!.rises.map((r) => city.rail.edges.find((e) => e.id === r.edge)!), streets = city.roads.edges.filter((r) => r.cls !== 'footpath' && !r.bridge);
+    const crossed = streets.flatMap((r) => over.filter((e) => crossing(r.pts, e.pts)).map((e) => ({ r, e })));
+    expect(crossed.length).toBeGreaterThan(0);
+    const near = crossed.filter(({ r, e }) => !levelWith(w, r.pts, e));
+    expect(near.length).toBeGreaterThan(0);
   });
 });

@@ -44,6 +44,16 @@ and the gap in the railings of sunken stations. 4. speed, full tests, review.
 - `hallWays` leads the walk in at the doors, up the stairs and along every platform, round the ends of the tracks as before.
 - The map shows the entrance building beside the roof. Nobody uses the stairs until step 3.
 
+## As built, step 3
+
+- People come in at the doors, many stop at the boards in the hall, and climb on the left of the rail (`inHall` in
+  `src/street/riders.ts`). Those who get off come down the other side. All 10 stations have them at every pair of tracks.
+- The departures and arrivals boards are in the entrance hall as well as on the platforms; the clock is over the name.
+- The path to the doors had better not come from where two roads meet (`AT_CORNER`): at one station nobody could turn off there.
+- A railway more than 3.3 m over a street no longer keeps people off it (`levelWith` in `src/street/walkers.ts`).
+- Trains reach their depots without a jump in height; nothing had to change there.
+- Sunken stations: the railing now goes right up to each bridge (it stopped up to 1 m short) and round the corner where two walls meet.
+
 ## Afterwards: ways across between platforms
 
 Asked for by the user, as a piece of work of its own after the four steps: ordinary stations with a platform on each side of the

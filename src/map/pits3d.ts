@@ -18,6 +18,9 @@ const DEEP = 0.9;
 /** A wall's pieces are no longer than this, so that the gaps for the stairs are where they should be (m). */
 const PIECE = 0.3;
 
+/** The ends of two walls this near each other are at a corner (m). */
+const MEET = 0.3;
+
 const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
 
 /** A bar from one point to another. */
@@ -62,6 +65,20 @@ function wall(to: Pens, w: PitWall, stairs: Stair[], sq: Square): void {
     }
     along += l;
   }
+}
+
+/** Where two walls meet at an angle, the coping and the railing go on round the corner. */
+function corners(to: Pens, walls: PitWall[], sq: Square): void {
+  const ends = walls.flatMap((w, k) => (w.under ? [] : [0, w.pts.length - 1].map((i) => ({ k, p: w.pts[i], out: w.out[i], top: w.top[i] }))));
+  ends.forEach((a, i) => {
+    const b = ends.find((q, j) => j > i && q.k !== a.k && Math.hypot(q.p.x - a.p.x, q.p.y - a.p.y) < MEET && Math.abs(q.top - a.top) < 0.5);
+    if (!b || a.p.x < sq.x0 || a.p.x > sq.x1 || a.p.y < sq.y0 || a.p.y > sq.y1) return;
+    const at = (q: typeof a, off: number): Vec2 => ({ x: q.p.x + q.out.x * off, y: q.p.y + q.out.y * off }), v = (q: typeof a, off: number, up: number): number => { const p = at(q, off); return to.coping.vert(p.x, p.y, q.top + up, p.x, p.y); };
+    to.coping.quad(0, v(a, 0, THICK), v(a, BACK, THICK), v(b, BACK, THICK), v(b, 0, THICK));
+    to.coping.quad(0, v(a, BACK, THICK), v(b, BACK, THICK), v(b, BACK, -0.1), v(a, BACK, -0.1));
+    for (const h of RAILS) bar(to.rail, at(a, SET), a.top + THICK + h, at(b, SET), b.top + THICK + h);
+    for (const q of [a, b]) bar(to.rail, at(q, SET), q.top + THICK, at(q, SET), q.top + THICK + RAILS[RAILS.length - 1]);
+  });
 }
 
 function stair(to: Pens, s: Stair): void {
@@ -114,6 +131,7 @@ export function pitMeshes(THREE: Three, kit: Kit, scene: Scene, sq: Square): Thr
   const to: Pens = { wall: new Builder(), coping: new Builder(), rail: new Builder(), grass: new Builder(), steps: new Builder(), roof: new Builder() };
   for (const p of scene.pits ?? []) {
     for (const w of p.walls) wall(to, w, p.stairs, sq);
+    corners(to, p.walls, sq);
     for (const s of p.stairs) if (s.at.x > sq.x0 && s.at.x < sq.x1 && s.at.y > sq.y0 && s.at.y < sq.y1) stair(to, s);
     for (const a of p.awnings) if (a.pts.every((q) => q.x > sq.x0 && q.x < sq.x1 && q.y > sq.y0 && q.y < sq.y1)) awning(to, a);
   }

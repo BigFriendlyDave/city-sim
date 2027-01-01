@@ -67,6 +67,19 @@ describe('stations below the street', () => {
     for (const f of g.fine!) expect(g.z[f.j * g.n + f.i]).toBeLessThan(f.z[0] + 0.01);
   });
 
+  it('have a railing right up to each bridge', () => {
+    let ends = 0;
+    for (const n of down) {
+      const walls = wallsOf(w, n);
+      for (const p of walls) if (!p.under) for (const k of [0, p.pts.length - 1]) {
+        if (p.top[k] - p.foot[k] < 0.6) continue;
+        ends++;
+        expect(Math.min(...walls.filter((q) => q !== p).map((q) => projectToPolyline(q.pts, p.pts[k]).dist))).toBeLessThan(0.05);
+      }
+    }
+    expect(ends).toBeGreaterThan(10);
+  });
+
   it('have walls that keep off the tracks, and stop under a bridge', () => {
     let under = 0;
     for (const n of down) for (const p of wallsOf(w, n)) {
