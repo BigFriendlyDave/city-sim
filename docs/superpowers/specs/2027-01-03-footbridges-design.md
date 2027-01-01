@@ -36,3 +36,13 @@ Not wanted: lifts, subways, moving any platform, any change to journeys or cases
 - Where the footpath into the station runs between the far stair and its platform, that stair goes down to the ground beside the path
   instead (`ground`), from where it is a short way to the slope at the platform's end.
 - Masts, and trees, keep clear of it.
+
+## As built, step 2
+
+- `src/street/access.ts` (taken out of `riders.ts`) finds the ways from the street to each platform. Where there is none to one of the
+  two, people go by the other platform and over the bridge (`over`). They keep to the left, and nobody crosses the grass under a stair.
+- `src/street/bridgeways.ts` has the way over (`overBridge`) and the viewer's ways at a station (`stationWays`): in from the path or the
+  street, along both platforms and over the bridge. `walk.ts` lays them when the viewer comes near, so that loading a city takes no longer;
+  what one can walk on does not depend on where one has been.
+- A few stations, one or two in a city, have no way in to either platform: their only path runs along or over the railway itself.
+- The arrow of a step on a stair is tilted to lie along it.

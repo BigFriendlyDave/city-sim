@@ -2,15 +2,20 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { dist, pointInPolygon, projectToPolyline } from '../../src/core/geom';
 import { generateCity } from '../../src/gen/city';
 import type { City, RailNode } from '../../src/model/types';
+import { accessesOf } from '../../src/street/access';
+import { stationWays } from '../../src/street/bridgeways';
 import { sunkBy } from '../../src/street/cuttings';
 import { bridgePoint, flightAt, footbridgeOf, underBridge } from '../../src/street/footbridges';
 import type { World } from '../../src/street/greenery';
 import { uncut } from '../../src/street/ground';
 import { heldOf } from '../../src/street/masts';
 import { onPlatform, platformsOf } from '../../src/street/platforms';
+import { ridersNear } from '../../src/street/riders';
 import { buildScene, worldOf } from '../../src/street/scene';
 import { relay, relayTransit } from '../../src/street/termini';
 import type { SceneFootbridge, ScenePlatform } from '../../src/street/types';
+import { placeLabel, stepsFrom, viewpointAt } from '../../src/street/walk';
+import { cacheOf } from '../../src/street/walkers';
 
 describe('footbridges', () => {
   let city: City, w: World, all: { n: RailNode; b: SceneFootbridge }[];
@@ -68,5 +73,61 @@ describe('footbridges', () => {
       expect(dist(b.at, n)).toBeGreaterThan(5.5);
       if (seen++ < 6) { const s = buildScene(city, { pos: b.at }, 50); for (const o of [...s.trees, ...s.lamps, ...s.benches, ...s.bins]) expect(underBridge(b, o.at, 0.2)).toBe(false); }
     }
+  });
+
+  it('bring people from the street to both platforms of nearly every station, with a bridge where only one can be come to', () => {
+    const { accessOf } = accessesOf(w, cacheOf(w)), to = all.map(({ n }) => accessOf(n));
+    expect(to.filter((l) => l.every((x) => x.length)).length).toBeGreaterThanOrEqual(all.length - 3);
+    expect(to.filter((l) => l.some((x) => x.some((a) => a.over !== undefined))).length).toBeGreaterThan(8);
+  });
+
+  it('have people going over them, on their floor and steps, on the left', () => {
+    let over = 0, up = 0;
+    for (const { n, b } of all) {
+      if (!accessesOf(w, cacheOf(w)).accessOf(n).some((x) => x.some((a) => a.over !== undefined))) continue;
+      const people = new Map([5000, 5300, 5600].flatMap((t) => ridersNear(w, n, 100, { t, minute: 1038, runs: false })).map((q) => [q.id, q]));
+      for (const { way } of people.values()) {
+        const local = way.pts.map((q) => { const x = q.x - b.at.x, y = q.y - b.at.y; return { x: x * b.along.x + y * b.along.y, y: y * b.along.x - x * b.along.y }; });
+        const level = way.level ?? [], on = level.flatMap((z, i) => (z !== null && Math.abs(z - b.deck) < 1e-6 ? [i] : []));
+        if (!on.length) continue;
+        over++;
+        expect(on.length).toBe(4);
+        const [, i, j] = on;
+        // straight across, to the left of the middle
+        expect(local[i].x).toBeCloseTo(local[j].x, 6);
+        expect(local[i].x * Math.sign(local[j].y - local[i].y)).toBeGreaterThan(0.3);
+        expect(Math.abs(local[i].x)).toBeLessThan(b.half - 0.3);
+        local.forEach((q, k) => {
+          const t = b.flights.find((f) => f.side === Math.sign(q.y))!, x = q.x * t.dir - b.half, y = q.y * t.side;
+          if (level[k] === null || y < t.y0 || y > t.y1 || x < 0 || x > t.run) return;
+          up++;
+          expect(level[k]!).toBeCloseTo(t.foot + flightAt(t, x), 1);
+          expect(y).toBeGreaterThan(t.y0 + 0.3); expect(y).toBeLessThan(t.y1 - 0.3);
+        });
+      }
+    }
+    expect(over).toBeGreaterThan(20); expect(up).toBeGreaterThan(100);
+  }, 60_000);
+
+  it('can be walked over by the viewer, from the street and back', () => {
+    for (const { n, b } of all.filter(({ n: q }) => stationWays(city, q).length).slice(0, 6)) {
+      const from = viewpointAt(city, n)!, seen = new Map([[`${from.edgeId}:${from.s.toFixed(1)}`, from]]), todo = [from];
+      for (let v = todo.shift(); v && seen.size < 900; v = todo.shift()) for (const { to } of stepsFrom(city, v)) {
+        const key = `${to.edgeId}:${to.s.toFixed(1)}`;
+        if (seen.has(key) || dist(to.pos, n) > 180) continue;
+        seen.set(key, to); todo.push(to);
+      }
+      const at = [...seen.values()];
+      for (const e of stationWays(city, n)) expect(at.some((v) => v.edgeId === e.id)).toBe(true);
+      expect(Math.max(...at.filter((v) => underBridge(b, v.pos, 0)).map((v) => v.z))).toBeGreaterThan(b.deck + 0.5);
+      const top = at.find((v) => v.z > b.deck)!;
+      expect(top ? placeLabel(city, top).street : n.station!.name).toBe(n.station!.name);
+    }
+  });
+
+  it('are the same ways whatever the viewer has seen before', () => {
+    const fresh = { ...city }, { n } = all[all.length - 1];
+    expect(stepsFrom(fresh, viewpointAt(fresh, n)!)).toEqual(stepsFrom(city, viewpointAt(city, n)!));
+    expect(viewpointAt(fresh, all[0].b.at)).toEqual(viewpointAt(city, all[0].b.at));
   });
 });

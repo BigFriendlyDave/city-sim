@@ -3,6 +3,7 @@ import type { Vec2 } from '../core/geom';
 import { datan2, dcos, dsin } from '../core/dmath';
 import { SpatialGrid } from '../core/spatial';
 import type { City, GEdge, Plot } from '../model/types';
+import { stationWays } from './bridgeways';
 import { deckAt } from './deck';
 import { ground } from './ground';
 import { passagesOf, type Inside } from './passages';
@@ -20,6 +21,8 @@ const DOOR_AHEAD = 8, DOOR_SNAP = 30;
 /** Open-ground standing points, metres in front of the door, best first. */
 const OPEN_BACK = [12, 9, 6, 3];
 const CELL = 100;
+/** No way at a station goes further from its middle than this (m). */
+const STATION = 160;
 const TWO_PI = 2 * Math.PI;
 
 interface EdgeInfo { e: GEdge; cum: number[]; len: number }
@@ -33,8 +36,40 @@ interface Ctx {
   joints: Map<number, { s: number; path: EdgeInfo; gap: number }[]>;
   streetName: Map<string, string>;
   plotGrid: SpatialGrid<Plot> | null;
+  /** The stations whose ways over their footbridges are laid: those the viewer has come near to. */
+  stations: Set<number>;
 }
 const cache = new WeakMap<City, Ctx>();
+
+function lay({ grid, edges, atNode }: Pick<Ctx, 'grid' | 'edges' | 'atNode'>, e: GEdge): EdgeInfo {
+  const cum = [0];
+  for (let i = 1; i < e.pts.length; i++) cum.push(cum[i - 1] + dist(e.pts[i - 1], e.pts[i]));
+  const info: EdgeInfo = { e, cum, len: cum[cum.length - 1] };
+  edges.set(e.id, info);
+  for (let i = 1; i < e.pts.length; i++) {
+    const a = e.pts[i - 1], b = e.pts[i];
+    grid.insert({ info, i }, { minX: Math.min(a.x, b.x), minY: Math.min(a.y, b.y), maxX: Math.max(a.x, b.x), maxY: Math.max(a.y, b.y) });
+  }
+  for (const n of e.a === e.b ? [e.a] : [e.a, e.b]) {
+    const l = atNode.get(n);
+    if (l) l.push(e.id); else atNode.set(n, [e.id]);
+  }
+  return info;
+}
+function meet({ edges, joints }: Pick<Ctx, 'edges' | 'joints'>, path: EdgeInfo): void {
+  const { meets } = path.e, on = meets && edges.get(meets.edge);
+  if (!on) return;
+  const j = { s: meets.s, path, gap: dist(path.e.pts[0], pointAtChainage(on.e.pts, meets.s).pt) }, l = joints.get(meets.edge);
+  if (l) l.push(j); else joints.set(meets.edge, [j]);
+}
+/** Lays the ways of the stations within `r` of a point; what is near there is then the same however one came. */
+function stationsBy(ctx: Ctx, city: City, p: Vec2, r: number): void {
+  for (const n of city.rail.nodes) {
+    if (!n.station || n.station.underground || n.hall || ctx.stations.has(n.id) || dist(n, p) > r + STATION) continue;
+    ctx.stations.add(n.id);
+    for (const path of stationWays(city, n).map((e) => lay(ctx, e))) meet(ctx, path);
+  }
+}
 
 function ctxOf(city: City): Ctx {
   let c = cache.get(city);
@@ -44,29 +79,11 @@ function ctxOf(city: City): Ctx {
   const atNode = new Map<number, number[]>();
   const joints: Ctx['joints'] = new Map();
   const edgeList = [...city.roads.edges].sort((p, q) => p.id - q.id);
-  for (const e of edgeList) {
-    const cum = [0];
-    for (let i = 1; i < e.pts.length; i++) cum.push(cum[i - 1] + dist(e.pts[i - 1], e.pts[i]));
-    const info: EdgeInfo = { e, cum, len: cum[cum.length - 1] };
-    edges.set(e.id, info);
-    for (let i = 1; i < e.pts.length; i++) {
-      const a = e.pts[i - 1], b = e.pts[i];
-      grid.insert({ info, i }, { minX: Math.min(a.x, b.x), minY: Math.min(a.y, b.y), maxX: Math.max(a.x, b.x), maxY: Math.max(a.y, b.y) });
-    }
-    for (const n of e.a === e.b ? [e.a] : [e.a, e.b]) {
-      const l = atNode.get(n);
-      if (l) l.push(e.id); else atNode.set(n, [e.id]);
-    }
-  }
-  for (const path of edges.values()) {
-    const { meets } = path.e, on = meets && edges.get(meets.edge);
-    if (!on) continue;
-    const j = { s: meets.s, path, gap: dist(path.e.pts[0], pointAtChainage(on.e.pts, meets.s).pt) }, l = joints.get(meets.edge);
-    if (l) l.push(j); else joints.set(meets.edge, [j]);
-  }
+  for (const e of edgeList) lay({ grid, edges, atNode }, e);
+  for (const path of edges.values()) meet({ edges, joints }, path);
   const streetName = new Map<string, string>();
   for (const s of city.streets) streetName.set(s.id, s.name);
-  c = { grid, edges, atNode, joints, streetName, plotGrid: null };
+  c = { grid, edges, atNode, joints, streetName, plotGrid: null, stations: new Set() };
   cache.set(city, c);
   return c;
 }
@@ -125,6 +142,7 @@ function nearest(ctx: Ctx, p: Vec2, maxDist: number, accept?: (e: GEdge) => bool
 /** Eye on the nearest road point within maxDist (default 150 m) of p, facing along the edge (a to b); null if none. */
 export function viewpointAt(city: City, p: Vec2, maxDist: number = SNAP_DIST): Viewpoint | null {
   const ctx = ctxOf(city);
+  stationsBy(ctx, city, p, maxDist);
   const h = nearest(ctx, p, maxDist);
   return h ? makeOutside(city, h.info, h.s, 1) : null;
 }
@@ -221,6 +239,7 @@ const turn = (h: number): number => (h < 0 ? h + TWO_PI : h);
 /** The steps (about 10 m) available from a viewpoint, ordered by heading then edge then chainage. Never leaves the road graph. */
 export function stepsFrom(city: City, vp: Viewpoint): Step[] {
   const ctx = ctxOf(city);
+  stationsBy(ctx, city, vp.pos, STEP_LENGTH);
   const info = ctx.edges.get(vp.edgeId);
   if (!info) return [];
   if (vp.open) {

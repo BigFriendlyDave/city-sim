@@ -6,8 +6,12 @@ import type { BBox, Vec2 } from '../core/geom';
 import { deriveSeed, makeRng } from '../core/rng';
 import type { Rng } from '../core/rng';
 import type { City, GEdge, RailNode, Stair } from '../model/types';
+import { OVER_GRASS, PATH, SLOPE_OFF, accessesOf, onto } from './access';
+import type { Access, Leg } from './access';
+import { overBridge, turnOf } from './bridgeways';
 import { platformFor } from './calls';
 import { clocksOf } from './clocks';
+import { footbridgeOf } from './footbridges';
 import { furnitureOf } from './furniture';
 import type { World } from './greenery';
 import { ROUND, WALL, entranceOf, frontAt, halfWide, hallPoint, laneAt, platformTop, stairAt, walkAt, walkTop, yardOf } from './hall';
@@ -19,7 +23,7 @@ import { signOf, spansOf, stopPostOf } from './poles';
 import { KIND, besideAt, placeOn } from './running';
 import type { Service } from './running';
 import { trainServices, tramServices } from './services';
-import type { ScenePlatform } from './types';
+import type { SceneFootbridge, ScenePlatform } from './types';
 import { FAST, INNER, OPEN, OUTER, SLOW, armsAt, bends, besideRoad, busy, cacheOf, fromPath, laneOf, lasts, levelWith, onLeft, roomBy, toDoor, trailFrom, walkersNear } from './walkers';
 import type { Beside, Cache, Doorstep, Now, Stop, Walker, Way } from './walkers';
 
@@ -39,20 +43,14 @@ const WALK = 4.85, WAIT = [5.65, 5.9] as const, BY_TRAIN = 4.2, INSIDE = 1.85;
 const ISLAND = { walk: 0.45, wait: [4.75, 5.2] as const };
 /** Nobody waits this near to the middle of a board on posts (m). */
 const BOARD = 2.3;
-/** They go up the slope of a platform this far from the line, clear of the canopy's posts (m). */
-const SLOPE_OFF = 5.65;
-/** From the path to a platform they keep so far from the line (m), and go no further over the grass than the second; or than the last, from a street. */
-const FROM_LINE = 4.5, OVER_GRASS = 60, NO_PATH = 55;
-/** No path to a station is longer than this (m). */
-const PATH = 900;
 /** Who comes into a big station looks at the board this often, for so long (s). */
 const READS = 0.6, READING = [4, 15] as const;
 /** Half as wide as somebody is, and a little more (m). */
 const SHOULDER = 0.35;
 /** The doors of a big station, and of a raised one. */
 const DOORS = [-6, 0, 6], ENTRANCES = [-3, 0, 3];
-/** On the stairs of a raised station people keep so far to the left of the rail in the middle (m). */
-const STAIRS = [0.45, 1.35] as const;
+/** On the stairs of a raised station, and of a footbridge, people keep so far to the left of the rail in the middle (m). */
+const STAIRS = [0.45, 1.35] as const, NARROW = [0.38, 0.66] as const;
 /** From a tram stop nobody goes further than this; there they wait this far in from the kerb, and so far from posts and bins (m). */
 const TRAM_REACH = 210, KERB = [0.55, 0.8] as const, CLEAR = 0.6;
 
@@ -60,13 +58,6 @@ const around = (p: Vec2, r: number): BBox => ({ minX: p.x - r, minY: p.y - r, ma
 const some = (rng: Rng, [a, b]: readonly [number, number]): number => rng.range(a, b);
 const pick = <T>(l: readonly T[], rng: Rng): T => l[Math.floor(rng.next() * l.length)];
 
-/** A road of a path to a station, from so far along to so far. */
-interface Leg { e: GEdge; from: number; to: number }
-/**
- * The path to a station, from the street on: its roads, each from so far along to so far; where it comes from the street; and
- * the way over the grass from there to the foot of the platform's slope, and at which end of it that is; or the `stair` down from there to a platform below the street.
- */
-interface Access { legs: Leg[]; street: { node: number; path: GEdge } | { edge: GEdge; s: number; side: 1 | -1 }; grass: Vec2[]; end: 0 | 1; stair?: Stair }
 /** A train or tram's call: who gets on and off there, by what, and where its doors are. */
 interface Call {
   key: string; v: Service; k: number; at: Vec2; kind: keyof typeof RIDERS; most: number; on: boolean; off: boolean;
@@ -84,29 +75,6 @@ interface Made { pts: Vec2[]; on: number[]; level: (number | null)[]; door: Door
 interface Place { at: Vec2; near: number; call?: Call | null; make(): Call | null }
 interface Riders { transit: City['transit']; calls: Place[]; people: Map<string, Walker | null>; many: Map<string, { id: string; on: boolean; if: number }[]> }
 const caches = new WeakMap<City, Riders>();
-
-/** The paths from a place to the nearest street, the way one goes from the street; null if there is none. */
-function pathTo(w: World, c: Cache, first: GEdge, start: number, paths: Map<number, GEdge[]>): Pick<Access, 'legs' | 'street'> | null {
-  const back: Leg[] = [], seen = new Set<number>([start]), todo: { e: GEdge; node: number; gone: number; legs: Leg[] }[] = [];
-  const add = (e: GEdge, from: number, gone: number, legs: Leg[]): void => {
-    const total = polylineLength(e.pts), ahead = e.a === from, node = ahead ? e.b : e.a;
-    if (gone + total <= PATH && !seen.has(node)) todo.push({ e, node, gone: gone + total, legs: [{ e, from: ahead ? total : 0, to: ahead ? 0 : total }, ...legs] });
-  };
-  add(first, start, 0, back);
-  while (todo.length) {
-    todo.sort((a, b) => a.gone - b.gone || a.e.id - b.e.id);
-    const { e, node, gone, legs } = todo.shift()!;
-    if (seen.has(node)) continue;
-    seen.add(node);
-    if (e.meets && node === e.a) {
-      const edge = c.edges.get(e.meets.edge)!;
-      return { legs, street: { edge, s: e.meets.s, side: projectToPolyline(edge.pts, e.pts[e.pts.length - 1]).side === 1 ? -1 : 1 } };
-    }
-    if (c.at.has(node) && armsAt(w, c, node)?.length) return { legs, street: { node, path: e } };
-    for (const o of paths.get(node) ?? []) if (o !== e) add(o, node, gone, legs);
-  }
-  return null;
-}
 
 /** From the pavement beside a road to a door, or null. */
 function fromKerb(w: World, c: Cache, e: GEdge, side: 1 | -1, s: number, back: boolean, late: boolean, rng: Rng): { t: ReturnType<typeof trailFrom>; to: Doorstep; left: boolean } | null {
@@ -148,14 +116,6 @@ function wayIn(w: World, c: Cache, { legs, street }: Access, back: boolean, late
   return { pts, on, level: pts.map(() => null), door: from.to, left: from.left };
 }
 
-/** A point beside a platform's line, so far along and `off` from it, and how high the platform is there. */
-function onto(f: ScenePlatform, s: number, off: number): { at: Vec2; z: number; dir: Vec2 } {
-  const { pt, dir } = pointAtChainage(f.pts, s);
-  let i = 1, gone = 0;
-  while (i + 1 < f.pts.length && gone + dist(f.pts[i - 1], f.pts[i]) < s) { gone += dist(f.pts[i - 1], f.pts[i]); i++; }
-  const t = Math.max(0, Math.min(1, (s - gone) / (dist(f.pts[i - 1], f.pts[i]) || 1))), o = f.side * off;
-  return { at: { x: pt.x - dir.y * o, y: pt.y + dir.x * o }, z: f.z[i - 1] + (f.z[i] - f.z[i - 1]) * t + PLATFORM.top, dir };
-}
 /** Towards the track from a platform. */
 const toTrack = (f: ScenePlatform, dir: Vec2): Vec2 => ({ x: dir.y * f.side, y: -dir.x * f.side });
 
@@ -170,88 +130,15 @@ function doorsAt(f: ScenePlatform, v: Service, s: number, boards: number[], stai
   });
 }
 
-/** The ends of a platform, and the ways over the grass to each that are clear. */
-function endsOf(w: World, f: ScenePlatform, all: ScenePlatform[]): { ends: { end: 0 | 1; foot: Vec2; ways: Vec2[][] }[]; clear(pts: Vec2[]): boolean } {
-  const long = polylineLength(f.pts), ends = ([0, 1] as const).map((end) => {
-    const top = onto(f, end ? long : 0, SLOPE_OFF), out = end ? 1 : -1;
-    const before = (d: number): Vec2 => ({ x: top.at.x + top.dir.x * out * (SLOPE + d), y: top.at.y + top.dir.y * out * (SLOPE + d) });
-    return { end, foot: before(0.3), ways: [[before(0.3)], [before(5), before(0.3)], [before(10), before(0.3)]] };
-  });
-  const [p0, p1] = ends.map((e) => e.foot), far = OVER_GRASS + 20, wet = w.city.water.filter((b) => { const o = bbox(b.polygon); return [p0, p1].some((p) => p.x > o.minX - far && p.x < o.maxX + far && p.y > o.minY - far && p.y < o.maxY + far); });
-  const free = (a: Vec2, b: Vec2, last: boolean): boolean => {
-    const n = Math.ceil(dist(a, b));
-    for (let k = 0; k <= n; k++) {
-      const p = lerp(a, b, n ? k / n : 0);
-      for (const r of w.rail.query(around(p, FROM_LINE))) if (!r.tunnel && nearLine(r.pts, p, FROM_LINE)) return false;
-      if (all.some((o) => onPlatform(o, p, 0.2)) && !(last && k === n)) return false;
-      for (const q of w.plots.query(around(p, 0.6))) if (pointInPolygon(p, q.footprint) || projectToPolyline([...q.footprint, q.footprint[0]], p).dist < 0.5) return false;
-      for (const r of w.roads.query(around(p, 10))) if (r.cls !== 'footpath' && nearLine(r.pts, p, r.width / 2)) return false;
-      if (wet.some((b) => pointInPolygon(p, b.polygon))) return false;
-    }
-    return true;
-  };
-  // what cannot be come to at all is left out at once
-  const open = ends.flatMap((e) => { const ways = e.ways.filter((x) => x.length === 1 ? free(e.foot, e.foot, true) : free(x[0], x[1], true)); return ways.length ? [{ ...e, ways }] : []; });
-  return { ends: open, clear: (pts) => pts.every((q, k) => k === 0 || free(pts[k - 1], q, k === pts.length - 1)) };
-}
-
-/** From the pavement of a street close by, where no path leads to a platform; none if there is no such street. */
-function accessFrom(w: World, c: Cache, f: ScenePlatform, all: ScenePlatform[]): Access[] {
-  const { ends, clear } = endsOf(w, f, all);
-  let best: Access | null = null, least = Infinity;
-  for (const { end, foot, ways } of ends) for (const e of w.roads.query(around(foot, NO_PATH))) {
-    if (e.streetId === undefined || e.bridge) continue;
-    const total = polylineLength(e.pts);
-    for (const side of [1, -1] as const) for (let s = 8; s < total - 8; s += 4) {
-      const p = besideRoad(e, s, side * w.reach(e));
-      if (dist(p, foot) > NO_PATH || dist(p, foot) >= least || !roomBy(w, c, e, side)) continue;
-      const grass = ways.find((x) => clear([p, ...x]));
-      if (grass) { best = { legs: [], street: { edge: e, s, side }, grass, end }; least = dist(p, foot); }
-    }
-  }
-  return best ? [best] : [];
-}
-
-/** Over the grass from a path to one of the ends of a platform: the shortest way that is clear; null if there is none. */
-function accessTo(w: World, f: ScenePlatform, all: ScenePlatform[], way: Pick<Access, 'legs' | 'street'>): Access | null {
-  const { ends, clear } = endsOf(w, f, all), total = way.legs.reduce((n, l) => n + Math.abs(l.to - l.from), 0);
-  let best: Access | null = null, least = Infinity, left = 0;
-  // back along the path from the station
-  for (let i = way.legs.length - 1; i >= 0 && left < 160; i--) {
-    const l = way.legs[i], dir = l.to > l.from ? 1 : -1, len = Math.abs(l.to - l.from);
-    for (let x = 0; x < len - 2; x += 2) {
-      const s = l.to - dir * x, p = pointAtChainage(l.e.pts, s).pt;
-      for (const { end, foot, ways } of ends) {
-        // straight there, or round the end of the line
-        if (dist(p, foot) > OVER_GRASS || total - left - x + dist(p, foot) * 1.2 >= least) continue;
-        for (const grass of ways) {
-          const pts = [p, ...grass], d = pts.reduce((n, q, k) => n + (k ? dist(pts[k - 1], q) : 0), 0), length = total - left - x + d * 1.2 + (end ? 15 : 0);
-          if (length >= least || !clear(pts)) continue;
-          best = { legs: [...way.legs.slice(0, i), { ...l, to: s }], street: way.street, grass, end };
-          least = length;
-        }
-      }
-    }
-    left += len;
-  }
-  // nor may the path itself cross a railway on the level
-  if (best) for (const { e, from, to } of best.legs) {
-    if (e.bridge) continue;
-    const pts = [pointAtChainage(e.pts, from).pt, ...bends(e, from, to, 0), pointAtChainage(e.pts, to).pt];
-    if ([...w.rail.query(bbox(pts))].some((r) => levelWith(w, pts, r))) return null;
-  }
-  return best;
-}
-
 type Base = Omit<Call, 'way' | 'reach' | 'time' | 'kind' | 'most'>;
 const lengthOf = (legs: Leg[]): number => legs.reduce((n, l) => n + Math.abs(l.to - l.from), 0);
 
 /** At a station with a platform beside the line each way. */
-function atPlatform(w: World, c: Cache, b: Base, f: ScenePlatform, ways: Access[], stairs: Stair[] = []): Call | null {
+function atPlatform(w: World, c: Cache, b: Base, f: ScenePlatform, ways: Access[], all: ScenePlatform[], bridge: SceneFootbridge | null, stairs: Stair[] = []): Call | null {
   const s = b.v.stops[b.k].s, long = polylineLength(f.pts), at = (i: number): number => projectToPolyline(f.pts, f.pts[i]).s;
-  const n = f.pts.length, doors = doorsAt(f, b.v, s, [at(Math.floor(n / 2)), at(Math.max(1, Math.round((n - 1) * 0.25)))], stairs.map(spanOf));
+  const n = f.pts.length, doors = doorsAt(f, b.v, s, [at(Math.floor(n / 2)), at(Math.max(1, Math.round((n - 1) * 0.25)))], [...stairs.map(spanOf), ...(bridge ? turnOf(bridge, f) : [])]);
   if (!doors.length || !ways.length) return null;
-  const far = Math.max(...ways.map((a) => lengthOf(a.legs))) + OVER_GRASS + long + 190;
+  const far = Math.max(...ways.map((a) => lengthOf(a.legs) + (a.over === undefined ? 0 : 200))) + OVER_GRASS + long + 190;
   return {
     ...b, kind: 'rail', most: RIDERS.rail, reach: far, time: far / SLOW + EARLY.rail[1],
     way(rng, back, late) {
@@ -259,9 +146,9 @@ function atPlatform(w: World, c: Cache, b: Base, f: ScenePlatform, ways: Access[
       if (!m) return null;
       const add = (p: Vec2, z: number): void => { m.pts.push(p); m.on.push(-1); m.level.push(z); };
       let last = m.pts[m.pts.length - 1];
-      const top = a.end ? long : 0;
+      const top = a.end ? long : 0, over = a.over === undefined || !bridge ? null : overBridge(w, bridge, all[a.over], f, a.end, WALK, (back ? -1 : 1) * some(rng, NARROW));
       const t = a.stair, up = (x: number, off: number): void => { const o = onto(f, x, off); add(o.at, o.z); }, lane = WALK + rng.range(-0.1, 0.1), goal = back ? door : spot;
-      let begin = top + (a.end ? -1 : 1) * 2.5;
+      let begin = over ? over.s : top + (a.end ? -1 : 1) * 2.5;
       if (t) {
         // over the landing and down, keeping to the left of whoever comes the other way
         m.level[m.level.length - 1] = uncut(w.city, last);
@@ -273,8 +160,9 @@ function atPlatform(w: World, c: Cache, b: Base, f: ScenePlatform, ways: Access[
         begin = t.s + (t.end ? -1 : 1) * (foot + 1);
       } else m.level[m.level.length - 1] = w.surface(last);
       for (const q of a.grass) { const steps = Math.ceil(dist(last, q) / 3); for (let k = 1; k <= steps; k++) { const p = lerp(last, q, k / steps); add(p, w.surface(p)); } last = q; }
-      const dir = t ? Math.sign(goal - begin) || 1 : a.end ? -1 : 1;
-      if (!t) up(top, SLOPE_OFF);
+      const dir = t || over ? Math.sign(goal - begin) || 1 : a.end ? -1 : 1;
+      if (over) for (const q of over.way) add(q.at, q.z);
+      else if (!t) up(top, SLOPE_OFF);
       // along it, and round its bends
       if ((goal - begin) * dir > 0) for (let x = begin; (goal - x) * dir > 2; x += dir * 5) up(x, lane);
       const wait = { i: m.pts.length, facing: toTrack(f, pointAtChainage(f.pts, goal).dir) };
@@ -385,24 +273,8 @@ function atStop(w: World, c: Cache, b: Base, stop: { id: string; at: Vec2 }): Ca
 
 /** Every call of a train or tram at which people can get on or off. */
 function callsOf(w: World, c: Cache): Place[] {
-  const { city } = w, out: Place[] = [], stops = new Map(city.transit!.stops.map((s) => [s.id, s])), paths = new Map<number, GEdge[]>();
-  for (const e of city.roads.edges) if (e.cls === 'footpath' && !e.within && e.a !== e.b) for (const n of [e.a, e.b]) { const l = paths.get(n); if (l) l.push(e); else paths.set(n, [e]); }
-  const ends = [...paths].map(([id, l]) => ({ id, at: l[0].a === id ? l[0].pts[0] : l[0].pts[l[0].pts.length - 1] }));
-  const nodes = new Map(city.rail.nodes.map((n) => [n.id, n])), ways = new Map<number, Pick<Access, 'legs' | 'street'>[]>(), access = new Map<ScenePlatform, Access[]>();
-  const waysTo = (n: RailNode): Pick<Access, 'legs' | 'street'>[] => {
-    let l = ways.get(n.id);
-    if (!l) {
-      const at = n.hall ? hallPoint(n, 0, n.hall.side * (frontAt(n.hall.lanes.length, !!n.hall.up) + yardOf(n))) : n;
-      l = ends.filter((x) => dist(x.at, at) < 0.5).flatMap(({ id }) => paths.get(id)!.flatMap((e) => pathTo(w, c, e, id, paths) ?? []));
-      ways.set(n.id, l);
-    }
-    return l;
-  };
-  /** Down to a platform below the street by its stair, from the end of the path to that. */
-  const stairsTo = (n: RailNode, platform: number): Access[] => n.down!.stairs.filter((t) => t.platform === platform).flatMap((stair) => {
-    const top = stairPoint(stair, STAIR.landing / 2, STAIR.over), e = city.roads.edges.find((x) => x.to === n.id && !x.within && dist(x.pts[x.pts.length - 1], top) < 0.5), way = e && pathTo(w, c, e, e.b, paths);
-    return way ? [{ ...way, grass: [], end: stair.end, stair }] : [];
-  });
+  const { city } = w, out: Place[] = [], stops = new Map(city.transit!.stops.map((s) => [s.id, s]));
+  const nodes = new Map(city.rail.nodes.map((n) => [n.id, n])), { waysTo, accessOf } = accessesOf(w, c);
   const baseOf = (v: Service, k: number, at: Vec2): Base => {
     const { from, till } = v.stops[k], last = v.stops.length - 1;
     return { key: `${v.id}${k}`, v, k, at, on: k < last, off: k > 0, came: from, from: k === 0 && v.begins ? till - STOOD : from, till };
@@ -418,13 +290,8 @@ function callsOf(w: World, c: Cache): Place[] {
         const all = platformsOf(w, node.id), f = platformFor(all, v, v.stops[k].s), base = baseOf(v, k, node);
         if (!f) return null;
         if (node.hall) { const [way] = waysTo(node); return way ? inHall(w, c, base, f, node, { ...way, grass: [], end: 0 }) : null; }
-        let l = access.get(f);
-        if (!l && node.down) access.set(f, (l = stairsTo(node, all.indexOf(f))));
-        if (!l) {
-          l = waysTo(node).flatMap((way) => accessTo(w, f, all, way) ?? []);
-          access.set(f, (l = l.length ? l : accessFrom(w, c, f, all)));
-        }
-        return atPlatform(w, c, base, f, l, node.down?.stairs.filter((t) => t.platform === all.indexOf(f)));
+        const mine = all.indexOf(f);
+        return atPlatform(w, c, base, f, accessOf(node)[mine], all, footbridgeOf(w, node), node.down?.stairs.filter((t) => t.platform === mine));
       } });
     });
   }

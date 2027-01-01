@@ -180,6 +180,12 @@ export function footbridgeOf(w: World, n: RailNode): SceneFootbridge | null {
   return b;
 }
 
+/** Whether p is where a stair of the bridge stands, or within r of that. */
+export const inStair = (b: SceneFootbridge, p: Vec2, r: number): boolean => b.flights.some((t) => {
+  const dx = p.x - b.at.x, dy = p.y - b.at.y, x = (dx * b.along.x + dy * b.along.y) * t.dir, y = (dy * b.along.x - dx * b.along.y) * t.side;
+  return y > t.y0 - r && y < t.y1 + r && x > -b.half - r && x < b.half + t.till + r;
+});
+
 /** Whether p is under a footbridge or its stairs, where they stand, or within r of that. */
 export function underBridge(b: SceneFootbridge, p: Vec2, r: number): boolean {
   const dx = p.x - b.at.x, dy = p.y - b.at.y, x = dx * b.along.x + dy * b.along.y, y = dy * b.along.x - dx * b.along.y;

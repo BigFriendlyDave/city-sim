@@ -3,6 +3,7 @@
 // three is loaded with a dynamic import, so the map's first load does not carry it.
 import type * as ThreeNs from 'three';
 import type { City } from '../model/types';
+import { dist } from '../core/geom';
 import type { Vec2 } from '../core/geom';
 import type { SceneCar, Step, Viewpoint } from '../street/types';
 import { angleBetween, keyStep, placeLabel, stepsFrom, whereabouts } from '../street/walk';
@@ -29,6 +30,8 @@ const TURN_PER_PX = 0.005;
 const KEY_TURN = Math.PI / 36;
 /** The arrow sits this far ahead on the road (a step is 10 m). */
 const ARROW_AHEAD = 6;
+/** Where a step goes up or down by more than this, its arrow is tilted. */
+const STEEP = 0.15;
 /** A click this close (CSS px) to an arrow's centre takes that step. */
 const ARROW_PICK_PX = 60;
 
@@ -447,6 +450,9 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
         const m = new THREE.Mesh(arrowGeo, arrowMat);
         m.position.set(cur.pos.x + Math.cos(s.heading) * ARROW_AHEAD, arrowHeight(city, sc.ground, cur, s, ARROW_AHEAD), cur.pos.y + Math.sin(s.heading) * ARROW_AHEAD);
         m.rotation.y = -s.heading; // local +X (the arrow's tip) to (cos h, 0, sin h)
+        // on a stair it lies along that: flat, it would be at the eye's own height there, and not seen
+        const far = dist(cur.pos, s.to.pos), slope = cur.open || far < 1 ? 0 : (s.to.z - cur.z) / far;
+        if (Math.abs(slope) > STEEP && Math.abs(slope) < 1) m.rotation.z = Math.atan(slope);
         m.renderOrder = 2;
         scene3.add(m);
         return m;

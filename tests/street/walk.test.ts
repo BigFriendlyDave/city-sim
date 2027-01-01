@@ -133,6 +133,8 @@ describe.each([0, 1])('street walk (city %i)', (k) => {
     for (const e of c.roads.edges) {
       if (tested >= 40) break;
       if (e.a === e.b || len(e) < 25) continue;
+      // from the paths to the stations one goes on over the footbridges
+      if (c.rail.nodes.some((n) => n.station && e.pts.some((p) => dist(p, n) < 90))) continue;
       const ends: [number, number][] = [];
       if (deg.get(e.b) === 1) ends.push([e.b, len(e) - 3]);
       if (deg.get(e.a) === 1) ends.push([e.a, 3]);
