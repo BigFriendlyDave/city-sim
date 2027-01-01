@@ -12,7 +12,9 @@ import { nearFirst, parkedCars, type Parked } from './parked';
 import { makeClocks } from './clocks3d';
 import type { Clocks } from './clocks3d';
 import { makeTrams } from './trams3d';
+import type { Now } from '../street/walkers';
 import { makeWalkers } from './walkers3d';
+import type { Walkers } from './walkers3d';
 import { disposeObject, replaceCars, sceneToObject } from './street3d';
 import { makeKit, makeSky } from './textures';
 import { SUN, makeLight } from './light';
@@ -68,11 +70,11 @@ interface DebugView {
   cars(): { id: string; at: Vec2; x: number; y: number; visible: boolean; words: string; plate: string }[];
   /** Whether what stands in every space in view is known. */
   parked(): 'known' | 'asking';
-  /** The trams and trains drawn, and a way to hold them at a time (s), or let them run again (null). */
+  /** The trams and trains drawn, and a way to hold them at a time (s), and people at a minute of the day, or let them run again (null). */
   trams(): { id: string; at: Vec2; solid: number }[];
-  holdTrams(t: number | null): void;
+  holdTrams(t: number | null, minute?: number): void;
   /** The people drawn, who go by the same time. */
-  walkers(): { id: string; at: Vec2; z: number }[];
+  walkers(): ReturnType<Walkers['shown']>;
   /** The clocks' faces, and what the station boards say. */
   clocks(): ReturnType<Clocks['shown']>;
   /** What the GPU holds, and how many textures the kit says there should be. */
@@ -245,12 +247,19 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
     };
     retell = () => { if (!closed && tell()) schedule(); };
     const telling = window.setInterval(() => retell(), CLOCK_LOOK);
+    /** By how much the minute of the day here is ahead of the trams' time, which people go by; a test may set the minute. */
+    const ahead = new Date().getHours() * 60 + new Date().getMinutes() + new Date().getSeconds() / 60 - performance.now() / 60000;
+    let minuteHeld: number | null = null;
+    const nowFor = (t: number): Now => {
+      const told = minuteHeld ?? desk?.clock()?.minute;
+      return told === undefined ? { t, minute: ahead + t / 60, runs: true } : { t, minute: told, runs: false };
+    };
     let drawnAt = 0, tick = 0;
     /** Puts everything that moves where it is now. */
     const placeAll = (): void => {
       const t = tramTime(), eye = { x: camera.position.x, y: camera.position.z, z: camera.position.y };
       trams.place(t, eye);
-      walkers.place(t, eye, still);
+      walkers.place(nowFor(t), eye, still);
     };
     /** Goes on drawing while a tram or anybody walking is in view, and otherwise looks now and then whether one has come. */
     const runTrams = (): void => {
@@ -385,7 +394,7 @@ export function openStreetView(city: City, vp: Viewpoint, onClose: (at: Vec2) =>
       schedule();
     };
 
-    const holdTrams = (t: number | null): void => { held = t; schedule(); };
+    const holdTrams = (t: number | null, minute: number | null = null): void => { held = t; minuteHeld = minute; schedule(); };
     /** Whether something other than the trams asks for a new picture. */
     let asked = false;
     const render = (): void => {

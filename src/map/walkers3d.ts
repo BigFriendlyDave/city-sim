@@ -7,19 +7,21 @@ import { makeRng } from '../core/rng';
 import type { City } from '../model/types';
 import { heightOn, worldOf } from '../street/scene';
 import type { Scene, SceneRoad } from '../street/types';
-import { along, walkersNear } from '../street/walkers';
-import type { Doorstep, Walker } from '../street/walkers';
+import { along, progress, walkersNear } from '../street/walkers';
+import type { Doorstep, Now, Walker } from '../street/walkers';
 import { SUN } from './light';
 import type { Three } from './street3d';
 
 /** People are drawn within this of the viewer (m), and no more than so many of them, the nearest. */
-const SEEN = 95, MOST = 80;
+const SEEN = 95, MOST = 120;
 /** Who is out is looked at again after so long (s). */
 const LOOK = 0.5;
 /** Two who meet pass so far apart (m), turning aside from so far off; and no one goes further out of their way than this, or nearer to a wall. */
 const APART = 0.62, AHEAD = 1.8, ASIDE = 0.38, TO_WALL = 0.08;
 /** Nobody is drawn this near to the viewer's eyes (m), who would be inside them. */
 const TOO_NEAR = 0.8;
+/** Someone who stops takes so long to turn, and then to sit down (s); sitting, their hips are so high over the ground (m). */
+const TURNS = 0.7, SITS = 0.9, SEATED = 0.53;
 /** A figure 1.75 m tall: how high its joints are, how far apart, and how long its limbs. */
 const TALL = 1.75, HIP = 0.09, THIGH = 0.43, SHIN = 0.41, ANKLE = 0.08, BODY = 0.52, SHOULDER = 0.2, UPPER = 0.28, FORE = 0.24;
 /** Two steps take them so far. */
@@ -48,10 +50,10 @@ export interface Walkers {
   all: ThreeNs.Group;
   /** The scene that they walk in from now on. */
   street(scene: Scene): void;
-  /** Puts everybody where they are at a time (s), seen from a point. `still`: they stand rather than being caught in mid-step. */
-  place(t: number, eye: { x: number; y: number; z: number }, still: boolean): void;
+  /** Puts everybody where they are at a time, seen from a point. `still`: they stand rather than being caught in mid-step. */
+  place(now: Now, eye: { x: number; y: number; z: number }, still: boolean): void;
   inView(camera: ThreeNs.PerspectiveCamera): boolean;
-  shown(): { id: string; at: Vec2; z: number }[];
+  shown(): { id: string; at: Vec2; z: number; doing: 'walk' | 'stand' | 'sit' }[];
   dispose(): void;
 }
 
@@ -91,9 +93,9 @@ export function makeWalkers(THREE: Three, city: City): Walkers {
   const BAG = part(new THREE.BoxGeometry(0.3, 0.24, 0.1).translate(0.02, 0.02, 0.25));
   const SHADE = part(new THREE.CircleGeometry(0.5, 16).rotateX(-Math.PI / 2), 1, shade);
 
-  let roads = new Map<number, SceneRoad>(), out: Walker[] = [], asked = { t: NaN, at: { x: NaN, y: NaN } };
-  let drawn: { id: string; at: Vec2; z: number }[] = [];
-  const looks = new Map<string, Figure>(), heights = new Map<string, { t: number; z: number }>(), colours = new Map<string, ThreeNs.Color>();
+  let roads = new Map<number, SceneRoad>(), out: Walker[] = [], asked = { t: NaN, minute: NaN, at: { x: NaN, y: NaN } };
+  let drawn: { id: string; at: Vec2; z: number; doing: 'walk' | 'stand' | 'sit' }[] = [];
+  const looks = new Map<string, Figure>(), heights = new Map<string, { t: number; z: number }>(), seats = new Map<string, Vec2>(), colours = new Map<string, ThreeNs.Color>();
   const colour = (c: string): ThreeNs.Color => { let k = colours.get(c); if (!k) colours.set(c, (k = new THREE.Color(c))); return k; };
 
   /** The height of the ground, pavement or steps where someone is; null if their road is not drawn. */
@@ -123,10 +125,11 @@ export function makeWalkers(THREE: Three, city: City): Walkers {
     put(i, c, m.setPosition(x, y, z).premultiply(root));
   };
 
-  const pose = (f: Figure, at: Vec2, z: number, dir: Vec2, gone: number, still: boolean): void => {
-    const turn = (gone / (STRIDE * f.size)) * 2 * Math.PI, swing = still ? 0.03 : 0.42;
+  /** `step` is how full their steps are, from 0 when they stand to 1, `sit` how far they have sat down, and `look` how far their head is turned. */
+  const pose = (f: Figure, at: Vec2, z: number, dir: Vec2, gone: number, step: number, sit: number, look: number): void => {
+    const turn = (gone / (STRIDE * f.size)) * 2 * Math.PI, swing = 0.03 + 0.39 * step, low0 = SEATED / f.size - SHIN - ANKLE, bent = sit * Math.acos(Math.max(0, Math.min(1, low0 / THIGH)));
     const legs = [0, Math.PI].map((o) => {
-      const hip = Math.sin(turn + o) * swing, knee = still ? 0.02 : 0.08 + 0.85 * Math.max(0, Math.cos(turn + o + 0.35)) ** 1.5;
+      const hip = Math.sin(turn + o) * swing + bent, knee = 0.02 + step * (0.06 + 0.85 * Math.max(0, Math.cos(turn + o + 0.35)) ** 1.5) + bent;
       return { hip, knee, reach: THIGH * Math.cos(hip) + SHIN * Math.cos(hip - knee) };
     });
     // the lower foot is on the ground
@@ -138,15 +141,14 @@ export function makeWalkers(THREE: Three, city: City): Walkers {
       joint(SHINS, f.skirt && f.skirt !== f.coat ? f.skin : f.legs, low, kx, ky, side);
       joint(FEET, f.shoes, Math.min(0.25, low * 0.7), kx + Math.sin(low) * SHIN, ky - Math.cos(low) * SHIN, side);
     });
-    const lean = still ? 0 : -0.04;
+    const lean = -0.04 * step + 0.06 * sit;
     joint(TORSO, f.coat, lean, 0, hips, 0, f.wide);
     // it hangs over both legs, however far apart they are
-    if (f.skirt) joint(SKIRT, f.skirt, 0, 0, hips, 0, f.wide * 1.1, f.wide * (1.12 + 0.42 * Math.abs(Math.sin(turn)) * (still ? 0 : 1)));
+    if (f.skirt) joint(SKIRT, f.skirt, bent * 0.92, 0, hips, 0, f.wide * 1.1, f.wide * (1.12 + 0.42 * Math.abs(Math.sin(turn)) * step));
     const top = hips + BODY;
-    joint(HEAD, f.skin, 0, 0.02, top, 0);
-    joint(f.head === 'long' ? LONG : f.head === 'hat' ? HAT : SHORT, f.head === 'hat' ? f.hat : f.hair, 0, 0.02, top, 0);
+    for (const [i, c] of [[HEAD, f.skin], [f.head === 'long' ? LONG : f.head === 'hat' ? HAT : SHORT, f.head === 'hat' ? f.hat : f.hair]] as const) put(i, c, m.makeRotationY(look).setPosition(0.02, top, 0).premultiply(root));
     legs.forEach((_, i) => {
-      const a = (still ? 0.03 : 0.38) * Math.sin(turn + (i ? 0 : Math.PI)), bend = a + (still ? 0.12 : 0.38), side = (i ? 1 : -1) * SHOULDER * f.wide, y = hips + BODY - 0.1;
+      const a = (0.03 + 0.35 * step) * Math.sin(turn + (i ? 0 : Math.PI)) + 0.25 * sit, bend = a + 0.12 + 0.26 * step + 0.75 * sit, side = (i ? 1 : -1) * SHOULDER * f.wide, y = hips + BODY - 0.1;
       joint(UPPERS, f.coat, a, 0, y, side);
       const ex = Math.sin(a) * UPPER, ey = y - Math.cos(a) * UPPER;
       joint(FORES, f.coat, bend, ex, ey, side);
@@ -163,31 +165,33 @@ export function makeWalkers(THREE: Three, city: City): Walkers {
     all,
     street(scene) {
       roads = new Map(scene.roads.flatMap((r) => (r.edge === undefined ? [] : [[r.edge, r]])));
-      asked = { t: NaN, at: { x: NaN, y: NaN } };
+      asked = { t: NaN, minute: NaN, at: { x: NaN, y: NaN } };
       heights.clear();
     },
-    place(t, eye, still) {
-      const here = { x: eye.x, y: eye.y };
-      if (!(Math.abs(t - asked.t) < LOOK) || !(dist(here, asked.at) < 2)) { out = walkersNear(world, here, SEEN, t); asked = { t, at: here }; }
+    place(time, eye, still) {
+      const here = { x: eye.x, y: eye.y }, { t } = time;
+      if (!(Math.abs(t - asked.t) < LOOK) || !(Math.abs(time.minute - asked.minute) < LOOK) || !(dist(here, asked.at) < 2)) { out = walkersNear(world, here, SEEN, time); asked = { t, minute: time.minute, at: here }; }
       const now = out.flatMap((w) => {
-        const s = (t - w.start) * w.pace;
+        const { s, stop, since, left } = progress(w, t);
         if (s < 0 || s > w.way.length) return [];
         const a = along(w.way, s), d = dist(a.at, here);
-        return d < SEEN ? [{ w, s, ...a, d, aside: 0 }] : [];
+        return d < SEEN ? [{ w, s, ...a, d, stop, since, left, aside: 0 }] : [];
       }).sort((a, b) => a.d - b.d || (a.w.id < b.w.id ? -1 : 1)).slice(0, MOST);
       // they make room for each other as they pass
       for (let i = 0; i < now.length; i++) for (let j = i + 1; j < now.length; j++) {
         const a = now[i], b = now[j], x = b.at.x - a.at.x, y = b.at.y - a.at.y;
         if (Math.abs(x) > AHEAD || Math.abs(y) > AHEAD) continue;
-        for (const [p, sign] of [[a, 1], [b, -1]] as const) {
-          const on = Math.abs(x * p.dir.x + y * p.dir.y), over = sign * (y * p.dir.x - x * p.dir.y), need = APART - Math.abs(over);
-          if (on < AHEAD && need > 0) p.aside -= (over < 0 ? -1 : 1) * (need / 2) * Math.min(1, (AHEAD - on) / (AHEAD - 0.5));
+        for (const [p, q, sign] of [[a, b, 1], [b, a, -1]] as const) {
+          // whoever stands or sits leaves it to those who come by
+          if (p.stop && !q.stop) continue;
+          const on = Math.abs(x * p.dir.x + y * p.dir.y), side = sign * (y * p.dir.x - x * p.dir.y), over = Math.abs(side) > 1e-6 ? side : a.dir.x * b.dir.x + a.dir.y * b.dir.y > 0 ? sign * 1e-6 : 1e-6, need = APART - Math.abs(over);
+          if (on < AHEAD && need > 0) p.aside -= (over < 0 ? -1 : 1) * (q.stop && !p.stop ? need : need / 2) * Math.min(1, (AHEAD - on) / (AHEAD - 0.5));
         }
       }
       for (const p of parts) p.n = 0;
       drawn = [];
       const kept = new Set<string>();
-      for (const { w, s, at, dir, on, aside } of now) {
+      for (const { w, s, at, dir, on, stop, since, left, aside } of now) {
         // at a door they keep straight on
         const free = Math.min(1, Math.max(0, Math.min(s, w.way.length - s) - 1.5)), right = Math.max(w.way.wall > 0 ? -ASIDE : -TO_WALL, Math.min(w.way.wall > 0 ? TO_WALL : ASIDE, aside)) * free;
         const p = { x: at.x - dir.y * right, y: at.y + dir.x * right };
@@ -204,10 +208,28 @@ export function makeWalkers(THREE: Three, city: City): Walkers {
         const u = { x: 0, y: 0 };
         for (const by of [-0.4, -0.2, 0, 0.2, 0.4]) { const q = along(w.way, s + by).dir; u.x += q.x; u.y += q.y; }
         const l = Math.hypot(u.x, u.y);
-        pose(f, p, z, l > 0.1 ? { x: u.x / l, y: u.y / l } : dir, s, still);
-        drawn.push({ id: w.id, at: p, z });
+        let face = l > 0.1 ? { x: u.x / l, y: u.y / l } : dir, sit = 0;
+        const ease = (x: number): number => { const k = Math.max(0, Math.min(1, x)); return k * k * (3 - 2 * k); }, stay = Math.min(since, left);
+        if (stop) {
+          // they turn to what they stopped for, and when they go, to the way they go on
+          const go = along(w.way, since < left ? s - 0.1 : s + 0.1).dir, from = Math.atan2(go.y, go.x), by = Math.atan2(stop.facing.y, stop.facing.x) - from, angle = from + Math.atan2(Math.sin(by), Math.cos(by)) * ease(stay / TURNS);
+          face = { x: Math.cos(angle), y: Math.sin(angle) };
+          if (stop.seat) {
+            sit = ease((stay - TURNS) / SITS);
+            // whoever comes second takes the other end of the bench, and keeps it
+            let to = seats.get(w.id);
+            if (!to) seats.set(w.id, (to = [...seats.values()].some((q) => dist(q, stop.seat!) < 0.3) ? stop.other! : stop.seat));
+            p.x += (to.x - p.x) * sit;
+            p.y += (to.y - p.y) * sit;
+          }
+        }
+        // the steps shorten as they come to a stop
+        const step = still || stop ? 0 : Math.min(1, ...w.way.stops.map((x) => Math.abs(s - x.at) / 0.6), 0.25 + s, 0.25 + w.way.length - s);
+        pose(f, p, z, face, s, step, sit, stop ? 0.55 * ease(stay - 1) * Math.sin(t * 0.45 + (w.seed % 7)) : 0);
+        drawn.push({ id: w.id, at: p, z, doing: stop ? (stop.seat ? 'sit' : 'stand') : 'walk' });
       }
       for (const id of heights.keys()) if (!kept.has(id)) { heights.delete(id); looks.delete(id); }
+      for (const id of seats.keys()) if (!now.some((x) => x.w.id === id && x.stop?.seat)) seats.delete(id);
       for (const { mesh, n } of parts) {
         mesh.count = n;
         mesh.visible = n > 0;
