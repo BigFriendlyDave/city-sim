@@ -1,0 +1,38 @@
+# Footbridges between platforms, and names over streets
+
+Asked for by the user: a way across for people on foot between the platforms of ordinary stations; and where the railway goes over a
+street at a station, the station's name on the bridge with an arrow to the entrance. Approved 1 January 2027.
+
+## Why
+
+About 385 of 397 ordinary stations in 7 cities have two platforms. At about four in ten of those one is always empty: people would have
+to walk over the rails to reach it.
+
+## Approaches
+
+1. **Footbridges everywhere (chosen).** Seen from the street and the train, and they fit nearly everywhere.
+2. Subways everywhere: digging at every station, and little to see.
+3. A mix: near twice the work for variety alone.
+
+## Design
+
+- Green steel, roofed and glazed, over the wires; a stair of two flights beside each platform, behind it, so no waiting room is lost.
+- Where the platforms do not face each other, a raised path beside the line joins the foot of the stairs to the platform.
+- People keep to the left on it. The player can walk over it.
+- Sunken stations have none: their stairs go up to the street's own bridge.
+- A raised station's bridges over streets have its name on both sides, with an arrow towards the entrance.
+
+Not wanted: lifts, subways, moving any platform, any change to journeys or cases, which use the city as generated.
+
+## Steps
+
+1. The footbridges, and a check that they fit. 2. People on them, and the player. 3. Names and arrows. 4. Speed, full tests, review.
+
+## As built, step 1
+
+- `src/street/footbridges.ts` finds the place, `src/map/footbridge3d.ts` draws it. 362 of 363 ordinary stations with two platforms in
+  7 cities have one; at South Drumfield Station in city 3 there is no room.
+- The walkway's floor is 6.8 m over the line. It keeps 6 m from the station's middle, where the canopy is.
+- Where the footpath into the station runs between the far stair and its platform, that stair goes down to the ground beside the path
+  instead (`ground`), from where it is a short way to the slope at the platform's end.
+- Masts, and trees, keep clear of it.

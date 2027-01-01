@@ -18,7 +18,7 @@ import { businessesAt, DOOR_W, frontNormal, loadingWidth, lookOf } from './looks
 import type { Look } from './looks';
 import { cornerPiece, insideOf, offsetRoad } from './offset';
 import type { Corner, Ends } from './offset';
-import type { Scene, SceneBuilding, SceneCar, SceneHall, SceneLamp, SceneLine, SceneMarker, SceneMast, ScenePlatform, SceneRoad, SceneSpan, SceneSteps, SceneThing, SceneWater, Viewpoint } from './types';
+import type { Scene, SceneBuilding, SceneCar, SceneFootbridge, SceneHall, SceneLamp, SceneLine, SceneMarker, SceneMast, ScenePlatform, SceneRoad, SceneSpan, SceneSteps, SceneThing, SceneWater, Viewpoint } from './types';
 import { EYE_HEIGHT, STEP_LENGTH } from './walk';
 import { passagesOf } from './passages';
 import { ROOF, hallOf, inHall } from './hall';
@@ -26,6 +26,7 @@ import { decksBy, overhead } from './raised';
 import { STAIR, awningsOf, stairPoint, wallsOf as pitWallsOf } from './sunken';
 import { PLATFORM, onPlatform, platformsOf } from './platforms';
 import { heldOf } from './masts';
+import { footbridgeOf, underBridge } from './footbridges';
 import { signOf, spansOf, stopPostOf } from './poles';
 import type { PlacedPost } from './poles';
 import { dcos, dsin } from '../core/dmath';
@@ -727,10 +728,12 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
   };
   const depots = depotsOf(city).filter((d) => dist(depotPoint(d, (YARD.from + YARD.to) / 2, d.wide / 2), c) <= radius * 1.45 + YARD.end / 2);
   const pits: NonNullable<Scene['pits']> = [];
-  const platforms: ScenePlatform[] = [], buffers: Scene['buffers'] = [], halls: SceneHall[] = [], inside: RailNode[] = [];
+  const platforms: ScenePlatform[] = [], buffers: Scene['buffers'] = [], halls: SceneHall[] = [], inside: RailNode[] = [], footbridges: SceneFootbridge[] = [];
   for (const nd of city.rail.nodes) {
     if (!nd.station) continue;
     if (dist(nd, c) <= radius) platforms.push(...platformsOf(ctx.world, nd.id));
+    const over = dist(nd, c) <= radius + 40 && footbridgeOf(ctx.world, nd);
+    if (over && dist(over.at, c) <= radius) footbridges.push(over);
     if (nd.hall && dist(nd, c) <= radius + ROOF) { inside.push(nd); halls.push(hallOf(city, nd)); }
     // where its lines all end, each track stops at a pair of buffers
     for (const { edge, end } of (dist(nd, c) <= radius && nd.hall?.lanes) || []) {
@@ -762,5 +765,5 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     }
   }
 
-  return { centre: { x: c.x, y: c.y }, radius, ground: { x0, y0, step: GROUND_STEP, n, z, fine }, buildings, roads, lines, water, markers, trees: trees(ctx.world, c, radius).filter((t) => cutAt(city, t.at) < 0.3 && !platforms.some((f) => onPlatform(f, t.at, 1.5)) && overhead(ctx.world, t.at, 2) === null && !inside.some((h) => inHall(h, t.at, 3)) && !depots.some((d) => inDepot(d, t.at, 4))), fences: runs, lamps, cars, benches, bins, clocks, pits, platforms, buffers, spans, masts, halls, decks: decksBy(ctx.world, c, radius), depots };
+  return { centre: { x: c.x, y: c.y }, radius, ground: { x0, y0, step: GROUND_STEP, n, z, fine }, buildings, roads, lines, water, markers, trees: trees(ctx.world, c, radius).filter((t) => cutAt(city, t.at) < 0.3 && !platforms.some((f) => onPlatform(f, t.at, 1.5)) && !footbridges.some((b) => underBridge(b, t.at, 2)) && overhead(ctx.world, t.at, 2) === null && !inside.some((h) => inHall(h, t.at, 3)) && !depots.some((d) => inDepot(d, t.at, 4))), fences: runs, lamps, cars, benches, bins, clocks, pits, platforms, buffers, spans, masts, footbridges, halls, decks: decksBy(ctx.world, c, radius), depots };
 }

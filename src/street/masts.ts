@@ -8,6 +8,7 @@ import { riseAt } from './cuttings';
 import { depotsOf, inDepot } from './depots';
 import type { World } from './greenery';
 import { ROOF, inHall } from './hall';
+import { footbridgeOf, underBridge } from './footbridges';
 import { PLATFORM, onPlatform, platformsOf } from './platforms';
 import { nearShape } from './near';
 
@@ -49,7 +50,7 @@ export function heldOf(w: World, e: RailEdge): Held {
   if (e.tunnel) return out;
   const total = polylineLength(e.pts), ends = w.city.rail.nodes.filter((n) => n.id === e.a || n.id === e.b), halls = ends.filter((n) => n.hall);
   const platforms = ends.flatMap((n) => (n.station && !n.station.underground ? platformsOf(w, n.id) : []));
-  const stairs = ends.flatMap((n) => n.down?.stairs ?? []);
+  const stairs = ends.flatMap((n) => n.down?.stairs ?? []), bridges = ends.flatMap((n) => footbridgeOf(w, n) ?? []);
   // each lane of a hall starts at the far end of its platforms, and runs straight through it
   for (const n of halls) for (const x of RIBS) {
     const { along } = n.hall!, lane = n.hall!.lanes.find((l) => l.edge === e.id), [a] = e.pts;
@@ -69,7 +70,7 @@ export function heldOf(w: World, e: RailEdge): Held {
         const beside = (o: number): Vec2 => ({ x: pt.x - dir.y * o * side, y: pt.y + dir.x * o * side });
         const f = platforms.find((q) => onPlatform(q, beside(5), -1.2)), off = f ? BACK : BESIDE, at = beside(off);
         if (f ? dist(f.pts[f.board?.at ?? f.pts.length >> 1], pt) < NAME : platforms.some((q) => onPlatform(q, at, 0.3))) return [];
-        if (stairs.some((t) => onStair(t, at, 0.5))) return [];
+        if (stairs.some((t) => onStair(t, at, 0.5)) || bridges.some((b) => underBridge(b, at, 0.25))) return [];
         return free(w, e, at, riseAt(w.city, e, s) > 0) ? [{ s, at, off: off * side, on: f ? 'platform' : 'ground', both: false }] : [];
       });
       if (found.length > best.length) best = found;

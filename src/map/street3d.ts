@@ -17,6 +17,7 @@ import { depotMeshes } from './depot3d';
 import { deckMeshes } from './decks3d';
 import { hallMeshes } from './hall3d';
 import { platformMeshes } from './stations3d';
+import { footbridgeMeshes } from './footbridge3d';
 import { pitMeshes } from './pits3d';
 import { wireMeshes } from './wires3d';
 import { trackMeshes } from './tracks3d';
@@ -541,7 +542,7 @@ export function sceneToObject(THREE: Three, scene: Scene, kit?: Kit, on: string 
   }
 
   // rail and tram lines
-  const tracks = [...trackMeshes(THREE, mats, scene, sq), ...bridgeMeshes(THREE, mats, scene, sq), ...platformMeshes(THREE, mats, hold, scene, sq), ...pitMeshes(THREE, mats, scene, sq), ...deckMeshes(THREE, mats, scene, sq), ...hallMeshes(THREE, mats, hold, scene), ...depotMeshes(THREE, mats, hold, scene, sq), ...wireMeshes(THREE, mats, scene, sq)];
+  const tracks = [...trackMeshes(THREE, mats, scene, sq), ...bridgeMeshes(THREE, mats, scene, sq), ...platformMeshes(THREE, mats, hold, scene, sq), ...footbridgeMeshes(THREE, mats, scene), ...pitMeshes(THREE, mats, scene, sq), ...deckMeshes(THREE, mats, scene, sq), ...hallMeshes(THREE, mats, hold, scene), ...depotMeshes(THREE, mats, hold, scene, sq), ...wireMeshes(THREE, mats, scene, sq)];
   if (tracks.length) root.add(...tracks);
 
   // buildings

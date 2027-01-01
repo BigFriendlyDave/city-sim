@@ -169,6 +169,15 @@ export interface SceneHall { name: string; node: number; at: Vec2; along: Vec2; 
  * parapets with the way out from each. `z` is the height that the tracks are laid from. `box` is round it all.
  */
 export interface SceneDeck { box: BBox; slabs: { left: Vec2[]; right: Vec2[]; z: number[] }[]; walls: { pts: Vec2[]; foot: number[]; top: number[] }[]; parapets: { pts: Vec2[]; out: Vec2[]; z: number[] }[] }
+/**
+ * One stair of a footbridge: on the left of its line (`side` 1) or the right, going down along it (`dir` 1) or back. Across it is from `y0` to
+ * `y1`, away from the line. From the walkway's side `steps` of `rise` by `tread` go down to `foot`, the platform's height, with a landing of
+ * `landing` before the last `rest`; that takes `run`, and the floor goes on from there to `till`. Its last `turn` metres are open to the
+ * platform, whose back is at `inner`. `low` is below all the ground there (m). `ground`: it goes down to the ground, short of the platform's end.
+ */
+export interface SceneFlight { side: 1 | -1; dir: 1 | -1; y0: number; y1: number; foot: number; steps: number; rest: number; rise: number; tread: number; landing: number; run: number; till: number; turn: number; inner: Vec2[]; low: number; ground?: true }
+/** A footbridge over the line at `at`, which goes `along` there: its walkway is `half` to each side of that, with its floor at `deck`. */
+export interface SceneFootbridge { node: number; at: Vec2; along: Vec2; half: number; deck: number; flights: SceneFlight[] }
 /** Poles that hold the tram wires up over the road, whose middle there is `mid`, at `z`; `left` is a unit vector across it. */
 export interface SceneSpan { mid: Vec2; z: number; left: Vec2; poles: { at: Vec2; z: number }[] }
 /** A mast by the railway, on what is at `z`; `line` is the railway's own height there and `over` the tracks whose wires it holds. */
@@ -199,6 +208,8 @@ export interface Scene {
   buffers?: { at: Vec2; dir: Vec2; z: number }[];
   spans?: SceneSpan[];
   masts?: SceneMast[];
+  /** Those between the platforms of the stations in it, whole. */
+  footbridges?: SceneFootbridge[];
   halls?: SceneHall[];
   /** The decks of the raised ones, and of their lines. */
   decks?: SceneDeck[];

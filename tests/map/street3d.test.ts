@@ -7,7 +7,8 @@ import { disposeObject, sceneToObject } from '../../src/map/street3d';
 import { dist, projectToPolyline } from '../../src/core/geom';
 import type { Vec2 } from '../../src/core/geom';
 import type { City } from '../../src/model/types';
-import { buildScene } from '../../src/street/scene';
+import { footbridgeOf } from '../../src/street/footbridges';
+import { buildScene, worldOf } from '../../src/street/scene';
 import type { Scene, SceneBuilding } from '../../src/street/types';
 import { viewpointAt } from '../../src/street/walk';
 
@@ -401,6 +402,21 @@ describe('station entrances', () => {
     // still there to be seen: a roof over the node, held up from the ground
     expect(parts.some((b) => fromNode(b) === 0 && b.max.y - b.min.y < 1 && b.max.x - b.min.x >= 6)).toBe(true);
     expect(parts.some((b) => Math.abs(b.min.y - ground) < 0.01)).toBe(true);
+  });
+
+  it('draws a footbridge with its roof, glass, floors and steps, under its roof from end to end', () => {
+    const w = worldOf(city), node = city.rail.nodes.find((n) => footbridgeOf(w, n))!, b = footbridgeOf(w, node)!, s = buildScene(city, { pos: b.at }, 60);
+    expect(s.footbridges).toEqual([b]);
+    const parts = sceneToObject(THREE, { ...s, buildings: [], water: [] }).children.filter((o) => o.userData.kind === 'footbridge') as THREE.Mesh[];
+    expect(parts.map((o) => o.userData.part).sort()).toEqual(['floor', 'glass', 'iron', 'roof', 'stone']);
+    const low = Math.min(...b.flights.map((t) => t.low)), far = b.half + Math.max(...b.flights.map((t) => t.till)) + 8.8;
+    for (const o of parts) {
+      const at = o.geometry.getAttribute('position');
+      for (let i = 0; i < at.count; i++) {
+        expect(dist({ x: at.getX(i), y: at.getZ(i) }, b.at)).toBeLessThan(far);
+        expect(at.getY(i)).toBeGreaterThan(low - 0.01); expect(at.getY(i)).toBeLessThan(b.deck + 2.8);
+      }
+    }
   });
 
   it('draws a station below the street with walls, railings, stairs and roofs, and its name at the top of the stairs', () => {
