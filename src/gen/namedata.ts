@@ -28,6 +28,8 @@ export const DISTRICT_WORDS: readonly string[] = [
   'Muirhead', 'Newbigging', 'Craigend', 'Ferrytoll', 'Wellgate', 'Seton', 'Eastfield', 'Greenlaw', 'Hillfoot',
   'Kirkton', 'Bridgend', 'Burnhead', 'Netherton', 'Overton', 'Southbank', 'Westerlea', 'Woodend', 'Milnbank',
 ];
+/** What tells stations of one district apart where no point of the compass does. */
+export const STATION_WORDS: readonly string[] = ['Parkway', 'Green', 'Halt', 'Park', 'Moor', 'Grange', 'Meadow', 'Cottages'];
 export const QUALIFIERS: readonly string[] = ['North', 'South', 'East', 'West', 'Upper', 'Lower', 'New', 'Old'];
 
 const SURNAME_WORDS = `Allan Anderson Baird Barclay Bain Beaton Black Blair Boyd Brodie Bruce Cameron Campbell Carmichael

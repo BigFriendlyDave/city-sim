@@ -163,7 +163,8 @@ describe('tram routes and stops', () => {
     const got = { '1@4000': snap(cities.find(([w]) => w === '1@4000')![1]), '8@15000': snap(cities.find(([w]) => w === '8@15000')![1]) };
     // re-recorded when stops beside a station dropped " Station" (names only), and again when universities became
     // street-naming landmarks (stop names only: the routes and stop positions hash the same with names blanked)
-    expect(got).toEqual({ '1@4000': 613900508, '8@15000': 1703144877 });
+    // and again when stations were named by where they lie (stop names only)
+    expect(got).toEqual({ '1@4000': 613900508, '8@15000': 680207285 });
   });
 
   it('tram routes are numbered and timed', () => {

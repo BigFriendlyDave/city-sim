@@ -6,7 +6,7 @@ import type { District, DistrictType, RailNode, Street, Terrain, WaterBody } fro
 import { relabelEdges } from './streetnet';
 import { heightAt } from './terrain';
 import type { RoadGraph } from './roadgraph';
-import { DISTRICT_PREFIX, DISTRICT_SUFFIX, DISTRICT_WORDS, QUALIFIERS, REAL_GLASGOW, STEM_POOL } from './namedata';
+import { DISTRICT_PREFIX, DISTRICT_SUFFIX, DISTRICT_WORDS, QUALIFIERS, REAL_GLASGOW, STATION_WORDS, STEM_POOL } from './namedata';
 
 export const STREET_WORDS = [
   'Road', 'Street', 'Avenue', 'Drive', 'Terrace', 'Place', 'Gate', 'Brae', 'Lane', 'Close', 'Wynd', 'Crescent',
@@ -14,7 +14,8 @@ export const STREET_WORDS = [
 ] as const;
 export type StreetWord = (typeof STREET_WORDS)[number];
 
-export interface Landmark { kind: 'station' | 'canal' | 'river' | 'church' | 'park' | 'university' | 'college'; at: Vec2; name: string }
+/** `now`: what it is called, where its street is drawn by another name. */
+export interface Landmark { kind: 'station' | 'canal' | 'river' | 'church' | 'park' | 'university' | 'college'; at: Vec2; name: string; now?: string }
 
 /** Closes are dead ends shorter than this (m). */
 export const CLOSE_MAX = 250;
@@ -70,6 +71,36 @@ export function meanGradient(t: Terrain, line: Vec2[]): number {
 }
 
 // ---- districts ----
+
+/** A name that is the same word twice, and what such a place is called instead: no other can have that name. Changed only once all are drawn, so that the rest stay as they are. */
+export const sound = (name: string): string => name.replace('Millmill', 'Milltown');
+/** What `sound` made its name of. */
+const unsound = (name: string): string => name.replace('Milltown', 'Millmill');
+
+/** What a street is called without its last word. */
+export const streetStem = (s: { name: string; word: string }): string => (s.word && s.name.endsWith(` ${s.word}`) ? s.name.slice(0, -s.word.length - 1) : s.name);
+
+/**
+ * The name that a place was first drawn with, before stations were named by where they lie. Plot ids, and the draws for
+ * businesses, are made of that: so the names that are put right change nothing else, such as who works where.
+ */
+export interface Drawn {
+  /** By the station's name now. */
+  stations: Map<string, string>;
+  /** By the street's id. */
+  streets: Map<string, { now: { name: string; stem: string }; was: { name: string; stem: string } }>;
+}
+/** The name that `name`, of something on `streetId`, was drawn with. */
+export function drawnAs(d: Drawn | undefined, name: string, streetId: string): string {
+  if (!d) return name;
+  const station = d.stations.get(name), on = d.streets.get(streetId);
+  if (station) return station;
+  // halls of residence have their street's name
+  if (on && name.startsWith(`${on.now.stem} Halls`)) return on.was.stem + name.slice(on.now.stem.length);
+  // subway stations are named after streets, which need not be their own
+  for (const { now, was } of d.streets.values()) if (name === `${now.name} subway station`) return `${was.name} subway station`;
+  return unsound(name);
+}
 
 /** A Scottish-flavoured place name ("Balhill", "Kirkton"). */
 export function placeName(rng: Rng): string {
@@ -137,26 +168,56 @@ export function stationDistrict(p: Vec2, centre: Vec2, districts: District[], di
   return best;
 }
 
+/** The middle of an outline's corners. */
+const middleOf = (pts: Vec2[]): Vec2 => ({ x: pts.reduce((n, p) => n + p.x, 0) / pts.length, y: pts.reduce((n, p) => n + p.y, 0) / pts.length });
+
 /**
- * Give stations real names, after nameDistricts: "<District> Station", termini "<District> Central";
- * a repeat within one district gets a compass/upper/lower qualifier. Uses the district at the node,
- * or the nearest one towards the centre (see stationDistrict).
+ * Give stations real names, after nameDistricts: "<District> Station", termini "<District> Central". Uses the district at the
+ * node, or the nearest one towards the centre (see stationDistrict). Where several are named after one district, the nearest
+ * to its middle has the plain name. Another is "North <District>" only where it lies mostly to the north of that and is the
+ * northernmost of them all, and so for the other three; the rest get a second word ("<District> Parkway Station"). Of termini
+ * the first has the plain name. Returns the names by which streets are drawn (see nameStreets), by node.
  */
-export function nameStations(nodes: RailNode[], districts: District[], districtAt: (x: number, y: number) => number, centre: Vec2): void {
-  const byId = new Map<number, District>();
+export function nameStations(nodes: RailNode[], districts: District[], districtAt: (x: number, y: number) => number, centre: Vec2): Map<number, string> {
+  const byId = new Map<number, District>(), groups = new Map<number, RailNode[]>();
   for (const d of districts) byId.set(d.id, d);
-  const used = new Set<string>();
   for (const n of nodes) {
     if (!n.station) continue;
-    const d = byId.get(stationDistrict(n, centre, districts, districtAt));
-    if (!d) throw new Error('nameStations: no districts');
-    const base = d.name;
-    const tail = n.station.terminus ? 'Central' : 'Station';
-    let name = `${base} ${tail}`;
-    for (let i = 0; used.has(name); i++) name = `${QUALIFIERS[i % QUALIFIERS.length]} ${base} ${tail}${i >= QUALIFIERS.length ? ` ${i}` : ''}`;
-    used.add(name);
-    n.station.name = name;
+    const id = stationDistrict(n, centre, districts, districtAt), l = groups.get(id);
+    if (!byId.has(id)) throw new Error('nameStations: no districts');
+    if (l) l.push(n); else groups.set(id, [n]);
   }
+  // streets were always named after stations told apart in this order, and go on being: else every street would have another name
+  const drawn = new Map<number, string>(), given = new Set<string>();
+  for (const n of nodes) {
+    if (!n.station) continue;
+    const base = byId.get(stationDistrict(n, centre, districts, districtAt))!.name, tail = n.station.terminus ? 'Central' : 'Station';
+    let name = `${base} ${tail}`;
+    for (let i = 0; given.has(name); i++) name = `${QUALIFIERS[i % QUALIFIERS.length]} ${base} ${tail}${i >= QUALIFIERS.length ? ` ${i}` : ''}`;
+    given.add(name);
+    drawn.set(n.id, name);
+  }
+  const used = new Set<string>();
+  for (const [id, all] of groups) {
+    const { name: base, polygon } = byId.get(id)!, mid = polygon.length ? middleOf(polygon) : all[0];
+    for (const terminus of [true, false]) {
+      const tail = terminus ? 'Central' : 'Station', group = all.filter((n) => n.station!.terminus === terminus).sort((a, b) => (terminus ? 0 : dist(a, mid) - dist(b, mid)) || a.id - b.id), [first] = group;
+      let extra = 0;
+      for (const n of group) {
+        const dx = n.x - first.x, dy = n.y - first.y, others = all.filter((o) => o !== n);
+        // y runs to the south; the way it lies most comes first
+        const ways = [
+          { name: dy < 0 ? 'North' : 'South', by: Math.abs(dy), all: others.every((o) => (o.y - n.y) * Math.sign(dy) < 0) },
+          { name: dx > 0 ? 'East' : 'West', by: Math.abs(dx), all: others.every((o) => (o.x - n.x) * Math.sign(dx) < 0) },
+        ].filter((w, i, l) => w.all && w.by >= l[1 - i].by / 2).sort((a, b) => b.by - a.by);
+        let name = n === first ? `${base} ${tail}` : ways.length ? `${ways[0].name} ${base} ${tail}` : '';
+        while (!name || used.has(name)) { name = `${base} ${STATION_WORDS[extra % STATION_WORDS.length]} ${tail}${extra >= STATION_WORDS.length ? ` ${extra}` : ''}`; extra++; }
+        used.add(name);
+        n.station!.name = name;
+      }
+    }
+  }
+  return drawn;
 }
 
 // ---- rivers ----
@@ -325,7 +386,7 @@ function distToLine(p: Vec2, line: Vec2[]): number {
  * graph's edges with relabelEdges (streetnet); when `roads` is given the edges are relabelled here.
  */
 export function nameStreets(
-  seed: number, streets: Street[], districts: District[], t: Terrain, landmarks: Landmark[], roads?: RoadGraph,
+  seed: number, streets: Street[], districts: District[], t: Terrain, landmarks: Landmark[], roads?: RoadGraph, drawn?: Drawn['streets'],
 ): Map<string, string> {
   const rng = makeRng(deriveSeed(seed, 'street-names'));
   const dById = new Map<number, District>();
@@ -383,6 +444,7 @@ export function nameStreets(
   };
 
   // Landmarks: claim the nearest free street.
+  const renamed: { s: Street; stem: string }[] = [];
   const order = landmarks.map((_, i) => i).sort((a, b) => landmarks[a].at.x - landmarks[b].at.x || landmarks[a].at.y - landmarks[b].at.y || a - b);
   for (const li of order) {
     const lm = landmarks[li];
@@ -400,7 +462,10 @@ export function nameStreets(
     ];
     // a river's streets take its stem first ("Eskside Road"), the generic "Riverside" only as a fallback
     if (lm.kind === 'river') tries.reverse();
-    for (const [stem, word] of tries) if (stem && assign(best, stem, word)) break;
+    for (const [stem, word] of tries) if (stem && assign(best, stem, word)) {
+      if (lm.now && lm.now !== lm.name && stem === dropSuffix(lm.name)) renamed.push({ s, stem: STATION_WORDS.reduce((n, w) => n.replace(` ${w} Station`, ' Station'), lm.now).replace(/ (Station|Central)$/, '') });
+      break;
+    }
   }
 
   // Districts: their longest free streets carry the district's name.
@@ -463,6 +528,19 @@ export function nameStreets(
     map.set(s.id, id);
     s.id = id;
   }
+  // now that all are drawn, those that were named after a station take the name that it has; their ids stay, for what is drawn by them later
+  const first = streets.map((s) => ({ name: s.name, stem: streetStem(s) }));
+  const others = new Set(streets.filter((s) => !renamed.some((x) => x.s === s)).map((s) => s.name));
+  for (const { s, stem } of renamed) {
+    const word = [s.word, 'Road', 'Street', 'Avenue', 'Drive'].find((x) => !others.has(`${stem} ${x}`));
+    if (word) { s.name = `${stem} ${word}`; s.word = word; }
+    for (let i = 0; others.has(s.name); i++) s.name = `${QUALIFIERS[i % QUALIFIERS.length]} ${stem} ${s.word}`;
+    others.add(s.name);
+  }
+  streets.forEach((s, i) => {
+    s.name = sound(s.name);
+    if (s.name !== first[i].name) drawn?.set(s.id, { now: { name: s.name, stem: streetStem(s) }, was: first[i] });
+  });
   if (roads) relabelEdges(roads, map);
   return map;
 }

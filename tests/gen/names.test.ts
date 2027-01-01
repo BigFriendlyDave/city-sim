@@ -6,7 +6,7 @@ import {
   nameDistricts, nameRivers, nameStations, nameStreets, normaliseStreetName, curvature, meanGradient, STREET_WORDS,
   type Landmark,
 } from '../../src/gen/names';
-import { STEM_POOL } from '../../src/gen/namedata';
+import { STATION_WORDS, STEM_POOL } from '../../src/gen/namedata';
 
 const DENY = [
   'Sauchiehall', 'Buchanan', 'Argyle', 'Byres', 'Hope', 'Gordon', 'Bath', 'Renfield', 'Duke', 'Dumbarton',
@@ -141,6 +141,15 @@ function checkAll(B: ReturnType<typeof build>, full: boolean) {
   });
 }
 
+/** The district that a station's name is made from, and what tells it from others there. */
+function baseOf(stem: string, districts: Set<string>): { base: string; way?: string } | null {
+  if (districts.has(stem)) return { base: stem };
+  const way = stem.match(/^(North|South|East|West) (.+)$/);
+  if (way && districts.has(way[2])) return { base: way[2], way: way[1] };
+  const word = STATION_WORDS.find((x) => stem.endsWith(` ${x}`));
+  return word && districts.has(stem.slice(0, -word.length - 1)) ? { base: stem.slice(0, -word.length - 1) } : null;
+}
+
 /** Stations whose base name is not a district name, or that read "Central Central". */
 function stationNameProblems(nodes: { station?: { name: string; terminus: boolean } }[], districts: { name: string }[]): string[] {
   const names = new Set(districts.map((d) => d.name));
@@ -150,7 +159,7 @@ function stationNameProblems(nodes: { station?: { name: string; terminus: boolea
     const name = n.station.name;
     if (name.includes('Central Central')) { bad.push(name); continue; }
     const stem = name.replace(/ \d+$/, '').replace(/ (Station|Central)$/, '');
-    if (![...names].some((d) => stem === d || stem.endsWith(` ${d}`))) bad.push(name);
+    if (!baseOf(stem, names)) bad.push(name);
   }
   return bad;
 }
@@ -164,6 +173,23 @@ describe('station names at the map edge and in small cities', () => {
       expect(stationNameProblems(p.rail.nodes, p.districts)).toEqual([]);
     }, 60000);
   }
+});
+
+describe('which way stations lie', () => {
+  for (const seed of [22, 433, 1211232]) it(`is what their names say, seed ${seed}`, () => {
+    const p = runPipeline(seed, { size: 15000, until: 'names' }) as Required<Pipeline>, names = new Set(p.districts.map((d) => d.name));
+    const all = p.rail.nodes.filter((n) => n.station).map((n) => ({ x: n.x, y: n.y, name: n.station!.name, ...baseOf(n.station!.name.replace(/ (Station|Central)$/, ''), names)! }));
+    let ways = 0;
+    for (const a of all) for (const b of all) {
+      if (a === b || a.base !== b.base || !a.way) continue;
+      ways++;
+      // north is towards y 0
+      const further = { North: b.y - a.y, South: a.y - b.y, East: a.x - b.x, West: b.x - a.x }[a.way]!;
+      expect(further, `${a.name}, ${b.name}`).toBeGreaterThan(0);
+    }
+    expect(ways).toBeGreaterThan(15);
+    for (const n of [...all.map((a) => a.name), ...names, ...p.streets.map((s) => s.name)]) expect(n).not.toMatch(/Millmill/);
+  }, 60_000);
 });
 
 describe('names, size 6000', () => {

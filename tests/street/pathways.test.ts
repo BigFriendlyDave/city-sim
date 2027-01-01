@@ -48,7 +48,7 @@ describe('paths to stations that led along the railway', () => {
 
   it('lead to the platforms, where people wait then', () => {
     const w = worldOf(city);
-    for (const name of ['Seton Station', 'South Ferrytoll Station', 'Hillfoot Station']) {
+    for (const name of ['North Seton Station', 'Ferrytoll Parkway Station', 'Hillfoot Station']) {
       const n = station(name);
       expect(accessTo(n).map((l) => l.length > 0), name).toEqual([true, true]);
       const waiting = new Set<string>();
@@ -62,7 +62,7 @@ describe('paths to stations that led along the railway', () => {
     expect(rewalk([out, ...was], laid.moved)).toEqual([out, ...pts]);
     expect(rewalk([...was].reverse(), laid.moved)).toEqual([...pts].reverse());
     expect(rewalk([out, was[0]], laid.moved)).toEqual([out, was[0]]);
-    const graph = buildJourneyGraph(made), from = station('Seton Station'), to = station('Hillfoot Station');
+    const graph = buildJourneyGraph(made), from = station('North Seton Station'), to = station('Hillfoot Station');
     const walk = city.roads.edges.filter((e) => e.streetId !== undefined && dist(e.pts[0], from) < 400).map((e) => e.pts[0]);
     const found = walk.some((p) => {
       const j = planJourney(graph, p, { x: to.x, y: to.y });
@@ -76,7 +76,7 @@ describe('paths to stations that led along the railway', () => {
 
 describe('long paths to stations', () => {
   it('are walked all the way', () => {
-    const n = station('North Hillfoot Station'), l = accessTo(n);
+    const n = station('East Hillfoot Station'), l = accessTo(n);
     expect(platformsOf(worldOf(city), n.id)).toHaveLength(2);
     for (const a of l) { expect(a).toHaveLength(1); expect(a[0].legs.reduce((s, q) => s + Math.abs(q.to - q.from), 0)).toBeGreaterThan(900); }
   });

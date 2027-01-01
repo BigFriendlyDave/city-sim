@@ -54,7 +54,7 @@ function pair(seed: number, size: number): { p: Required<Pipeline>; q: Required<
   q.transitRoads = q.g;
   assignUnits(seed, q.plots, TARGET_RESIDENTS, (size / 15000) ** 2);
   for (const pl of q.plots) { const u = subUnits(pl); if (u.length) pl.address.subUnits = u; }
-  q.businesses = buildBusinesses(seed, q.plots, q.streets, q.shopping, q.cityName);
+  q.businesses = buildBusinesses(seed, q.plots, q.streets, q.shopping, q.cityName, q.drawn);
   return { p, q };
 }
 
@@ -295,7 +295,7 @@ describe('second station exits', () => {
     expect(missed / (across + missed)).toBeLessThan(0.03);
     // one that had gone to its own side, with streets across the line 153 m away
     const b = build(1211232, 15000);
-    const rail = b.p.rail.nodes.find((n) => n.station?.name === 'Strathton Station')!;
+    const rail = b.p.rail.nodes.find((n) => n.station?.name === 'South Strathton Station')!;
     const from = roadNodeOf(b.p, rail.id), beyond = acrossLine(b.p, rail.id, from)!;
     const there = b.q.g.nodesNear(b.p.g.nodes[from], 300).filter((n) => isStreetNode(b.q, n) && beyond(b.q.g.nodes[n]));
     const now = walkFrom(b.walk, from, 600);
@@ -305,7 +305,7 @@ describe('second station exits', () => {
 
   it('brings the three named subway stations within reach', () => {
     for (const [seed, size, station, stop, max] of [
-      [1211232, 15000, 'Culfield', 'Culfield West', 300],
+      [1211232, 15000, 'North Culfield', 'Culfield West', 300],
       [2, 15000, 'Kirk', 'Kirk West', 300],
       [1, 15000, 'Drumlaw', 'Drumlaw', 500],
     ] as const) {

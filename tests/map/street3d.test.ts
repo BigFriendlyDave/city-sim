@@ -422,7 +422,7 @@ describe('station entrances', () => {
 
   it('draws a station below the street with walls, railings, stairs and roofs, and its name at the top of the stairs', () => {
     const laid = relay(city), on: City = { ...city, rail: laid.rail, roads: laid.roads, generated: { edges: city.rail.edges } };
-    const node = on.rail.nodes.find((n) => n.station?.name === 'South Daldale Station')!, s = buildScene(on, { pos: { x: node.x, y: node.y } });
+    const node = on.rail.nodes.find((n) => n.station?.name === 'North Daldale Station')!, s = buildScene(on, { pos: { x: node.x, y: node.y } });
     expect(s.pits).toHaveLength(1);
     const g = sceneToObject(THREE, { ...s, buildings: [], water: [] }), parts = g.children.filter((o) => o.userData.kind === 'pit');
     expect(parts.map((o) => o.userData.part).sort()).toEqual(['coping', 'railing', 'roof', 'steps', 'verge', 'wall']);

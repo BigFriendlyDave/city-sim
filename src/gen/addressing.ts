@@ -1,6 +1,7 @@
 import { makeRng, deriveSeed } from '../core/rng';
 import type { Rng } from '../core/rng';
 import type { BuildingType, Plot, Street } from '../model/types';
+import { drawnAs, type Drawn } from './names';
 import { SPEC } from './plotspec';
 import { STEM_POOL } from './namedata';
 
@@ -44,7 +45,7 @@ const cmpPlot = (a: Plot, b: Plot): number => a.s0 - b.s0 || (a.id < b.id ? -1 :
  * Number every street's plots, name the notable buildings and replace the temporary plot ids by
  * `<streetId>|<number or name>|<side>`. Sets street.skip13. Mutates streets and plots.
  */
-export function assignAddresses(seed: number, streets: Street[], plots: Plot[]): void {
+export function assignAddresses(seed: number, streets: Street[], plots: Plot[], drawn?: Drawn): void {
   const rng: Rng = makeRng(deriveSeed(seed, 'addressing'));
   const byStreet = new Map<string, Plot[]>();
   for (const p of plots) {
@@ -88,7 +89,8 @@ export function assignAddresses(seed: number, streets: Street[], plots: Plot[]):
           if (!p.address.name) p.address.name = nameFor(p);
           p.address.number = undefined;
           p.address.numberTo = undefined;
-          p.id = claim(`${st.id}|${p.address.name}|${side}`);
+          // of the name it was first drawn with, as the order of the ids settles who works where
+          p.id = claim(`${st.id}|${drawnAs(drawn, p.address.name, st.id)}|${side}`);
         } else seq.push(p);
       }
       let prev = side === 1 ? -1 : 0;

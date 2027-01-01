@@ -22,7 +22,7 @@ beforeAll(() => {
 
 describe('a big station without a path of its own', () => {
   it('has one laid from a street to its doors, over open ground', () => {
-    expect(hall.station!.name).toBe('North Milnbank Central');
+    expect(hall.station!.name).toBe('East Milnbank Central');
     expect(hall.hall!.lanes).toHaveLength(4);
     const [kerb, gate] = path.pts, mid = pointAtChainage(street.pts, path.meets!.s).pt;
     expect(gate).toEqual(hall.hall!.gate);

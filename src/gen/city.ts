@@ -13,7 +13,7 @@ import { buildRail } from './rail';
 import { buildDistricts } from './districts';
 import { buildLocalStreets } from './streets';
 import { assembleStreets } from './streetnet';
-import { nameCity, nameDistricts, nameRivers, nameStations, nameStreets, riverStem } from './names';
+import { nameCity, nameDistricts, nameRivers, nameStations, nameStreets, riverStem, sound, type Drawn } from './names';
 import type { Landmark } from './names';
 import { chooseCampusSites } from './campus';
 import { buildPlots } from './plots';
@@ -66,6 +66,8 @@ export interface Pipeline {
   /** Universities and their cores (names stage); later stages place their buildings. */
   universities: University[];
   landmarks: Landmark[];
+  /** What was first drawn with another name (names stage). */
+  drawn: Drawn;
   plots: Plot[];
   openSpaces: OpenSpace[];
   shopping: ShoppingArea[];
@@ -136,9 +138,9 @@ export function runPipeline(seed: number, opts: RunOptions = {}): Partial<Pipeli
     streets: () => { p.streets = assembleStreets(p.g!, p.centre!, p.districtAt!); },
     names: () => {
       nameDistricts(seed, p.districts!);
-      nameStations(p.rail!.nodes, p.districts!, p.districtAt!, p.centre!);
+      const drawn = nameStations(p.rail!.nodes, p.districts!, p.districtAt!, p.centre!);
       const landmarks: Landmark[] = [];
-      for (const n of p.rail!.nodes) if (n.station) landmarks.push({ kind: 'station', at: { x: n.x, y: n.y }, name: n.station.name });
+      for (const n of p.rail!.nodes) if (n.station) landmarks.push({ kind: 'station', at: { x: n.x, y: n.y }, name: drawn.get(n.id)!, now: n.station.name });
       for (const wb of p.w!.bodies) {
         if (wb.kind === 'canal' && wb.centreline.length) landmarks.push({ kind: 'canal', at: wb.centreline[Math.floor(wb.centreline.length / 2)], name: 'Canal' });
       }
@@ -154,7 +156,14 @@ export function runPipeline(seed: number, opts: RunOptions = {}): Partial<Pipeli
         u.cores.forEach((c, i) => landmarks.push({ kind: i === 0 ? 'university' : 'college', at: c.at, name: c.name }));
       }
       p.landmarks = landmarks;
-      nameStreets(seed, p.streets!, p.districts!, p.t!, landmarks, p.g!);
+      const stations = new Map(p.rail!.nodes.flatMap((n) => (n.station ? [[sound(n.station.name), drawn.get(n.id)!] as const] : [])));
+      p.drawn = { stations, streets: new Map() };
+      nameStreets(seed, p.streets!, p.districts!, p.t!, landmarks, p.g!, p.drawn.streets);
+      for (const d of p.districts!) d.name = sound(d.name);
+      for (const n of p.rail!.nodes) if (n.station) n.station.name = sound(n.station.name);
+      p.cityName = sound(p.cityName);
+      for (const u of p.universities) { u.name = sound(u.name); for (const c of u.cores) c.name = sound(c.name); }
+      for (const l of landmarks) { l.name = sound(l.now ?? l.name); delete l.now; }
     },
     plots: () => {
       const res = buildPlots(seed, {
@@ -164,12 +173,12 @@ export function runPipeline(seed: number, opts: RunOptions = {}): Partial<Pipeli
       });
       p.plots = res.plots; p.openSpaces = res.openSpaces; p.shopping = res.shopping;
     },
-    addressing: () => { assignAddresses(seed, p.streets!, p.plots!); },
+    addressing: () => { assignAddresses(seed, p.streets!, p.plots!, p.drawn); },
     units: () => {
       assignUnits(seed, p.plots!, TARGET_RESIDENTS, k * k);
       for (const pl of p.plots!) { const u = subUnits(pl); if (u.length) pl.address.subUnits = u; }
     },
-    businesses: () => { p.businesses = buildBusinesses(seed, p.plots!, p.streets!, p.shopping!, p.cityName!); },
+    businesses: () => { p.businesses = buildBusinesses(seed, p.plots!, p.streets!, p.shopping!, p.cityName!, p.drawn); },
     // Before units: footpaths that must cross plots turn them into gap sites, so totals see that.
     transfers: () => {
       const stats = { converted: 0 };

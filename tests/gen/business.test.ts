@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from 'vitest';
-import { generateCity } from '../../src/gen/city';
+import { generateCity, runPipeline } from '../../src/gen/city';
 import { buildBusinesses, sizeRange, stationName } from '../../src/gen/business';
 import { DISTRIBUTION_TRADES, INDUSTRIAL_TRADES, OFFICE_TRADES, RETAIL_TRADES } from '../../src/gen/businessdata';
 import { isReal } from '../../src/gen/names';
@@ -81,7 +81,7 @@ describe('buildBusinesses', () => {
   }, 120_000);
 
   it('is stable across two builds', () => {
-    const again = buildBusinesses(big.seed, big.plots, big.streets, big.shopping, big.name);
+    const again = buildBusinesses(big.seed, big.plots, big.streets, big.shopping, big.name, runPipeline(big.seed, { size: big.size, until: 'names' }).drawn);
     expect(again).toEqual(big.businesses);
   }, 120_000);
 

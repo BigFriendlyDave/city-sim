@@ -341,10 +341,10 @@ describe('journeys through a station door', () => {
 });
 
 describe('a second station exit', () => {
-  it('walks Culfield Station to Culfield West Subway along the new path, in 5 minutes at most', () => {
+  it('walks North Culfield Station to Culfield West Subway along the new path, in 5 minutes at most', () => {
     const c = generateCity(1211232), p = runPipeline(1211232, { until: 'entrances' }) as Required<Pipeline>;
     const jg = buildJourneyGraph(c);
-    const station = c.rail.nodes.find((n) => n.station?.name === 'Culfield Station')!;
+    const station = c.rail.nodes.find((n) => n.station?.name === 'North Culfield Station')!;
     const stop = p.underground.stops.find((s) => s.name === 'Culfield West')!;
     const door = c.plots.find((pl) => pl.entrance?.stop === stop.id)!.entrance!.door;
     const exit = p.stationExits.find((x) => x.railNode === station.id)!;

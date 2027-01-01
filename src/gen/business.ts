@@ -4,6 +4,7 @@ import type { Business, CampusUse, Plot, ShoppingArea, Street, WorkKind } from '
 import { ADJECTIVES, DISTRIBUTION, INDUSTRIAL, OFFICES, RETAIL } from './businessdata';
 import type { TradeDef } from './businessdata';
 import { STEM_POOL, SURNAMES } from './namedata';
+import { sound, streetStem, type Drawn } from './names';
 
 // A named business for every workplace: each business unit of a plot, plus every school, church and campus
 // building (one business each). Shops, offices, industrial units, warehouses and shopping-centre units get invented
@@ -32,12 +33,6 @@ const FORMS: Record<'retail' | 'office' | 'works', readonly [Form, number][]> = 
   works: [['surnameCo', 2.5], ['stemWord', 4], ['cityWord', 3.5]],
 };
 
-const streetStem = (s: Street | undefined): string => {
-  if (!s) return '';
-  const w = s.word && s.name.endsWith(` ${s.word}`) ? s.name.slice(0, -s.word.length - 1) : s.name;
-  return w;
-};
-
 function makeName(r: Rng, group: 'retail' | 'office' | 'works', def: TradeDef, stem: string, cityName: string): string {
   const forms = FORMS[group].filter(([f]) => f !== 'surnameS' || def.personal);
   const f = r.weighted(forms.map(([x, w]) => [x, w] as [Form, number]));
@@ -59,7 +54,7 @@ const WORK_TYPES: ReadonlySet<string> = new Set(['school', 'church', 'university
 const isWorkplace = (p: Plot): boolean => p.businessUnits > 0 || WORK_TYPES.has(p.type);
 
 /** Names, trades and sizes for every workplace in the city, sorted by id. */
-export function buildBusinesses(seed: number, plots: Plot[], streets: Street[], shopping: ShoppingArea[], cityName: string): Business[] {
+export function buildBusinesses(seed: number, plots: Plot[], streets: Street[], shopping: ShoppingArea[], cityName: string, drawn?: Drawn): Business[] {
   const salt = deriveSeed(seed, 'business');
   const streetById = new Map<string, Street>();
   for (const s of streets) streetById.set(s.id, s);
@@ -76,7 +71,7 @@ export function buildBusinesses(seed: number, plots: Plot[], streets: Street[], 
       out.push({ id: `${p.id}#${unit}`, plotId: p.id, unit, name, trade, kind, size: r.int(range[0], range[1]) });
     };
     const centreNames = new Set<string>();
-    const stem = streetStem(streetById.get(p.streetId));
+    const street = streetById.get(p.streetId), renamed = drawn?.streets.get(p.streetId), stem = renamed?.was.stem ?? (street ? streetStem(street) : '');
     const invent = (unit: number, group: 'retail' | 'office' | 'works', defs: readonly TradeDef[], wi: number, kind: WorkKind, range: Range, unique: boolean): void => {
       const def = pickTrade(r, defs, wi);
       let name = makeName(r, group, def, stem, cityName);
@@ -88,7 +83,7 @@ export function buildBusinesses(seed: number, plots: Plot[], streets: Street[], 
         centreNames.add(name);
       }
       used.add(`${name}|${def.trade}`);
-      add(unit, name, def.trade, kind, range);
+      add(unit, sound(renamed && name.startsWith(`${stem} `) ? renamed.now.stem + name.slice(stem.length) : name), def.trade, kind, range);
     };
     if (p.entrance) {
       add(0, own, p.entrance.line === 'subway' ? 'subway station' : 'railway station', 'station', SIZE.entrance);

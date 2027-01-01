@@ -9,6 +9,7 @@ import { buildWalkGraph } from '../transit/walk';
 import type { WalkGraph } from '../transit/walk';
 import { stationName } from './business';
 import type { Pipeline } from './city';
+import { drawnAs } from './names';
 import { Line, polyBox, polyQuadOverlap, quadBox, quadCentre, quadSegDist2, segDist2 } from './plotgeom';
 import type { Box } from './plotgeom';
 import { ABUTMENT, MAX_SLOPE, RCELL, RIVER_CLEAR, RIVER_PARK_BODY, SPEC } from './plotspec';
@@ -270,7 +271,7 @@ export class Siter {
             const span = pl.s1 - pl.s0;
             pl.s1 = pl.s0 + (span * (off + wide)) / W;
             pl.s0 += (span * off) / W;
-            pl.id = this.ground.claimId(`${pl.streetId}|${s.name}|${pl.side}`);
+            pl.id = this.ground.claimId(`${pl.streetId}|${drawnAs(this.p.drawn, s.name, pl.streetId)}|${pl.side}`);
             pl.type = 'underground_entrance';
             pl.footprint = q;
             pl.address = { street: pl.address.street, name: s.name };
@@ -413,7 +414,7 @@ export class Siter {
     const c = quadCentre(q);
     const stem = fnv1a32(st.id, deriveSeed(this.seed, 'plots'));
     const plot: Plot = {
-      id: this.ground.claimId(`${st.id}|${s.name}|${sd}`), streetId: st.id, side: sd, s0, s1, footprint: q,
+      id: this.ground.claimId(`${st.id}|${drawnAs(this.p.drawn, s.name, st.id)}|${sd}`), streetId: st.id, side: sd, s0, s1, footprint: q,
       districtId: this.districtOf(c, st), type: 'underground_entrance', address: { street: st.name, name: s.name },
       dwellings: 0, businessUnits: 0, seed: fnv1a32(`${Math.round(s0 * 10)}|${sd}`, stem),
     };
