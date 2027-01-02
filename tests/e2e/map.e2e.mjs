@@ -1464,7 +1464,8 @@ try {
       if (e.cls !== 'footpath' || e.streetId !== undefined || e.bridge) continue;
       const a = e.pts[0], b = e.pts[1], m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
       const d = Math.min(...stations.map((n) => Math.hypot(n.x - m.x, n.y - m.y)));
-      if (best && d >= best.d) continue;
+      // nearer than that it may have ended, and the station's own ways begun
+      if (d < 60 || (best && d >= best.d)) continue;
       if (c.roads.edges.some((o) => o !== e && o.pts.some((q, i) => i > 0 && segd(m, o.pts[i - 1], q) < 3))) continue;
       best = { d, ...m };
     }
