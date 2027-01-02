@@ -1,13 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { dist, pointAtChainage, pointInPolygon, polylineLength } from '../../src/core/geom';
+import { dist, pointAtChainage, pointInPolygon, polylineLength, projectToPolyline } from '../../src/core/geom';
 import { generateCity } from '../../src/gen/city';
 import type { City, RailNode } from '../../src/model/types';
 import { accessesOf } from '../../src/street/access';
+import { crossings } from '../../src/map/tracks3d';
+import { waysAt } from '../../src/street/bridgeways';
 import { footbridgeOf } from '../../src/street/footbridges';
 import { platformsOf } from '../../src/street/platforms';
-import { worldOf } from '../../src/street/scene';
+import { buildScene, worldOf } from '../../src/street/scene';
 import { relay, relayTransit } from '../../src/street/termini';
 import { cacheOf } from '../../src/street/walkers';
+import { stepsFrom, viewpointAt } from '../../src/street/walk';
 
 /** A city as laid out for the map, and how many of a station's platforms one can walk to. */
 function layOut(seed: number) {
@@ -64,5 +67,35 @@ describe('the last stations that nobody could walk to', () => {
   it('can be come to where the platform across the line starts nearer', () => {
     const { station, open } = layOut(11);
     expect(open(station('Branmill'))).toBe('2 of 2');
+  }, 120_000);
+});
+
+describe('paths to a station with a footbridge', () => {
+  it('end before the rails, and lead on to the platforms and to the stairs', () => {
+    const { city, w, station } = layOut(22), n = station('Halford Halt'), { ways, ground, left } = waysAt(city, n), scene = buildScene(city, { pos: n }, 60);
+    const rails = city.rail.edges.filter((e) => e.a === n.id || e.b === n.id);
+    const here = city.roads.edges.filter((e) => e.cls === 'footpath' && [e.pts[0], e.pts[e.pts.length - 1]].some((p) => dist(p, n) < 0.5));
+    expect(here.map((e) => e.id).filter((id) => !left.has(id))).toEqual([]);
+    // nothing is laid over the rails there, and no path is drawn on them
+    expect(scene.lines.flatMap((l) => crossings(scene, l)).filter((c) => dist(c.at, n) < 40)).toEqual([]);
+    for (const r of scene.roads) if (r.cls === 'footpath') for (const p of r.pts) if (dist(p, n) < 40) for (const e of rails) expect(projectToPolyline(e.pts, p).dist).toBeGreaterThan(4);
+    // both paths go on to a platform, and so does each stair that ends on the ground
+    for (const e of here) expect(ways.some((x) => x.meets?.edge === e.id)).toBe(true);
+    expect(ground).toHaveLength(here.length + footbridgeOf(w, n)!.flights.filter((t) => t.ground).length);
+    for (const g of ground) expect(scene.roads.some((r) => r.cls === 'footpath' && dist(r.pts[0], g.pts[0]) < 0.01)).toBe(true);
+  }, 120_000);
+
+  it('never bring the viewer onto the rails', () => {
+    const { city, station } = layOut(22), n = station('Halford Halt'), rails = city.rail.edges.filter((e) => e.a === n.id || e.b === n.id);
+    const from = viewpointAt(city, n)!, seen = new Set<string>(), todo = [from];
+    while (todo.length && seen.size < 400) {
+      const v = todo.shift()!, key = `${v.edgeId}|${v.s.toFixed(1)}`;
+      if (seen.has(key) || dist(v.pos, n) > 90) continue;
+      seen.add(key);
+      // on the ground, that is: not on the bridge
+      if (v.edgeId < 1_000_000_000 && dist(v.pos, n) < 40) for (const e of rails) expect(projectToPolyline(e.pts, v.pos).dist).toBeGreaterThan(4);
+      todo.push(...stepsFrom(city, v).map((s) => s.to));
+    }
+    expect([...seen].filter((k) => Number(k.split('|')[0]) >= 1_000_000_000).length).toBeGreaterThan(8);
   }, 120_000);
 });

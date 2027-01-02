@@ -72,11 +72,12 @@ describe('tram tracks', () => {
 
 describe('the railway', () => {
   it('stands clear of the ground, with its rails level', () => {
+    // where a path still goes over it
+    expect(rails.some((s) => part(sceneToObject(THREE, s), 'boards'))).toBe(true);
     for (const s of rails) {
       const g = sceneToObject(THREE, s);
       if (!s.lines.some((l) => l.kind === 'rail')) continue;
-      // a path that ends at an island's buffers crosses no track
-      for (const name of ['stones', 'sleepers', 'rails', ...(s.platforms!.some((f) => f.island) ? [] : ['boards'])]) expect(part(g, name), name).toBeDefined();
+      for (const name of ['stones', 'sleepers', 'rails']) expect(part(g, name), name).toBeDefined();
       for (const l of s.lines) if (l.kind === 'rail') {
         expect(l.sides!.left.length).toBe(l.pts.length);
         l.z.forEach((z, i) => expect(z).toBeGreaterThanOrEqual(Math.min(l.sides!.left[i], l.sides!.right[i]) - 0.6));

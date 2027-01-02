@@ -110,7 +110,7 @@ function accessFrom(w: World, c: Cache, f: ScenePlatform, all: ScenePlatform[], 
 }
 
 /** Over the grass from a path to one of the ends of a platform: the shortest way that is clear; null if there is none. */
-function accessTo(w: World, f: ScenePlatform, all: ScenePlatform[], bridge: SceneFootbridge | null, way: Pick<Access, 'legs' | 'street'>, any = false): Access | null {
+function accessTo(w: World, f: ScenePlatform, all: ScenePlatform[], bridge: SceneFootbridge | null, way: Pick<Access, 'legs' | 'street'>, any = false, level = false): Access | null {
   const { ends, clear } = endsOf(w, f, all, bridge), total = way.legs.reduce((n, l) => n + Math.abs(l.to - l.from), 0);
   // `any`: the first that is found will do
   let best: Access | null = null, least = Infinity, left = 0;
@@ -132,8 +132,8 @@ function accessTo(w: World, f: ScenePlatform, all: ScenePlatform[], bridge: Scen
     }
     left += len;
   }
-  // nor may the path itself cross a railway on the level
-  if (best) for (const { e, from, to } of best.legs) {
+  // nor may the path itself cross a railway on the level, unless `level`
+  if (best && !level) for (const { e, from, to } of best.legs) {
     if (e.bridge) continue;
     const pts = [pointAtChainage(e.pts, from).pt, ...bends(e, from, to, 0), pointAtChainage(e.pts, to).pt];
     if ([...w.rail.query(bbox(pts))].some((r) => levelWith(w, pts, r))) return null;
@@ -142,10 +142,11 @@ function accessTo(w: World, f: ScenePlatform, all: ScenePlatform[], bridge: Scen
 }
 
 /**
- * The ways to a city's stations: to the door of a big one, and to each platform of another. `reached`: whether any of its platforms can
+ * The ways to a city's stations: to the door of a big one, and to each platform of another. `onFrom`: from a path to the nearest
+ * platform, wherever that path comes from. `reached`: whether any of its platforms can
  * be come to, its footbridge being in the way or (sooner found) left out of account.
  */
-export interface Accesses { waysTo(n: RailNode): Pick<Access, 'legs' | 'street'>[]; accessOf(n: RailNode): Access[][]; reached(n: RailNode, bridged: boolean): boolean }
+export interface Accesses { onFrom(n: RailNode, e: GEdge): { k: number; a: Access } | null; waysTo(n: RailNode): Pick<Access, 'legs' | 'street'>[]; accessOf(n: RailNode): Access[][]; reached(n: RailNode, bridged: boolean): boolean }
 const caches = new WeakMap<Cache, Accesses>();
 export function accessesOf(w: World, c: Cache): Accesses {
   const known = caches.get(c);
@@ -186,7 +187,19 @@ export function accessesOf(w: World, c: Cache): Accesses {
     const all = platformsOf(w, n.id), bridge = bridged ? footbridgeOf(w, n) : null;
     return all.some((f) => waysTo(n).some((way) => accessTo(w, f, all, bridge, way, true)) || accessFrom(w, c, f, all, bridge).length > 0);
   };
-  const out = { waysTo, accessOf, reached };
+  const onFrom = (n: RailNode, e: GEdge): { k: number; a: Access } | null => {
+    const all = platformsOf(w, n.id), bridge = footbridgeOf(w, n), long = polylineLength(e.pts), back = dist(e.pts[0], n) < dist(e.pts[e.pts.length - 1], n);
+    const way = { legs: [{ e, from: back ? long : 0, to: back ? 0 : long }], street: { node: back ? e.b : e.a, path: e } };
+    let best: { k: number; a: Access } | null = null, least = Infinity;
+    all.forEach((f, k) => {
+      const a = accessTo(w, f, all, bridge, way, false, true);
+      if (!a) return;
+      const from = pointAtChainage(e.pts, a.legs[0].to).pt, length = Math.abs(a.legs[0].to - a.legs[0].from) + a.grass.reduce((s, p, i) => s + dist(i ? a.grass[i - 1] : from, p), 0);
+      if (length < least) { best = { k, a }; least = length; }
+    });
+    return best;
+  };
+  const out = { onFrom, waysTo, accessOf, reached };
   caches.set(c, out);
   return out;
 }

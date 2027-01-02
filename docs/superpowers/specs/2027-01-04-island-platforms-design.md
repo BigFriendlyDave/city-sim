@@ -65,3 +65,11 @@ are walked, and paths that cross the line stay on one side of it where there is 
     side, up to 900 m (`wayRound`). The old one stays, for the journeys that were planned along it.
 - Left, in those cities: Hillfoot (6), Rutherfield (7), Fernbrae and West Holm (433), where a street and the railway cross at the very edge of
   the map; East Eastergate (10) and Banmoss (13), shut in by a motorway; Glenrig (16), between the river and the railway; East Carness Central (16), which has no platforms.
+
+### Where the paths end
+
+- In the data every path to a station goes to its middle, which is on the rails. In street view it now ends where people leave it for a platform
+  (`waysAt` in `bridgeways.ts`), and the rest of the way is drawn as a path of its own: to the platform's slope, and from there to a stair of the
+  footbridge that ends on the ground. The viewer goes the same way, at stations without a footbridge too.
+- Only where paths come from both sides and there is no footbridge do they go over the line, on boards.
+- A path that leads to no platform ends 6 m from the rails. Journeys and the map still go by the paths as they are in the data.

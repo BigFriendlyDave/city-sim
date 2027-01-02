@@ -1,3 +1,4 @@
+import { waysAt } from '../../src/street/bridgeways';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { dist, pointAtChainage, polylineLength } from '../../src/core/geom';
 import type { Vec2 } from '../../src/core/geom';
@@ -367,7 +368,7 @@ function meshHeight(c: City, p: Vec2): number {
  * Step from `start` along the road nodes of a route until within one step of its end, always by a step the viewer is
  * offered; returns where each step ends.
  */
-function follow(c: City, start: Viewpoint, nodes: number[]): Viewpoint[] {
+function follow(c: City, start: Viewpoint, nodes: number[], short = 0): Viewpoint[] {
   // each stretch of the route: its edge, the distance walked before it, and whether it is walked from a to b
   const legs = new Map<number, { before: number; forward: boolean; len: number }>();
   let total = 0;
@@ -383,7 +384,7 @@ function follow(c: City, start: Viewpoint, nodes: number[]): Viewpoint[] {
   };
   const seen = [start];
   let v = start;
-  while (total - along(v) > STEP_LENGTH) {
+  while (total - along(v) > STEP_LENGTH + short) {
     const here = along(v);
     const next = stepsFrom(c, v).map((s) => s.to).filter((to) => along(to) > here && along(to) - here <= STEP_LENGTH + 1e-6)
       .sort((p, q) => along(q) - along(p))[0];
@@ -411,12 +412,16 @@ describe('street walk through second station exits', () => {
       const start = (nodes: number[]): Viewpoint => {
         const [a, b] = nodes;
         const e = c.roads.edges.find((q) => (q.a === a && q.b === b) || (q.a === b && q.b === a))!;
-        return at(e, e.a === a ? 0.5 : len(e) - 0.5, c);
+        return at(e, e.a === a ? 0.5 + (a === from ? short : 0) : len(e) - 0.5 - (a === from ? short : 0), c);
       };
+      // the path may end before the rails
+      const first = c.roads.edges.find((q) => (q.a === from && q.b === route[1]) || (q.b === from && q.a === route[1]))!, kept = waysAt(c, c.rail.nodes.find((n) => n.id === x.railNode)!).left.get(first.id);
+      const short = kept ? (first.a === from ? kept[0] : len(first) - kept[1]) : 0;
+      expect(short).toBeLessThanOrEqual(60);
       const out = follow(c, start(route), route);
-      const back = follow(c, start([...route].reverse()), [...route].reverse());
+      const back = follow(c, start([...route].reverse()), [...route].reverse(), short);
       expect(dist(out[out.length - 1].pos, c.roads.nodes[x.to])).toBeLessThanOrEqual(STEP_LENGTH + 1e-6);
-      expect(dist(back[back.length - 1].pos, c.roads.nodes[from])).toBeLessThanOrEqual(STEP_LENGTH + 1e-6);
+      expect(dist(back[back.length - 1].pos, c.roads.nodes[from])).toBeLessThanOrEqual(STEP_LENGTH + short + 1e-6);
       for (const v of [...out, ...back]) {
         const k = `station ${x.railNode} at ${v.pos.x.toFixed(0)},${v.pos.y.toFixed(0)}`;
         expect(v.z - heightAt(c.terrain, v.pos.x, v.pos.y), k).toBeGreaterThanOrEqual(EYE_HEIGHT - 1e-9);

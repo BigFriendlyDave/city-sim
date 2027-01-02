@@ -21,6 +21,7 @@ import type { Corner, Ends } from './offset';
 import type { Scene, SceneBuilding, SceneCar, SceneFootbridge, SceneHall, SceneLamp, SceneLine, SceneMarker, SceneMast, ScenePlatform, SceneRoad, SceneSpan, SceneSteps, SceneThing, SceneWater, Viewpoint } from './types';
 import { EYE_HEIGHT, STEP_LENGTH } from './walk';
 import { passagesOf } from './passages';
+import { STATION, waysAt } from './bridgeways';
 import { ROOF, hallOf, inHall } from './hall';
 import { decksBy, overhead } from './raised';
 import { STAIR, awningsOf, stairPoint, wallsOf as pitWallsOf } from './sunken';
@@ -419,6 +420,12 @@ function settle(pts: Vec2[], strips: Strip[], surface: (p: Vec2) => number, ends
   for (const [z, by] of raise) by.forEach((d, i) => { z[i] += d; });
 }
 
+/** The part of a line from so far along it to so far. */
+function stretch(pts: Vec2[], from: number, to: number): Vec2[] {
+  const at = chainages(pts);
+  return [pointAtChainage(pts, from).pt, ...pts.filter((_, i) => at[i] > from + 0.01 && at[i] < to - 0.01), pointAtChainage(pts, to).pt];
+}
+
 type Profile = Pick<SceneRoad, 'pts' | 'z' | 'edgeZ' | 'kerbZ'>;
 
 /** A road's points, with one at least every ROAD_STEP inside `grid`, and its heights: centre, edges and kerbs. */
@@ -620,22 +627,28 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
     return { post: { at: p.at, z: heightOn(p.e, profile, p.at, p.off) } };
   };
   const signed = new Set<string>();
+  // at a station the paths end before the rails, and others go on from there to its platforms
+  const left = new Map<number, [number, number]>(), ways: GEdge[] = [];
+  for (const n of ctx.railNodeById.values()) if (n.station && dist(n, c) < radius + STATION) { const at = waysAt(city, n); for (const [id, l] of at.left) left.set(id, l); ways.push(...at.ground); }
+  for (const e of ways) if (overlaps(boxOf(e.pts), box)) roads.push({ ...profileOf(city, e, grid, surface), width: e.width, pavement: 0, cls: e.cls, bridge: false, name: null });
   for (const e of [...ctx.roads.query(box)].sort((a, b) => a.id - b.id)) {
     if (e.within) continue; // a floor of the building's own
     const eb = boxOf(e.pts);
     if (!overlaps(eb, box)) continue;
     const name = e.streetId !== undefined ? ctx.streetName.get(e.streetId) ?? null : null;
     const ends = ctx.ends.get(e.id);
-    const profile = profileOf(city, e, grid, surface, ends);
+    const kept = left.get(e.id), profile = profileOf(city, kept ? { ...e, pts: stretch(e.pts, kept[0], kept[1]) } : e, grid, surface, ends);
+    /** Whether there is a path by this place still. */
+    const there = (p: Vec2): boolean => { if (!kept) return true; const { s } = projectToPolyline(e.pts, p); return s >= kept[0] && s <= kept[1]; };
     if (ends) join(city, ctx, e, profile, surface);
     if (e.cls !== 'footpath') profiles.push({ e, profile, box: eb });
     roads.push({ edge: e.id, ...profile, width: e.width, pavement: PAVEMENT[e.cls], cls: e.cls, bridge: e.bridge, name, ...(ends ? { ends } : {}), ...(e.bridge ? longer(city, ctx, e, profile) : {}) });
     const placed = furnitureOf(ctx.world, e);
     for (const l of placed.lamps) {
-      if (dist(l.at, c) <= radius && overhead(ctx.world, l.at, 2) === null) lamps.push({ at: l.at, z: heightOn(e, profile, l.at, l.off), toRoad: l.toRoad, tall: l.tall });
+      if (dist(l.at, c) <= radius && there(l.at) && overhead(ctx.world, l.at, 2) === null) lamps.push({ at: l.at, z: heightOn(e, profile, l.at, l.off), toRoad: l.toRoad, tall: l.tall });
     }
-    for (const { at, facing } of placed.benches) if (dist(at, c) <= radius) benches.push({ at, z: surface(at), facing });
-    for (const { at, facing, off } of placed.bins) if (dist(at, c) <= radius) bins.push({ at, z: heightOn(e, profile, at, off), facing });
+    for (const { at, facing } of placed.benches) if (dist(at, c) <= radius && there(at)) benches.push({ at, z: surface(at), facing });
+    for (const { at, facing, off } of placed.bins) if (dist(at, c) <= radius && there(at)) bins.push({ at, z: heightOn(e, profile, at, off), facing });
     for (const { at, facing, off } of clocksOf(ctx.world, e)) if (dist(at, c) <= radius) clocks.push({ at, z: heightOn(e, profile, at, off), facing });
     for (const { id, at, along, way, off, shape, colour } of placed.cars) {
       if (dist(at, c) > radius) continue;
@@ -780,5 +793,5 @@ export function buildScene(city: City, vp: { pos: Vec2 }, radius: number = SCENE
 
   /** Whether p is too near tracks that spread round an island for a tree. */
   const beside = (l: SceneLine, p: Vec2): boolean => l.wide!.some((more, i) => more > 0 && dist(l.pts[i], p) < RAIL_FOOT + more + 3);
-  return { centre: { x: c.x, y: c.y }, radius, ground: { x0, y0, step: GROUND_STEP, n, z, fine }, buildings, roads, lines, water, markers, trees: trees(ctx.world, c, radius).filter((t) => cutAt(city, t.at) < 0.3 && !platforms.some((f) => onPlatform(f, t.at, 1.5)) && !lines.some((l) => l.wide && beside(l, t.at)) && !footbridges.some((b) => underBridge(b, t.at, 2)) && overhead(ctx.world, t.at, 2) === null && !inside.some((h) => inHall(h, t.at, 3)) && !depots.some((d) => inDepot(d, t.at, 4))), fences: runs, lamps, cars, benches, bins, clocks, pits, platforms, buffers, spans, masts, footbridges, halls, decks: decksBy(ctx.world, c, radius), depots };
+  return { centre: { x: c.x, y: c.y }, radius, ground: { x0, y0, step: GROUND_STEP, n, z, fine }, buildings, roads, lines, water, markers, trees: trees(ctx.world, c, radius).filter((t) => cutAt(city, t.at) < 0.3 && !platforms.some((f) => onPlatform(f, t.at, 1.5)) && !lines.some((l) => l.wide && beside(l, t.at)) && !footbridges.some((b) => underBridge(b, t.at, 2)) && !ways.some((e) => projectToPolyline(e.pts, t.at).dist < 1.8) && overhead(ctx.world, t.at, 2) === null && !inside.some((h) => inHall(h, t.at, 3)) && !depots.some((d) => inDepot(d, t.at, 4))), fences: runs, lamps, cars, benches, bins, clocks, pits, platforms, buffers, spans, masts, footbridges, halls, decks: decksBy(ctx.world, c, radius), depots };
 }

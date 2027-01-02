@@ -67,7 +67,8 @@ describe('island platforms', () => {
         for (const o of [-out, -out / 2, 0, out / 2, out]) {
           const p = { x: pt.x - dir.y * o, y: pt.y + dir.x * o };
           for (const b of s.buildings) expect(pointInPolygon(p, b.footprint), n.station!.name).toBe(false);
-          for (const r of s.roads) if (r.cls !== 'footpath' || d < i.full) expect(projectToPolyline(r.pts, p).dist, n.station!.name).toBeGreaterThan(r.width / 2 + r.pavement);
+          // but for the way to the foot of its slope
+          for (const r of s.roads) if (r.cls !== 'footpath' || (d < i.full && r.edge !== undefined)) expect(projectToPolyline(r.pts, p).dist, n.station!.name).toBeGreaterThan(r.width / 2 + r.pavement);
           for (const t of [...s.trees, ...s.lamps, ...s.benches, ...s.bins]) expect(dist(t.at, p), n.station!.name).toBeGreaterThan(0.5);
           for (const t of s.fences) expect(projectToPolyline(t.pts, p).dist).toBeGreaterThan(0.2);
           for (const t of masts) expect(dist(t.at, p)).toBeGreaterThan(0.5);
@@ -171,7 +172,9 @@ describe('island platforms', () => {
   it('can be gone round by the viewer, from the path', () => {
     for (const { n, i, pts } of all) {
       const ways = stationWays(city, n);
-      expect(ways).toHaveLength(3);
+      // one from each path, and one along either side
+      expect(ways.filter((e) => !e.meets)).toHaveLength(2);
+      expect(ways.length).toBeGreaterThan(2);
       for (const e of ways) for (let k = 1; k < e.pts.length; k++) expect(Math.abs(e.within!.level[k] - e.within!.level[k - 1])).toBeLessThan(0.45 * dist(e.pts[k], e.pts[k - 1]) + 0.05);
       // never nearer to a track than a platform's edge
       for (const e of ways) for (const p of e.pts) { const q = projectToPolyline(pts, p); if (q.s > i.start) expect(q.dist).toBeLessThan(3); }

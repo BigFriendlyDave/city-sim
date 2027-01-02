@@ -3,7 +3,7 @@ import type { Vec2 } from '../core/geom';
 import { datan2, dcos, dsin } from '../core/dmath';
 import { SpatialGrid } from '../core/spatial';
 import type { City, GEdge, Plot } from '../model/types';
-import { stationWays } from './bridgeways';
+import { STATION, waysAt } from './bridgeways';
 import { deckAt } from './deck';
 import { ground } from './ground';
 import { passagesOf, type Inside } from './passages';
@@ -21,11 +21,10 @@ const DOOR_AHEAD = 8, DOOR_SNAP = 30;
 /** Open-ground standing points, metres in front of the door, best first. */
 const OPEN_BACK = [12, 9, 6, 3];
 const CELL = 100;
-/** No way at a station goes further from its middle than this (m). */
-const STATION = 160;
 const TWO_PI = 2 * Math.PI;
 
-interface EdgeInfo { e: GEdge; cum: number[]; len: number }
+/** `from` and `to`: what there is of it; a path to a station ends before the rails (bridgeways.ts). */
+interface EdgeInfo { e: GEdge; cum: number[]; len: number; from: number; to: number }
 interface Seg { info: EdgeInfo; i: number }
 interface Ctx {
   grid: SpatialGrid<Seg>;
@@ -44,7 +43,7 @@ const cache = new WeakMap<City, Ctx>();
 function lay({ grid, edges, atNode }: Pick<Ctx, 'grid' | 'edges' | 'atNode'>, e: GEdge): EdgeInfo {
   const cum = [0];
   for (let i = 1; i < e.pts.length; i++) cum.push(cum[i - 1] + dist(e.pts[i - 1], e.pts[i]));
-  const info: EdgeInfo = { e, cum, len: cum[cum.length - 1] };
+  const len = cum[cum.length - 1], info: EdgeInfo = { e, cum, len, from: 0, to: len };
   edges.set(e.id, info);
   for (let i = 1; i < e.pts.length; i++) {
     const a = e.pts[i - 1], b = e.pts[i];
@@ -67,7 +66,9 @@ function stationsBy(ctx: Ctx, city: City, p: Vec2, r: number): void {
   for (const n of city.rail.nodes) {
     if (!n.station || n.station.underground || n.hall || ctx.stations.has(n.id) || dist(n, p) > r + STATION) continue;
     ctx.stations.add(n.id);
-    for (const path of stationWays(city, n).map((e) => lay(ctx, e))) meet(ctx, path);
+    const { ways, left } = waysAt(city, n);
+    for (const path of ways.map((e) => lay(ctx, e))) meet(ctx, path);
+    for (const [id, [from, to]] of left) { const info = ctx.edges.get(id)!; info.from = from; info.to = to; }
   }
 }
 
@@ -114,7 +115,7 @@ function makeOutside(city: City, info: EdgeInfo, s: number, dir: 1 | -1): Viewpo
 
 /** Viewpoint on `info` at chainage s, facing along (dir 1) or against (dir -1) the edge. */
 function make(city: City, info: EdgeInfo, s: number, dir: 1 | -1): Viewpoint {
-  const ss = s < 0 ? 0 : s > info.len ? info.len : s;
+  const ss = Math.max(info.from, Math.min(info.to, s));
   const { pt, dir: d } = pointAtChainage(info.e.pts, ss);
   return { pos: pt, z: deckZ(city, info.e, pt, ss), edgeId: info.e.id, s: ss, heading: datan2(d.y * dir, d.x * dir) };
 }
@@ -130,6 +131,9 @@ function nearest(ctx: Ctx, p: Vec2, maxDist: number, accept?: (e: GEdge) => bool
     const l2 = dx * dx + dy * dy;
     let t = l2 === 0 ? 0 : ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2;
     t = t < 0 ? 0 : t > 1 ? 1 : t;
+    const c0 = info.cum[i - 1], c1 = info.cum[i];
+    if (c1 < info.from || c0 > info.to) continue;
+    if (c1 > c0) t = Math.max((info.from - c0) / (c1 - c0), Math.min((info.to - c0) / (c1 - c0), t));
     const ex = p.x - (a.x + dx * t), ey = p.y - (a.y + dy * t);
     const d2 = ex * ex + ey * ey;
     if (at && !at({ x: a.x + dx * t, y: a.y + dy * t })) continue;
@@ -218,7 +222,9 @@ function walk(city: City, ctx: Ctx, info: EdgeInfo, s: number, dir: 1 | -1, d: n
     const far = (j.s - s) * dir;
     if (far > 0 && far < d || far === 0 && dir > 0) out.push(...stop(j.path, Math.max(0, Math.min(d - far - j.gap, j.path.len)), 1));
   }
-  if (target >= 0 && target <= info.len) return [...stop(info, target, dir), ...out];
+  if (target >= info.from && target <= info.to) return [...stop(info, target, dir), ...out];
+  // the path ends before the rails
+  if (dir > 0 ? info.to < info.len : info.from > 0) return out;
   const node = dir > 0 ? info.e.b : info.e.a;
   const rem = d - (dir > 0 ? info.len - s : s);
   if (dir < 0 && info.e.meets) {
@@ -230,6 +236,7 @@ function walk(city: City, ctx: Ctx, info: EdgeInfo, s: number, dir: 1 | -1, d: n
   for (const id of ctx.atNode.get(node) ?? []) {
     if (id === info.e.id) continue;
     const f = ctx.edges.get(id)!;
+    if (f.e.a === node ? f.from > 0 : f.to < f.len) continue;
     if (f.e.a === node) out.push(...stop(f, Math.min(rem, f.len), 1));
     else out.push(...stop(f, Math.max(f.len - rem, 0), -1));
   }
