@@ -8,7 +8,7 @@ import type { World } from './greenery';
 import { frontAt, hallPoint, yardOf } from './hall';
 import { SPREAD, beforeTrack, islandsAt, wideBy } from './islands';
 import { nearLine, shapesBy } from './near';
-import { PLATFORM, SLOPE, onPlatform, platformsOf } from './platforms';
+import { PLATFORM, SLOPE, beyond, onPlatform, platformsOf } from './platforms';
 import { STAIR, stairPoint } from './sunken';
 import type { SceneFootbridge, ScenePlatform } from './types';
 import { armsAt, bends, besideRoad, levelWith, roomBy } from './walkers';
@@ -20,7 +20,9 @@ export const SLOPE_OFF = 5.65;
 const FROM_LINE = 4.5, NO_PATH = 55;
 export const OVER_GRASS = 60;
 /** No path to a station is longer than this (m). */
-export const PATH = 1500;
+export const PATH = 2000;
+/** One that does not quite go to the station ends no further from it than this (m). */
+export const SHORT = 8;
 const around = (p: Vec2, r: number): BBox => ({ minX: p.x - r, minY: p.y - r, maxX: p.x + r, maxY: p.y + r });
 
 /** A road of a path to a station, from so far along to so far. */
@@ -67,7 +69,8 @@ function endsOf(w: World, f: ScenePlatform, all: ScenePlatform[], bridge: SceneF
   const long = polylineLength(f.pts), ends = ([0, 1] as const).map((end) => {
     const top = onto(f, end ? long : 0, SLOPE_OFF), out = end ? 1 : -1;
     const before = (d: number): Vec2 => ({ x: top.at.x + top.dir.x * out * (SLOPE + d), y: top.at.y + top.dir.y * out * (SLOPE + d) });
-    return { end, foot: before(0.3), ways: [[before(0.3)], [before(5), before(0.3)], [before(10), before(0.3)]] };
+    // or round the stair of the bridge
+    return { end, foot: before(0.3), ways: [[before(0.3)], ...[5, 10, ...(bridge ? [18, 25] : [])].map((d) => [before(d), before(0.3)])] };
   });
   const [p0, p1] = ends.map((e) => e.foot), far = OVER_GRASS + 20, box = bbox([p0, p1]), wet = shapesBy(w.city.water, { minX: box.minX - far, maxX: box.maxX + far, minY: box.minY - far, maxY: box.maxY + far });
   const free = (a: Vec2, b: Vec2, last: boolean): boolean => {
@@ -76,7 +79,8 @@ function endsOf(w: World, f: ScenePlatform, all: ScenePlatform[], bridge: SceneF
       const p = lerp(a, b, n ? k / n : 0);
       for (const r of w.rail.query(around(p, FROM_LINE + SPREAD))) if (!r.tunnel && nearLine(r.pts, p, FROM_LINE + (islandsAt(w, r).length ? wideBy(w, r, projectToPolyline(r.pts, p).s) : 0)) && !beforeTrack(w, r, p)) return false;
       if (bridge && inStair(bridge, p, 0.3)) return false;
-      if (all.some((o) => onPlatform(o, p, 0.2)) && !(last && k === n)) return false;
+      // one on the other side of the line may start nearer to the station than this
+      if (all.some((o) => onPlatform(o, p, 0.2) && (o === f || beyond(o, p) > 0)) && !(last && k === n)) return false;
       for (const q of w.plots.query(around(p, 0.6))) if (pointInPolygon(p, q.footprint) || projectToPolyline([...q.footprint, q.footprint[0]], p).dist < 0.5) return false;
       for (const r of w.roads.query(around(p, 10))) if (r.cls !== 'footpath' && nearLine(r.pts, p, r.width / 2)) return false;
       if (wet.some((b) => pointInPolygon(p, b.polygon))) return false;
@@ -153,7 +157,8 @@ export function accessesOf(w: World, c: Cache): Accesses {
     let l = ways.get(n.id);
     if (!l) {
       const at = n.hall ? hallPoint(n, 0, n.hall.side * (frontAt(n.hall.lanes.length, !!n.hall.up) + yardOf(n))) : n;
-      l = ends.filter((x) => dist(x.at, at) < 0.5).flatMap(({ id }) => paths.get(id)!.flatMap((e) => pathTo(w, c, e, id, paths) ?? []));
+      const there = ends.filter((x) => dist(x.at, at) < 0.5);
+      l = (there.length || n.hall || n.down ? there : ends.filter((x) => dist(x.at, at) < SHORT)).flatMap(({ id }) => paths.get(id)!.flatMap((e) => pathTo(w, c, e, id, paths) ?? []));
       ways.set(n.id, l);
     }
     return l;

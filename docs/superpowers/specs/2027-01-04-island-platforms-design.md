@@ -52,3 +52,16 @@ are walked, and paths that cross the line stay on one side of it where there is 
   footbridge asks only about what is near it, which takes half the time and gives the same bridges.
 - In street view scenes are no slower than before, and the first look at the people of a station is quicker: how near one has to come before
   a station's people are worked out now depends on how long its path is.
+
+## The last stations
+
+- A survey of 24 cities found 29 of 1,330 stations with a platform that nobody could walk to, or none; now 8 are left. What was in the way, and what is done:
+  - A platform across the line that starts nearer to the station counted as if it took up both sides: `beyond` tells which side it is on.
+    Many paths that were laid again for that reason now stay as they were generated.
+  - Where a line ends, a path may come in past the buffers, where there is no track, if it can come no other way (`NO_TRACK`).
+  - Paths may be 2000 m long, and those from a stair below the street 200 m; but none leaves the map, as a few did.
+  - Paths right beside the line go from there, so that there is room for a platform, or for a footbridge where one platform is cut off.
+  - Where a railway lies between the station and the street that its path comes from, another path is laid from the nearest street on its own
+    side, up to 900 m (`wayRound`). The old one stays, for the journeys that were planned along it.
+- Left, in those cities: Hillfoot (6), Rutherfield (7), Fernbrae and West Holm (433), where a street and the railway cross at the very edge of
+  the map; East Eastergate (10) and Banmoss (13), shut in by a motorway; Glenrig (16), between the river and the railway; East Carness Central (16), which has no platforms.

@@ -28,7 +28,7 @@ const LANE = 4.4;
 /** A path's width, and what its middle keeps from the walls, buildings, other railways and water (m). */
 const WIDTH = 2, EDGE = 2.4, WALL = 1.6, RAIL = 5, WATER = 2;
 /** The grid that a path is looked for on, and the longest way (m). */
-const CELL = 2, FAR = 110;
+const CELL = 2, FAR = 200;
 /** A path comes out on a pavement this far from the ends of its street, and no nearer to the kerb's line than this when it turns to it (m). */
 const CORNER = 5, TURN = 2.6;
 /** It leaves the landing straight on for this far (m). */
@@ -174,8 +174,8 @@ function wayFrom(w: Land, arms: Arm[], from: Vec2, ends: GNode[], most = FAR): W
   let cut = false;
   const known = new Map<number, boolean>(), W = Math.ceil((2 * FAR) / CELL), x0 = from.x - (W / 2) * CELL, y0 = from.y - (W / 2) * CELL;
   const wet = w.city.water.filter((b) => { const o = bbox(b.polygon); return from.x > o.minX - FAR && from.x < o.maxX + FAR && from.y > o.minY - FAR && from.y < o.maxY + FAR; });
-  const free = (p: Vec2): boolean => {
-    if (arms.some((a) => beyond(a, p) < EDGE)) return false;
+  const { size } = w.city, free = (p: Vec2): boolean => {
+    if (p.x < 0 || p.y < 0 || p.x > size || p.y > size || arms.some((a) => beyond(a, p) < EDGE)) return false;
     for (const r of w.roads.query(around(p, 20))) if (r.cls !== 'footpath' && nearLine(r.pts, p, w.reach(r))) return false;
     for (const q of w.plots.query(around(p, WALL))) if (q.type !== 'gap_site' && nearShape(q.footprint, p, WALL)) return false;
     for (const r of w.rail.query(around(p, RAIL))) if (!r.tunnel && !arms.some((a) => a.e === r) && nearLine(r.pts, p, RAIL)) return false;

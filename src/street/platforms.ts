@@ -151,7 +151,7 @@ export function platformsOf(w: Land, id: number): ScenePlatform[] {
 }
 
 /** How far from a platform's line p is, on the platform's side of it (m). */
-function beyond(f: ScenePlatform, p: Vec2): number {
+export function beyond(f: ScenePlatform, p: Vec2): number {
   const { pt, dir } = pointAtChainage(f.pts, projectToPolyline(f.pts, p).s);
   return ((p.y - pt.y) * dir.x - (p.x - pt.x) * dir.y) * f.side;
 }
